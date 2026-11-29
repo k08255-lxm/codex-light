@@ -253,7 +253,11 @@
               </div>
               <small id="companion-gestures" class="fine">单击打招呼，双击打开码舱。右击查看概览，拖动换位置。</small>
             </div>
-            <label class="pref-row" for="preference-companion-size"><strong>角色大小</strong><select id="preference-companion-size"></select></label>
+            <div class="pref-row"><label for="preference-companion-size"><strong>角色大小</strong></label><div class="companion-size-control">
+              <input id="preference-companion-size" type="range" min="50" max="200" step="1" value="100">
+              <output id="companion-size-value" for="preference-companion-size">100%</output>
+            </div></div>
+            <label class="pref-row" for="preference-companion-topmost"><strong>桌面伙伴始终置顶</strong><input id="preference-companion-topmost" type="checkbox" checked></label>
           </div>
         </div>
         <p id="preference-status" class="fine" role="status"></p>

@@ -58,7 +58,7 @@ import { compactTimelineMedia } from './ui/turn-timeline.js';
 import { mountRuntimePanel } from './runtime-panel.js';
 import { mountWslRuntimePanel } from './wsl-runtime-panel.js';
 import { mountEngineOnboarding } from './engine-onboarding.js';
-import { AttachmentDraft, FileAttachmentDraft, validateFileSelection, validateImageSelection } from './attachments.js';
+import { AttachmentDraft, FileAttachmentDraft, validateFileSelection, validateImageSelection, desktopFileReference, fileAttachmentCard, fileSizeLabel } from './attachments.js';
 import { mountConversation, renderDiff } from './activity-feed.js';
 import { TurnLedger, buildTurns, FollowUpQueue, contextSnapshot, HistoryPager, historyCapabilities } from './state.js';
 import { projectPathKey, projectThreadGroups, threadProjectPath } from './projects.js';
@@ -759,7 +759,7 @@ function renderThreads() {
   if(desktopWebView){
     const titles=new Map(state.threads.map(thread=>[thread.id,thread.name]));
     if(state.thread?.name)titles.set(state.thread.id,state.thread.name);
-    desktopCompanion.tasks(state.connected,titles,state.activeTurns,state.terminalTurns);
+    desktopCompanion.tasks(state.connected,titles);
   }
   const searching=!!$('search').value.trim();
   const order=projectNavigation.render({projects:projectsState.projects,threads:state.threads,selectedPath:state.cwd,activeThreadId:state.thread?.id||'',runningThreadIds,unreadThreadIds:threadCompletion.unread,searchStatus,searching,busy:projectsState.busy||state.sending,error:projectsState.error,
@@ -1213,10 +1213,8 @@ function renderAttachments() {
     remove.addEventListener('click', () => { removeAttachment(file.id); renderAttachments(); updateControls(); }); chip.append(remove); fragment.append(chip);
   }
   for (const file of regularFiles) {
-    const chip = el('div','attachment-chip'); chip.append(icon(document,'file'));
     const kind = file.category === 'text' ? '文本文件引用' : '文件引用';
-    const size = file.size < 1024 ? `${file.size} B` : `${(file.size/1024).toFixed(0)} KiB`;
-    const label = el('span','attachment-label'); label.title=file.name; label.append(el('strong','',file.name),el('small','',`${size} · ${kind}${file.riskWarning ? ' · 发送前需确认风险' : ''}`)); chip.append(label);
+    const chip = fileAttachmentCard(document,file,`${fileSizeLabel(file.size)} · ${kind}${file.riskWarning ? ' · 发送前需确认风险' : ''}`);
     const remove = el('button','icon-btn'); remove.type='button'; remove.append(icon(document,'close')); remove.setAttribute('aria-label','取消附带 '+file.name); remove.disabled=state.sending; remove.addEventListener('click',()=>{fileAttachmentDraft.remove(file.id);renderAttachments();updateControls();}); chip.append(remove); fragment.append(chip);
   }
   if (state.uploadingImages) fragment.append(el('span', 'attachment-uploading', '正在本地准备附件…'));
@@ -1233,9 +1231,13 @@ async function uploadChosenAttachments(files, kind = 'auto') {
   state.uploadingImages = true; renderAttachments(); updateControls();
   try {
     for (const file of files) {
-      const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 90000);
+      const image = asImage(file), mime = file.type || 'application/octet-stream';
+      const reference = !image && await desktopFileReference(file);
+      if(reference){fileAttachmentDraft.add(reference);renderAttachments();continue;}
+      const controller = new AbortController();
+      // Allow large streamed uploads over slower paired connections.
+      const timer = setTimeout(() => controller.abort(), Math.min(state.lan ? 120000 : 300000, 90000 + Math.ceil(file.size / 65536) * 1000));
       try {
-        const image = asImage(file), mime = file.type || 'application/octet-stream';
         const headers = { Authorization: `Bearer ${token}`, 'X-Filename': encodeURIComponent(file.name), 'Content-Type': image ? mime : 'application/octet-stream' };
         if (!image) headers['X-File-Mime'] = mime;
         const response = await fetch(image ? '/api/uploads' : '/api/file-uploads', { method: 'POST', signal: controller.signal, headers, body: file });
@@ -1758,8 +1760,9 @@ function onEvent(message) {
   }
   if(message.method==='account/updated')return accountIdentity.verify();
   if(message.method==='bridge/statisticsRecovered'){statsView.recovered();conversation.recoverTurnUsage();sessionSpeed.refresh();sessionUsage.refresh();return;}
+  if(message.method==='bridge/statisticsUpdated'){statsView.usageUpdated();return;}
   if(message.method==='bridge/accountLogin'){accountLoginPanel.update(message.params);if(['completed','loggedOut'].includes(message.params?.state)){accountIdentity.reset();resetAccountScopedViews('账户已改变');}return;}
-  if(message.method==='thread/tokenUsage/updated'){if(!state.connected)return;const snapshot=contextSnapshot(message.params);if(snapshot){cacheContext(snapshot,'live');if(snapshot.threadId===state.thread?.id)renderContext();statsView.usageUpdated();}return;}
+  if(message.method==='thread/tokenUsage/updated'){if(!state.connected)return;const snapshot=contextSnapshot(message.params);if(snapshot){cacheContext(snapshot,'live');if(snapshot.threadId===state.thread?.id)renderContext();}statsView.usageUpdated();return;}
   if(message.method==='bridge/threadReads'){
     const {scope, reads} = message.params;
     const changedScope = threadReadReporter.connect(scope);
@@ -1783,6 +1786,7 @@ function onEvent(message) {
   if (message.method === 'bridge/titleSummary') { titleSettings.reset(); if(message.params?.state==='failed')notice(message.params.error||'标题总结未完成，保留原名称。',true); return; }
   if (message.id !== undefined && message.method) { if (trackRequest(message)) renderRequests({notify:true}); return; }
   const p = message.params || {};
+  if(message.method==='turn/started'||message.method==='turn/completed')statsView.usageUpdated();
   if(state.thread?.id===p.threadId&&message.method==='turn/completed')sessionSpeed.refresh();
   if(currentRoute==='chat'&&state.thread?.id===p.threadId&&message.method==='item/completed')sessionSpeed.activity(p.item);
   if(message.method!=='turn/completed')threadCompletion.observe(message);
@@ -2253,7 +2257,7 @@ $('thread-menu').addEventListener('keydown',event=>{if(event.key==='ArrowDown'||
 
 $('refresh-archived').addEventListener('click',()=>loadArchived()); $('more-archived').addEventListener('click',()=>loadArchived(true));
 const preferencesView = createPreferences({ document, window, state, $, el, api, notice, confirm: text => confirm(text), onChange:(preferences,appearance)=>{
-  if(state.desktop)desktopCompanion.appearance(preferences.desktopCompanion,appearance,preferences.desktopCompanionSize);
+  if(state.desktop)desktopCompanion.appearance(preferences.desktopCompanion,appearance,preferences.desktopCompanionSize,preferences.desktopCompanionAlwaysOnTop);
   questionNotifications?.sync(state.requests,{notify:false});
 } });
 const { loadDesktopState } = preferencesView;
@@ -2278,6 +2282,11 @@ questionNotifications=createQuestionNotifications({document,window,host:$('quest
     else notice('已打开对应对话。如问题位于更早的记录，请加载更早消息。');
   },
 });
+async function openTaskConversation(threadId){
+  if(state.sending||state.loadingThread)throw new Error('当前操作结束后请再打开。');
+  await openThread(state.threads.find(thread=>thread.id===threadId)||{id:threadId});
+  if(state.thread?.id!==threadId||state.loadingThread)throw new Error('对话加载被其他导航打断。');
+}
 desktopWebView?.addEventListener('message', async ({data})=>{
   if(!state.desktop)return;
   if(data?.type==='companionResize'){
@@ -2288,12 +2297,16 @@ desktopWebView?.addEventListener('message', async ({data})=>{
   if(data?.type!=='companionOpen')return;
   if(data.target==='appearance')openSettings('appearance');
   else if(data.target==='question'||data.target==='approval')void questionNotifications.openPending(data.target);
+  else if(data.target==='thread'&&typeof data.threadId==='string'&&data.threadId){
+    try{await openTaskConversation(data.threadId);$('conversation').focus({preventScroll:true});}
+    catch(error){notice('无法打开该对话：'+error.message,true);}
+  }
 });
 taskNotifications=mountTaskNotifications({document,window,notice,
   snapshot:()=>({connected:state.connected&&lastEventAt>0&&Date.now()-lastEventAt<60000,canOpen:taskNavigationReady&&state.connected&&!state.loadingThread&&!state.sending}),
   title:id=>(state.thread?.id===id?state.thread:state.threads.find(thread=>thread.id===id))?.name||'Codex 任务',
   resolveTarget:async threadId=>(await api('/api/mobile/task-target',{threadId})).threadId,
-  openThread:async threadId=>{if(state.sending||state.loadingThread)throw new Error('当前操作结束后请再打开。');await openThread(state.threads.find(thread=>thread.id===threadId)||{id:threadId});if(state.thread?.id!==threadId||state.loadingThread)throw new Error('对话加载被其他导航打断。');},
+  openThread:openTaskConversation,
 });
 // Keep the caret visible when the phone keyboard opens.
 $('prompt').addEventListener('focus', () => { if (matchMedia('(pointer:coarse)').matches) setTimeout(() => $('compose').scrollIntoView({ block: 'end' }), 250); });

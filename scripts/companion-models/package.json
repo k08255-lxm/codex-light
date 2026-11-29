@@ -1,0 +1,12 @@
+{
+  "name": "codecang-companion-models",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:nailong": "node build-nailong.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.62.1",
+    "three": "0.180.0"
+  }
+}

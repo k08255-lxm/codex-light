@@ -2,7 +2,7 @@
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  Title="码舱桌面伙伴" Width="172" Height="186" WindowStyle="None" ResizeMode="NoResize"
- AllowsTransparency="True" Background="Transparent" Topmost="True" ShowInTaskbar="False"
+ AllowsTransparency="True" Background="Transparent" ShowInTaskbar="False"
  ShowActivated="False" WindowStartupLocation="Manual" UseLayoutRounding="True"
  FontFamily="Segoe UI, Microsoft YaHei UI" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
@@ -15,11 +15,12 @@
   <SolidColorBrush x:Key="Notice" Color="#A26118"/>
   <Style x:Key="Action" TargetType="Button">
    <Setter Property="Foreground" Value="{DynamicResource Text}"/><Setter Property="Background" Value="{DynamicResource Soft}"/>
+   <Setter Property="HorizontalContentAlignment" Value="Center"/>
    <Setter Property="Padding" Value="11,6"/><Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
     <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="7"
      BorderThickness="1" BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
-     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
     </Border>
     <ControlTemplate.Triggers>
      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Muted}"/></Trigger>
@@ -36,7 +37,8 @@
    <Ellipse.Fill><RadialGradientBrush><GradientStop Color="#55362619" Offset="0"/><GradientStop Color="#00362619" Offset="1"/></RadialGradientBrush></Ellipse.Fill>
   </Ellipse>
   <Grid x:Name="Art" RenderTransformOrigin=".5,.97" Margin="3,4,3,0" IsHitTestVisible="False" RenderOptions.BitmapScalingMode="HighQuality">
-   <Image x:Name="Figure" Stretch="Uniform" VerticalAlignment="Bottom"/>
+   <Image x:Name="PreviousFigure" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Bottom"/>
+   <Image x:Name="Figure" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Bottom"/>
   </Grid>
   <Border x:Name="StatusBadge" Grid.Row="1" CornerRadius="12" HorizontalAlignment="Center" MaxWidth="172" Margin="0,0,0,3"
    Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="9,3">
@@ -45,6 +47,9 @@
     <TextBlock x:Name="Summary" Foreground="{DynamicResource Text}" FontSize="11" MaxWidth="137" TextTrimming="CharacterEllipsis"/>
    </StackPanel>
   </Border>
+  <Canvas Grid.RowSpan="2" IsHitTestVisible="False">
+   <Rectangle x:Name="ClickAnchor" Fill="#01000000" Visibility="Collapsed"/>
+  </Canvas>
   <Button x:Name="CharacterButton" Grid.RowSpan="2" Cursor="Hand" Background="Transparent"
    Click="Greet" PreviewMouseLeftButtonDown="Press" PreviewMouseMove="MoveCharacter"
    ContextMenuOpening="ShowContext" PreviewMouseRightButtonUp="RightClick" PreviewKeyDown="CharacterKey"
@@ -71,19 +76,30 @@
        <StackPanel Grid.Column="3"><TextBlock Text="子代理" Foreground="{DynamicResource Muted}" FontSize="11"/><TextBlock x:Name="Agents" FontWeight="SemiBold" FontSize="19"/></StackPanel>
       </Grid>
      </Border>
-     <ScrollViewer x:Name="TaskList" MaxHeight="90" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
-      <TextBlock x:Name="TaskNames" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Muted}"/>
+     <ScrollViewer x:Name="TaskList" MaxHeight="104" VerticalScrollBarVisibility="Auto" Focusable="False" Margin="0,6,0,0">
+      <StackPanel>
+       <ItemsControl x:Name="TaskRows" Focusable="False">
+        <ItemsControl.ItemTemplate><DataTemplate>
+         <Button Click="OpenTask" IsEnabled="{Binding CanOpen}" Style="{StaticResource Action}" Background="Transparent"
+          HorizontalContentAlignment="Stretch" Padding="6,4" ToolTip="{Binding Description}" AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding ThreadId}">
+          <DockPanel>
+           <TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" Foreground="{DynamicResource Muted}" FontSize="10" MaxWidth="83" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+           <TextBlock Text="{Binding Title}" Foreground="{DynamicResource Accent}" FontSize="12" Margin="0,0,4,0" TextTrimming="CharacterEllipsis"/>
+          </DockPanel>
+         </Button>
+        </DataTemplate></ItemsControl.ItemTemplate>
+       </ItemsControl>
+       <TextBlock x:Name="MoreTasks" FontSize="11" Foreground="{DynamicResource Muted}" Margin="6,2"/>
+      </StackPanel>
      </ScrollViewer>
      <DockPanel Margin="0,11,0,2"><TextBlock Text="剩余额度" FontWeight="SemiBold"/><TextBlock x:Name="QuotaNote" Foreground="{DynamicResource Muted}" FontSize="11" HorizontalAlignment="Right"/></DockPanel>
      <StackPanel x:Name="QuotaRows"/>
-     <DockPanel Margin="0,12,0,0">
-      <TextBlock Text="角色大小" FontWeight="SemiBold" VerticalAlignment="Center"/>
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-       <Button x:Name="Smaller" Content="−" AutomationProperties.Name="缩小角色" Style="{StaticResource Action}" Padding="8,2" Click="ChangeSize"/>
-       <TextBlock x:Name="SizeLabel" Width="44" TextAlignment="Center" VerticalAlignment="Center"/>
-       <Button x:Name="Larger" Content="+" AutomationProperties.Name="放大角色" Style="{StaticResource Action}" Padding="8,2" Click="ChangeSize"/>
-      </StackPanel>
-     </DockPanel>
+     <Grid Margin="0,12,0,2">
+      <TextBlock Text="角色大小" FontWeight="SemiBold"/>
+      <TextBlock x:Name="SizeLabel" HorizontalAlignment="Right" Foreground="{DynamicResource Muted}"/>
+     </Grid>
+     <Slider x:Name="SizeSlider" SmallChange="1" LargeChange="10" TickFrequency="1" IsSnapToTickEnabled="True" IsMoveToPointEnabled="True"
+       AutomationProperties.Name="角色大小（百分比）" Foreground="{DynamicResource Accent}"/>
      <TextBlock x:Name="SizeError" Text="大小未保存，可重新调整。" Visibility="Collapsed" FontSize="11" Foreground="{DynamicResource Notice}"/>
      <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
       <Button x:Name="OpenApp" Click="OpenMain" Style="{StaticResource Action}" FontSize="12"/>

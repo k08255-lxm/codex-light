@@ -3,6 +3,7 @@ import {createTurnActivity, signalsLiveTurn, taskPreview} from '../public/ui/tas
 import {MobileTaskRoutes, validTaskId as validId} from './mobile-task-routes.mjs';
 
 const completedStates = new Set(['completed','failed','interrupted']);
+const inactiveStatuses = new Set(['idle','notLoaded','systemError']);
 const retentionMs = 15 * 60_000;
 
 function noticeDetails(notice) {
@@ -17,7 +18,8 @@ export class MobileNotificationFeed {
   #finished = new Map();
   #running = new Map();
   #notices = createQuestionNoticeState({maxAsyncItems:1024});
-  #superseded = new Set();
+  #retired = new Map();
+  #checks = new Map();
 
   constructor({readThread, changed = () => {},isQuestionIgnored=()=>false}) {
     this.changed = changed;
@@ -26,16 +28,33 @@ export class MobileNotificationFeed {
   }
 
   reset(){
-    this.#finished.clear();this.#running.clear();this.#superseded.clear();
+    this.#finished.clear();this.#running.clear();this.#retired.clear();this.#checks.clear();
     this.routes.reset();this.#notices.reset();this.changed();
   }
 
   rememberThread(thread, listed=false) {
     this.routes.remember(thread,listed);
-    if (!validId(thread?.id) || this.#running.has(thread.id) || !Array.isArray(thread.turns)
-        || ['idle','notLoaded','systemError'].includes(thread.status?.type)) return;
+    if (!validId(thread?.id) || this.#running.has(thread.id) || !Array.isArray(thread.turns) || thread.status?.type!=='active') return;
     const latest=thread.turns.at(-1);
     if (latest?.status==='inProgress' && validId(latest.id) && this.#track(thread.id,latest.id)) this.changed();
+  }
+
+  activeThreadIds() { return this.#running.keys(); }
+  cancelReconcile() { this.#checks.clear(); }
+
+  reconcileThread(threadId, read, current) {
+    if (this.#checks.has(threadId)) return this.#checks.get(threadId);
+    const check = Promise.resolve().then(()=>this.#checks.get(threadId)===check&&current()?read():{}).then(({thread, turn})=>{
+      if (this.#checks.get(threadId)!==check || !current() || thread?.id!==threadId) return;
+      this.routes.remember(thread);
+      if (inactiveStatuses.has(thread.status?.type)) this.#stop(threadId);
+      else if (thread.status?.type==='active' && turn?.status==='inProgress' && validId(turn.id) && this.#track(threadId,turn.id)) this.changed();
+      else if (completedStates.has(turn?.status) && validId(turn.id)) this.#stop(threadId,turn.id);
+    }).finally(()=>{
+      if (this.#checks.get(threadId)===check) this.#checks.delete(threadId);
+    });
+    this.#checks.set(threadId,check);
+    return check;
   }
 
   ignoreQuestion(threadId,itemId) {
@@ -43,15 +62,14 @@ export class MobileNotificationFeed {
     this.changed();
   }
 
-  #track(threadId,turnId) {
+  #track(threadId,turnId,{live=true}={}) {
     const key = threadId + '\n' + turnId;
-    if (this.#finished.has(key) || this.#superseded.has(key)) return null;
+    const retired = this.#retired.get(key);
+    if ((retired && (retired!=='inactive' || !live)) || this.#finished.has(key)) return null;
+    if (retired==='inactive') this.#retired.delete(key);
     let activity = this.#running.get(threadId);
     if (activity?.turnId === turnId) return activity;
-    if (activity) {
-      this.#superseded.add(threadId + '\n' + activity.turnId);
-      if (this.#superseded.size > 256) this.#superseded.delete(this.#superseded.values().next().value);
-    }
+    if (activity) this.#retire(threadId,activity.turnId,'superseded');
     activity = createTurnActivity(turnId);
     this.#running.delete(threadId);
     this.#running.set(threadId,activity);
@@ -59,39 +77,73 @@ export class MobileNotificationFeed {
     return activity;
   }
 
+  #retire(threadId,turnId,reason) {
+    const key = threadId + '\n' + turnId;
+    const previous = this.#retired.get(key);
+    if (!previous || previous==='inactive') this.#retired.set(key,reason);
+    if (this.#retired.size > 256) this.#retired.delete(this.#retired.keys().next().value);
+  }
+
+  #stop(threadId,turnId) {
+    const activity = this.#running.get(threadId);
+    if (validId(turnId)) this.#retire(threadId,turnId,'terminal');
+    if (activity && turnId && activity.turnId!==turnId) return;
+    if (activity) {
+      if (!turnId) this.#retire(threadId,activity.turnId,'inactive');
+      this.#running.delete(threadId);
+      this.changed();
+    }
+    for (const parent of this.#running.values()) if (parent.collaborators.has('native:'+threadId)) {
+      parent.finishChild(threadId); this.changed();
+    }
+  }
+
+  #verifyInactive(threadId, activity) {
+    // The thread-level notification carries no turn ID. The engine can send
+    // it before turn/completed, and a later live read can refer to the same turn.
+    // Leave the turn visible while checking the engine's current thread state.
+    void this.reconcileThread(threadId,async()=>{
+      try {return {thread:await this.routes.readThread(threadId)};}
+      catch(error){
+        if(error?.code===-32600&&[`thread not loaded: ${threadId}`,`thread not found: ${threadId}`].includes(error.message))
+          return {thread:{id:threadId,status:{type:'notLoaded'}}};
+        throw error;
+      }
+    },()=>this.#running.get(threadId)===activity).catch(()=>{}); // Keep verified activity until another event or successful check.
+  }
+
   observe(message, now = Date.now()) {
     const {method, params = {}} = message;
     const {thread, turn, threadId = thread?.id} = params;
     if (method === 'bridge/status' && params.connected === false) {
-      this.#finished.clear(); this.#running.clear(); this.#superseded.clear(); this.routes.reset();
+      this.#finished.clear(); this.#running.clear(); this.#retired.clear(); this.#checks.clear(); this.routes.reset();
     }
     this.routes.observe(message);
     if (method === 'bridge/status' || method === 'serverRequest/resolved' || message.id !== undefined) this.changed();
     if (!validId(threadId)) return;
     const previous = this.#running.get(threadId), revision = previous?.revision;
     const turnId = turn?.id || params.turnId;
-    if (validId(turnId) && (method === 'turn/started' || method === 'turn/completed')) this.routes.isRoot(threadId);
-    if (validId(turnId) && (method === 'turn/started' || (!previous && signalsLiveTurn(method)))) {
+    const started = method === 'turn/started';
+    const ended = method === 'turn/completed' || method === 'turn/interrupted';
+    const closed = ['thread/closed','thread/archived','thread/deleted'].includes(method);
+    const inactive = method === 'thread/status/changed' && inactiveStatuses.has(params.status?.type);
+    if(started || ended || closed || inactive || (!previous && signalsLiveTurn(method))) this.#checks.delete(threadId);
+    if (validId(turnId) && (started || ended)) this.routes.isRoot(threadId);
+    if (validId(turnId) && (started || (!previous && signalsLiveTurn(method)))) {
       this.#track(threadId,turnId);
     }
     const activity = this.#running.get(threadId);
     if (activity && activity.turnId === turnId) activity.observe(message);
-    const inactive = method === 'thread/closed' || (method === 'thread/status/changed' && ['idle','notLoaded','systemError'].includes(params.status?.type));
-    if (inactive || (method === 'turn/completed' && (!activity || activity.turnId === turnId))) {
-      this.#running.delete(threadId);
-      for (const parent of this.#running.values()) if (parent.collaborators.has('native:'+threadId)) {
-        parent.finishChild(threadId); this.changed();
-      }
-    }
+    if (closed || (ended && validId(turnId))) this.#stop(threadId,closed ? null : turnId);
+    if (inactive && previous) this.#verifyInactive(threadId,previous);
     if (method === 'thread/archived' || method === 'thread/deleted') {
-      this.#running.delete(threadId);
       for (const [key, task] of this.#finished) if (task.threadId === threadId) this.#finished.delete(key);
       this.#notices.forgetThread(threadId);
     }
     if (method === 'thread/unarchived') this.#notices.restoreThread(threadId);
-    if (method === 'turn/completed' && validId(turnId) && completedStates.has(turn?.status) && !this.#superseded.has(threadId + '\n' + turnId)) {
+    if (ended && validId(turnId) && (method === 'turn/interrupted' || completedStates.has(turn?.status)) && this.#retired.get(threadId + '\n' + turnId)!=='superseded') {
       const key = `${threadId}\n${turnId}`;
-      if (!this.#finished.has(key)) this.#finished.set(key,{threadId,turnId,state:turn.status,at:now});
+      if (!this.#finished.has(key)) this.#finished.set(key,{threadId,turnId,state:method==='turn/interrupted'?'interrupted':turn.status,at:now});
       if (this.#finished.size > 128) this.#finished.delete(this.#finished.keys().next().value);
       this.changed();
     }
@@ -105,13 +157,10 @@ export class MobileNotificationFeed {
   }
 
   snapshot({connected, serverInstance, threads, requests, details = false, companion = false, now = Date.now()}) {
-    this.#notices.sync(requests,{notify:false});
-    for (const [key, task] of this.#finished) if (now-task.at >= retentionMs) this.#finished.delete(key);
-    const pending = connected ? this.#notices.snapshot() : [];
     const active = connected ? new Map(this.#running) : new Map();
     if (connected) for (const row of threads) {
       if (validId(row.threadId) && validId(row.activeTurnId) && row.state === 'active') {
-        const activity = this.#track(row.threadId,row.activeTurnId);
+        const activity = this.#track(row.threadId,row.activeTurnId,{live:false});
         if (activity) active.set(row.threadId,activity);
       }
     }
@@ -135,6 +184,9 @@ export class MobileNotificationFeed {
       for (const [root,team] of teams) if(!active.has(root)) backgroundAgents+=team.size;
       return {connected,running,backgroundAgents};
     }
+    this.#notices.sync(requests,{notify:false});
+    for (const [key, task] of this.#finished) if (now-task.at >= retentionMs) this.#finished.delete(key);
+    const pending = connected ? this.#notices.snapshot() : [];
     for (const [threadId,activity] of active) {
       if (!this.routes.isRoot(threadId)) continue;
       tasks.set(threadId,{threadId,turnId:activity.turnId,state:'running',phase:activity.phase,...(details && {details:activity.details()})});

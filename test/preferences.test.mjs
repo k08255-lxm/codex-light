@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {DEFAULT_PREFERENCES,PREFERENCE_KEY,validatePreferences,readPreferences,savePreferences,effectiveAppearance} from '../public/preferences.js';
 import {createDocument} from './mini-dom.mjs';import {createPreferences} from '../public/ui/preferences-view.js';
 const memory=(raw=null)=>({raw,getItem(){return this.raw;},setItem(key,value){assert.equal(key,PREFERENCE_KEY);this.raw=value;}});
-const {visualStyle:_omit,keepAwakeDuringTask:_task,keepAwakeDuringRemote:_remote,desktopCompanion:_companion,desktopCompanionSize:_size,...LEGACY}=DEFAULT_PREFERENCES;
+const {visualStyle:_omit,keepAwakeDuringTask:_task,keepAwakeDuringRemote:_remote,desktopCompanion:_companion,desktopCompanionSize:_size,desktopCompanionAlwaysOnTop:_topmost,...LEGACY}=DEFAULT_PREFERENCES;
 
 test('strict non-sensitive preference schema rejects unknown, invalid and mixed legacy data',()=>{
  for(const change of [{token:'secret'},{theme:'invert'},{fontScale:99},{motion:'yes'},{approvalNotice:'true'},{version:2},{visualStyle:'neon'},{visualStyle:null}])assert.throws(()=>validatePreferences({...DEFAULT_PREFERENCES,...change}),JSON.stringify(change));
@@ -9,7 +9,10 @@ test('strict non-sensitive preference schema rejects unknown, invalid and mixed 
  assert.deepEqual([DEFAULT_PREFERENCES.theme,DEFAULT_PREFERENCES.motion,DEFAULT_PREFERENCES.visualStyle],['dark','system','codex']);
  assert.equal(validatePreferences(LEGACY).desktopCompanion,'off');
  assert.equal(validatePreferences(LEGACY).desktopCompanionSize,100);
- for(const size of ['125',0,110,225])assert.throws(()=>validatePreferences({...LEGACY,desktopCompanionSize:size}));
+ assert.equal(validatePreferences(LEGACY).desktopCompanionAlwaysOnTop,true);
+ assert.throws(()=>validatePreferences({...LEGACY,desktopCompanionAlwaysOnTop:'false'}));
+ for(const size of ['125',49.9,200.1,NaN,Infinity])assert.throws(()=>validatePreferences({...LEGACY,desktopCompanionSize:size}));
+ for(const size of [50,75,110,137.49,137.5,137.625,200])assert.equal(validatePreferences({...LEGACY,desktopCompanionSize:size}).desktopCompanionSize,Math.round(size));
  assert.throws(()=>validatePreferences({...LEGACY,desktopCompanion:'unknown'}));
  for(const key of ['keepAwakeDuringTask','keepAwakeDuringRemote']){
   assert.equal(validatePreferences(LEGACY)[key],false);
@@ -39,14 +42,14 @@ test('system theme/motion, explicit override and visual style resolve determinis
 
 
 // ---- Real preferences view over a minimal DOM ----
-async function view({desktop=false,storage=memory(),androidBridge,api=async()=>{throw new Error('unexpected api');}}={}){
+async function view({desktop=false,storage=memory(),androidBridge,webview,api=async()=>{throw new Error('unexpected api');}}={}){
  const document=createDocument();document.documentElement=document.createElement('html');
  const nodes=new Map(),calls=[],notices=[];
  const $=id=>{if(!nodes.has(id)){const node=document.createElement(id.startsWith('preference-')&&!['preference-status','preference-native-reload'].includes(id)?'input':'div');node.id=id;nodes.set(id,node);}return nodes.get(id);};
  const choices=[...['system','light','dark'].map(theme=>{const b=document.createElement('button');b.dataset.themeChoice=theme;return b;}),...['codex','claude','dsh'].map(style=>{const b=document.createElement('button');b.dataset.styleChoice=style;return b;})];
  document.querySelectorAll=selector=>choices.filter(button=>selector==='[data-theme-choice]'?button.dataset.themeChoice:button.dataset.styleChoice);
  const media={matches:false,addEventListener(){}};
- const prefs=createPreferences({document,window:{localStorage:storage,matchMedia:()=>media,CodexLightNative:androidBridge},state:{desktop,serverInstance:'i'},$,el:(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;},
+ const prefs=createPreferences({document,window:{localStorage:storage,matchMedia:()=>media,CodexLightNative:androidBridge,chrome:{webview}},state:{desktop,serverInstance:'i'},$,el:(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;},
   api:async(path,body)=>{calls.push([path,body]);return api(path,body);},notice:(text,error)=>notices.push([text,!!error]),confirm:()=>true});
  const settle=()=>new Promise(resolve=>setImmediate(resolve));
  return {prefs,document,$,calls,notices,storage,settle,click:async value=>{choices.find(b=>b.dataset.styleChoice===value||b.dataset.themeChoice===value).click();await settle();},pressed:()=>choices.map(b=>b.getAttribute('aria-pressed'))};
@@ -92,6 +95,34 @@ test('a failed desktop preference read uses defaults explicitly instead of brows
  const h=await view({desktop:true,storage,api:async path=>{if(path==='/api/desktop/theme')return {};throw new Error('state unavailable');}});
  await h.prefs.loadDesktopState();
  assert.equal(h.document.documentElement.dataset.theme,'dark');assert.match(h.$('preference-status').textContent,/无法读取本机偏好.*默认外观/);assert.equal(h.notices.at(-1)[1],true);
+});
+
+test('companion slider previews continuously and preserves the latest release across a slow or failed save',async()=>{
+ const messages=[],sizes=[];
+ let saved={...DEFAULT_PREFERENCES,desktopCompanion:'lulu'},resume,fail=false;
+ const h=await view({desktop:true,webview:{postMessage:m=>messages.push(m)},api:async(path,body)=>{
+  if(path==='/api/desktop/theme')return {};
+  if(body){
+   sizes.push(body.preferences.desktopCompanionSize);
+   if(sizes.length===1)await new Promise(resolve=>{resume=resolve;});
+   if(fail)throw new Error('disk unavailable');
+   saved=body.preferences;
+  }
+  return {preferences:saved};
+ }});
+ await h.prefs.loadDesktopState();
+ const control=h.$('preference-companion-size');
+ function drag(value){control.value=String(value);control.dispatch('input');}
+ drag(111.25);drag(123.375);
+ assert.deepEqual(messages.map(m=>m.size),[111,123]);assert.deepEqual(sizes,[]);
+ control.dispatch('change');await h.settle();
+ drag(135.5);control.dispatch('change');drag(157.625);control.dispatch('change');
+ resume();await h.settle();
+ assert.deepEqual(sizes,[123,158]);assert.equal(saved.desktopCompanionSize,158);
+ assert.equal(control.value,'158');assert.equal(control.getAttribute('aria-valuetext'),'158%');assert.equal(messages.at(-1).size,null);
+ fail=true;drag(92.5);control.dispatch('change');await h.settle();
+ assert.equal(control.value,'158');assert.equal(h.notices.at(-1)[1],true);
+ assert.deepEqual(messages.at(-1),{type:'companionSizePreview',size:null});
 });
 
 test('system sleep switches are desktop-only and persist each choice independently',async()=>{

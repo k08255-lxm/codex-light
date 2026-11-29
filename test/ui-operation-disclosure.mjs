@@ -80,7 +80,9 @@ try {
   await measure(group,'Space',true,true);
   await measure(row,'Enter',true,true);stream();
   await measure(row,'Enter',false,true);
+  await row.locator(':scope > summary').click();
   await measure(group,'Space',false,true);
+  assert.equal(await row.evaluate(node=>node.open),false,'closing the group resets the nested operation');
   await group.locator('summary').first().focus();
   await page.keyboard.press('Enter');await page.waitForTimeout(45);await page.keyboard.press('Enter');
   await page.waitForTimeout(220);assert.equal(await group.evaluate(node=>node.open),false);

@@ -1,6 +1,5 @@
 const MAX_NAME_LENGTH = 255;
 const MAX_MIME_LENGTH = 128;
-const MAX_SIZE_BYTES = 20 * 1024 * 1024; // 20 MiB
 const ALLOWED_FIELDS = new Set(["name", "size", "mime"]);
 const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F-\u009F]/u;
 
@@ -169,10 +168,9 @@ function validateSize(size) {
   if (
     typeof size !== "number" ||
     !Number.isSafeInteger(size) ||
-    size < 0 ||
-    size > MAX_SIZE_BYTES
+    size < 0
   ) {
-    fail(`Attachment size must be an integer from 0 to ${MAX_SIZE_BYTES}.`);
+    fail("Attachment size must be a non-negative safe integer.");
   }
 }
 
@@ -220,24 +218,41 @@ export function needsJsonLinesCheck(name, mime) {
     (type === "" || type === "application/octet-stream" || jsonLinesRule.mimeTypes.has(type));
 }
 
-export async function isJsonLinesContent(bytes) {
-  let source;
-  try { source = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
-  catch (error) { if (error instanceof TypeError) return false; throw error; }
-  let foundRecord = false;
-  for (let start = 0, lines = 0; start < source.length; lines++) {
-    if (lines && lines % 8192 === 0) await new Promise(resolve => setImmediate(resolve));
-    const newline = source.indexOf("\n", start);
-    const line = source.slice(start, newline === -1 ? source.length : newline);
-    if (!/^[ \t\r]*$/.test(line)) {
-      try { JSON.parse(line); }
-      catch (error) { if (error instanceof SyntaxError) return false; throw error; }
-      foundRecord = true;
+export async function isJsonLinesContent(handle, size) {
+  // A single exceptionally long record stays an unverified file reference.
+  // The inspection budget applies to one record, independently of the file size.
+  const maxRecordBytes = 20 * 1024 * 1024;
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  const startDecoder = new TextDecoder("utf-8", { fatal: true }), decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let fragments = [], length = 0, foundRecord = false, firstLine = true;
+  function finishLine(tail) {
+    let source;
+    try {
+      const bytes = fragments.length ? Buffer.concat([...fragments, tail], length + tail.length) : tail;
+      source = (firstLine ? startDecoder : decoder).decode(bytes);
+      if (!/^[ \t\r]*$/.test(source)) { JSON.parse(source); foundRecord = true; }
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof TypeError) return false;
+      throw error;
     }
-    if (newline === -1) break;
-    start = newline + 1;
+    fragments = []; length = 0; firstLine = false;
+    return true;
   }
-  return foundRecord;
+  for (let offset = 0; offset < size;) {
+    const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - offset), offset);
+    if (!bytesRead) throw new Error('Attachment read incomplete');
+    offset += bytesRead;
+    const data = chunk.subarray(0, bytesRead);
+    for (let start = 0; start < data.length;) {
+      const end = data.indexOf(10, start);
+      const fragment = data.subarray(start, end < 0 ? data.length : end);
+      if (length + fragment.length > maxRecordBytes) return false;
+      if (end < 0) { fragments.push(Buffer.from(fragment)); length += fragment.length; break; }
+      if (!finishLine(fragment)) return false;
+      start = end + 1;
+    }
+  }
+  return (!length || finishLine(Buffer.alloc(0))) && foundRecord;
 }
 
 /**

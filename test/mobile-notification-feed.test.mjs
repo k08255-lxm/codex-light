@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from '../src/server.mjs';
 import {DemoClient} from '../src/demo.mjs';
+import {DesktopState} from '../src/desktop-state.mjs';
+import {DEFAULT_PREFERENCES} from '../public/preferences.js';
 import {MobileNotificationFeed} from '../src/mobile-notification-feed.mjs';
 import {MobileTaskRoutes} from '../src/mobile-task-routes.mjs';
 
@@ -15,8 +17,9 @@ function feedWithRoots(...ids){
   return feed;
 }
 
-test('companion counts confirmed root turns, lists titles, and counts a working child once across parent and child events',()=>{
+test('companion counts confirmed root turns, lists titles, and counts a working child once across parent and child events',async()=>{
   const feed=feedWithRoots('parent','loaded');
+  feed.routes.readThread=async id=>({id,source:'vscode',status:{type:'idle'}});
   feed.rememberThread({id:'parent',source:'vscode',name:'改角色'});
   feed.rememberThread({id:'loaded',source:'vscode',status:{type:'active'}});
   const snapshot=()=>feed.snapshot({connected:true,companion:true,threads:[],requests:new Map()}).running;
@@ -31,9 +34,164 @@ test('companion counts confirmed root turns, lists titles, and counts a working 
   notify('turn/completed','c1','tc1',{turn:{id:'tc1',status:'completed'}});
   assert.equal(snapshot()[0].agents,1);
   notify('thread/status/changed','c2',null,{status:{type:'idle'}});
+  await new Promise(setImmediate);
   assert.equal(snapshot()[0].agents,0);
   notify('thread/status/changed','parent',null,{status:{type:'idle'}});
+  await new Promise(setImmediate);
   assert.deepEqual(snapshot(),[]);
+});
+
+test('companion separates DSH and native children and stops tracking their actual interruptions',()=>{
+  const feed=feedWithRoots('parent');
+  const emit=(method,threadId,params)=>feed.observe({method,params:{threadId,...params}});
+  const snapshot=()=>feed.snapshot({connected:true,companion:true,threads:[]});
+  emit('turn/started','parent',{turn:{id:'parent-turn'}});
+  emit('item/completed','parent',{turnId:'parent-turn',item:{id:'spawn',type:'subAgentActivity',kind:'started',agentThreadId:'child'}});
+  emit('turn/started','child',{turn:{id:'child-turn'}});
+  const dsh=(id,tool,status)=>emit('item/completed','parent',{turnId:'parent-turn',item:{id,type:'mcpToolCall',server:'dsh_subagent',tool,
+    status:'completed',arguments:{agent_id:'child'},result:{structuredContent:{agent_id:'child',status}}}});
+  dsh('start-dsh','dsh_start','running');
+  assert.equal(snapshot().running[0].agents,2);
+  emit('turn/interrupted','child',{turnId:'child-turn'});
+  assert.equal(snapshot().running[0].agents,1);
+  dsh('stop-dsh','dsh_interrupt','interrupted');
+  assert.equal(snapshot().running[0].agents,0);
+});
+
+test('a delayed active reply and session hint cannot revive an interrupted or replaced turn',async()=>{
+  const feed=feedWithRoots('root');
+  const thread={id:'root',source:'vscode',status:{type:'active'}};
+  const turn={id:'stopped',status:'inProgress'};
+  let resolve;
+  const check=feed.reconcileThread('root',()=>new Promise(done=>{resolve=done;}),()=>true);
+  await Promise.resolve();
+  feed.observe({method:'turn/interrupted',params:{threadId:'root',turnId:'stopped'}});
+  resolve({thread,turn});
+  await check;
+  const snapshot=activeTurnId=>feed.snapshot({connected:true,companion:true,threads:[{threadId:'root',state:'active',activeTurnId}]}).running;
+  assert.deepEqual(snapshot('stopped'),[]);
+  feed.rememberThread({id:'root',source:'vscode',turns:[{id:'history',status:'inProgress'}]});
+  assert.deepEqual(snapshot('stopped'),[]);
+  feed.observe({method:'turn/started',params:{threadId:'root',turn:{id:'fresh'}}});
+  feed.observe({method:'item/agentMessage/delta',params:{threadId:'root',turnId:'stopped',itemId:'late'}});
+  assert.deepEqual(snapshot('stopped').map(row=>row.turnId),['fresh']);
+});
+
+test('an unscoped idle notice respects a live turn and only a verified read can restore scoped activity',async()=>{
+  const id='root',turnId='current';
+  const live={id,source:'vscode',status:{type:'active'}};
+  let thread=live;
+  const feed=new MobileNotificationFeed({readThread:async()=>thread});
+  const hint=[{threadId:id,activeTurnId:turnId,state:'active'}];
+  const turn={id:turnId,status:'inProgress'};
+  const readLive=()=>feed.reconcileThread(id,async()=>({thread:live,turn}),()=>true);
+  const running=()=>feed.snapshot({connected:true,companion:true,threads:hint}).running.map(row=>row.turnId);
+  const event=(method,params)=>feed.observe({method,params:{threadId:id,...params}});
+  const idle=()=>event('thread/status/changed',{status:{type:'idle'}});
+  feed.rememberThread(live);
+  event('turn/started',{turn});
+  idle();
+  assert.deepEqual(running(),[turnId]);
+  await new Promise(setImmediate);
+  assert.deepEqual(running(),[turnId]);
+  thread={...live,status:{type:'idle'}};
+  idle();
+  await new Promise(setImmediate);
+  assert.deepEqual(running(),[],'the cached session hint cannot undo verified inactivity');
+  await readLive();
+  assert.deepEqual(running(),[turnId]);
+  event('turn/completed',{turn:{...turn,status:'completed'}});
+  await readLive();
+  assert.deepEqual(running(),[],'a verified terminal turn cannot be revived');
+});
+
+test('authenticated desktop stream recovers work already loaded or announced during its scan',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'codecang-companion-notifications-'));
+  const state=new DesktopState({root});
+  await state.preferences({...DEFAULT_PREFERENCES,desktopCompanion:'nailong'});
+  const client=new DemoClient();
+  const calls=[];
+  const listingRead=Promise.withResolvers(), continueScan=Promise.withResolvers();
+  const active={method:'thread/status/changed',params:{threadId:'late',status:{type:'active'}}};
+  let blockFirstRead=true,lateReadFailure;
+  client.threads.set('parent',{id:'parent',name:'Recovered conversation',source:'vscode',status:{type:'active'},preview:'PRIVATE PREVIEW'});
+  client.threads.set('native',{id:'native',source:{subAgent:{thread_spawn:{parent_thread_id:'parent'}}},status:{type:'active'}});
+  client.threads.set('history',{id:'history',source:'cli',status:{type:'notLoaded'}});
+  for(const id of ['parent','native','history'])client.turns.set(id,[{id:`${id}-turn`,status:'inProgress',items:[{text:'PRIVATE ITEM'}]}]);
+  const demoCall=client.call.bind(client);
+  client.call=(method,params)=>{
+    calls.push([method,params]);
+    if(method==='thread/loaded/list')return params.cursor?{data:['parent','native'],nextCursor:null}:{data:['history'],nextCursor:'next'};
+    if(method==='thread/read'){
+      if(params.threadId==='late'&&lateReadFailure)throw lateReadFailure;
+      if(params.threadId==='late')client.emit('event',active);
+      const thread=client.threads.get(params.threadId);
+      if(params.threadId==='history'&&blockFirstRead){
+        blockFirstRead=false;listingRead.resolve();
+        return continueScan.promise.then(()=>({thread}));
+      }
+      return {thread};
+    }
+    if(method==='thread/turns/list')return {data:client.turns.get(params.threadId).map(({id,status})=>({id,status}))};
+    return demoCall(method,params);
+  };
+  const app=await createServer({demo:true,desktop:true,client,desktopStateRoot:root});
+  const abort=new AbortController();
+  t.after(async()=>{abort.abort();await app.close();await rm(root,{recursive:true,force:true});});
+  await app.started;
+  const url=app.origin+'/api/events?companion=1';
+  assert.equal((await fetch(url)).status,401);
+  const response=await fetch(url,{headers:{Authorization:`Bearer ${app.token}`},signal:AbortSignal.any([abort.signal,AbortSignal.timeout(5000)])});
+  assert.equal(response.status,200);
+  const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer='';
+  async function nextSnapshot(match){
+    for(;;){
+      for(let end;(end=buffer.indexOf('\n\n'))!==-1;){
+        const raw=buffer.slice(0,end);buffer=buffer.slice(end+2);
+        if(!raw.startsWith('data: '))continue;
+        const event=JSON.parse(raw.slice(6));
+        if(event.method==='bridge/companionTasks'&&match(event.params))return event.params;
+      }
+      const {done,value}=await reader.read();assert.equal(done,false,'companion stream ended before the expected state');buffer+=value;
+    }
+  }
+  await listingRead.promise;
+  client.threads.set('late',{id:'late',source:'vscode',status:{type:'active'}});
+  client.turns.set('late',[{id:'late-turn',status:'inProgress'}]);
+  client.emit('event',active);
+  client.emit('event',active);
+  continueScan.resolve();
+  const found=await nextSnapshot(snapshot=>snapshot.running.some(row=>row.threadId==='late')&&snapshot.running.some(row=>row.agents===1));
+  assert.deepEqual(found,{connected:true,running:[
+    {threadId:'parent',turnId:'parent-turn',name:'Recovered conversation',phase:'work',agents:1},
+    {threadId:'late',turnId:'late-turn',name:'',phase:'work',agents:0},
+  ],backgroundAgents:0});
+  assert.doesNotMatch(JSON.stringify(found),/PRIVATE|history-turn/);
+  assert.deepEqual(calls.filter(([method])=>method==='thread/turns/list').map(([,params])=>params),['parent','native','late'].map(threadId=>({threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'})));
+  assert.equal(calls.filter(([method,params])=>method==='thread/read'&&params.threadId==='late').length,1,'active echoes do not repeat the lookup');
+  assert.equal(calls.filter(([method])=>method==='thread/loaded/list').length,2,'one paginated scan plus a targeted late lookup');
+  assert.equal(calls.some(([method])=>['thread/resume','thread/unsubscribe'].includes(method)),false);
+  lateReadFailure=Object.assign(new Error('PRIVATE PATH, MESSAGE AND CREDENTIAL'),{code:'RPC_TIMEOUT'});
+  client.emit('event',active);
+  const degraded=await nextSnapshot(snapshot=>snapshot.diagnostic);
+  assert.deepEqual(degraded.diagnostic,{code:'COMPANION_ACTIVITY_READ_FAILED',stage:'thread/read'});
+  assert.doesNotMatch(JSON.stringify(degraded),/PRIVATE/);
+  assert.deepEqual(degraded.running,found.running);
+  lateReadFailure=Object.assign(new Error('thread not loaded: late'),{code:-32600});
+  client.emit('event',active);
+  const unloaded=await nextSnapshot(snapshot=>!snapshot.diagnostic&&!snapshot.running.some(row=>row.threadId==='late'));
+  assert.deepEqual(unloaded.running,found.running.slice(0,1));
+  client.connected=false;
+  client.emit('event',{method:'bridge/status',params:{connected:false}});
+  assert.deepEqual((await nextSnapshot(snapshot=>!snapshot.connected)).running,[]);
+  client.threads.get('native').status={type:'idle'};
+  client.connected=true;
+  client.emit('event',{method:'bridge/status',params:{connected:true}});
+  const reconnected=await nextSnapshot(snapshot=>snapshot.running[0]?.turnId==='parent-turn');
+  assert.equal(reconnected.running[0].agents,0);
+  client.emit('event',{method:'turn/interrupted',params:{threadId:'parent',turnId:'parent-turn'}});
+  assert.deepEqual((await nextSnapshot(snapshot=>snapshot.connected&&!snapshot.running.length)).running,[]);
 });
 
 test('paired HTTP notification feed includes only active, terminal and pending routes',async t=>{

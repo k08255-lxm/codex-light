@@ -2,7 +2,13 @@ using System.Text.Json;
 
 namespace CodexLight.Desktop;
 
-internal enum CompanionPose { Idle, Work, Thinking, Command, Team, Cheer, Low, Question, Approval, Offline, Greet }
+internal enum CompanionPose { Idle, Work, Thinking, Command, Team, Cheer, Low, Question, Approval, Offline, Greet, Wave, Sleep }
+
+internal sealed record CompanionTask(string? ThreadId,string Title) {
+ public string Detail {get;init;}="";
+ public bool CanOpen=>ThreadId!=null;
+ public string Description=>ThreadId==null?Title:$"{Title}\n{ThreadId}";
+}
 
 internal sealed record QuotaWindow(int Minutes, double Remaining) {
  internal string Label => Minutes == 10080 ? "每周" : $"{Minutes / 60} 小时";
@@ -11,10 +17,17 @@ internal sealed record QuotaWindow(int Minutes, double Remaining) {
 }
 
 internal sealed record CompanionState(string Character, bool Dark, bool ReducedMotion, bool Connected,
- int Running, int Questions, int Approvals, QuotaWindow[] Quota, bool Stale, int SizePercent=100, CompanionPose WorkPhase=CompanionPose.Work) {
+ int Running, int Questions, int Approvals, QuotaWindow[] Quota, bool Stale, double SizePercent=100, CompanionPose WorkPhase=CompanionPose.Work) {
  internal int Agents {get;init;}
- internal string[] TaskNames {get;init;}=[];
- internal const int MinSize=50, MaxSize=200, SizeStep=25;
+ internal bool AlwaysOnTop {get;init;}=true;
+ internal CompanionTask[] Tasks {get;init;}=[];
+ internal const int MinSize=50, MaxSize=200;
+ internal static double RoundSize(double value)=>Math.Round(value,MidpointRounding.AwayFromZero);
+ internal static bool TrySize(JsonElement field,out double size){
+  size=0;
+  if(field.ValueKind!=JsonValueKind.Number || !field.TryGetDouble(out var value) || value is not (>=MinSize and <=MaxSize))return false;
+  size=RoundSize(value);return true;
+ }
  internal string Name => Character == "lulu" ? "水豚噜噜" : "奶龙";
  internal QuotaWindow? Limiting => Quota.MinBy(window => window.Remaining);
  internal CompanionPose Activity => !Connected ? CompanionPose.Offline : Questions > 0 ? CompanionPose.Question
@@ -25,20 +38,19 @@ internal sealed record CompanionState(string Character, bool Dark, bool ReducedM
   CompanionPose.Thinking => "思考中", CompanionPose.Command => "执行命令中", CompanionPose.Team => "子代理协作中",
   _ => "待机中"
  };
- internal string Summary {
-  get {
-   if (Activity is CompanionPose.Question or CompanionPose.Approval or CompanionPose.Offline || Stale || Limiting is not {} limit) return Status;
-   string task = Activity switch { CompanionPose.Idle => "待机", CompanionPose.Work when Running==1 => "工作中",
+ internal string Summary=>Describe(false);
+ internal string Describe(bool sleeping){
+   if (Activity is CompanionPose.Question or CompanionPose.Approval or CompanionPose.Offline || Stale || Limiting is not {} limit) return sleeping?"睡觉中":Status;
+   string task = Activity switch { CompanionPose.Idle => sleeping?"睡觉中":"待机", CompanionPose.Work when Running==1 => "工作中",
     CompanionPose.Work => $"{Running} 项运行", _ => Status };
    return $"{task} · {limit.ShortLabel} 剩 {limit.Percent}";
-  }
  }
  internal CompanionPose Pose => Activity==CompanionPose.Idle && !Stale && Limiting?.Remaining<=10 ? CompanionPose.Low : Activity;
  internal bool RecoveredFrom(CompanionState previous) =>
   Character==previous.Character && Activity==CompanionPose.Idle && previous.Pose==CompanionPose.Low && !Stale &&
   Limiting?.Remaining>30 && previous.Limiting is {} low && Quota.Any(q=>q.Minutes==low.Minutes);
 
- internal CompanionState Offline() => this with { Connected = false, Running = 0, Agents = 0, TaskNames = [], Questions = 0, Approvals = 0, Quota = [], Stale = false };
+ internal CompanionState Offline() => this with { Connected = false, Running = 0, Agents = 0, Tasks = [], Questions = 0, Approvals = 0, Quota = [], Stale = false };
 
  internal static bool TryRead(string json, out CompanionState? state) {
   state = null;
@@ -46,8 +58,8 @@ internal sealed record CompanionState(string Character, bool Dark, bool ReducedM
   try {
    using var document = JsonDocument.Parse(json);
    var root = document.RootElement;
-   if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("character",out var id) || id.ValueKind != JsonValueKind.String) return false;
-   string? character = id.GetString();
+   if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("character",out var characterId) || characterId.ValueKind != JsonValueKind.String) return false;
+   string? character = characterId.GetString();
    if (character == "off") return true;
    if (character is not ("nailong" or "lulu") || !Flag("dark",out bool dark) || !Flag("reducedMotion",out bool reduced)
     || !Flag("connected",out bool connected) || !Flag("stale",out bool stale) || !Count("running",out int running)
@@ -62,8 +74,8 @@ internal sealed record CompanionState(string Character, bool Dark, bool ReducedM
     quota.Add(new(duration,remaining));
    }
    // A previous web bundle has neither field and uses the original size and generic work pose.
-   int size=100;
-   if (root.TryGetProperty("size",out _) && (!Count("size",out size) || size is < MinSize or > MaxSize || size % SizeStep!=0)) return false;
+   double size=100;
+   if (root.TryGetProperty("size",out var sizeField) && !TrySize(sizeField,out size)) return false;
    var phase=CompanionPose.Work;
    if(root.TryGetProperty("phase",out var stage)){
     if(stage.ValueKind!=JsonValueKind.String)return false;
@@ -77,15 +89,32 @@ internal sealed record CompanionState(string Character, bool Dark, bool ReducedM
    }
    int agents=0;
    if(root.TryGetProperty("agents",out _) && !Count("agents",out agents))return false;
-   var names=new List<string>();
-   if(root.TryGetProperty("taskNames",out var titles)){
-    if(titles.ValueKind!=JsonValueKind.Array || titles.GetArrayLength()>32)return false;
-    foreach(var title in titles.EnumerateArray()){
+   var tasks=new List<CompanionTask>();var ids=new HashSet<string>(StringComparer.Ordinal);
+   bool hasIds=root.TryGetProperty("tasks",out var taskRows);
+   if(hasIds||root.TryGetProperty("taskNames",out taskRows)){
+    if(taskRows.ValueKind!=JsonValueKind.Array || taskRows.GetArrayLength()>32)return false;
+    foreach(var row in taskRows.EnumerateArray()){
+     string? threadId=null;var title=row;
+     if(hasIds){
+      if(row.ValueKind!=JsonValueKind.Object||!row.TryGetProperty("threadId",out var idField)||idField.ValueKind!=JsonValueKind.String||
+       idField.GetString() is not {Length:>0 and <=200} id||!char.IsAsciiLetterOrDigit(id[0])||
+       id.Any(c=>!char.IsAsciiLetterOrDigit(c)&&c is not ('.' or '_' or ':' or '/' or '-'))||!ids.Add(id)||!row.TryGetProperty("title",out title))return false;
+      threadId=id;
+     }
      if(title.ValueKind!=JsonValueKind.String || title.GetString() is not {Length:>0 and <=64} name || name.Any(char.IsControl))return false;
-     names.Add(name);
+     tasks.Add(new(threadId,name));
     }
    }
-   state = new(character,dark,reduced,connected,running,questions,approvals,[..quota],stale,size,phase){Agents=agents,TaskNames=[..names]};
+   for(int i=0;i<tasks.Count;i++){
+    var task=tasks[i];
+    if(task.ThreadId is not {} id||!tasks.Any(other=>other.ThreadId!=id&&other.Title==task.Title))continue;
+    int length=Math.Min(8,id.Length);
+    while(length<id.Length&&tasks.Any(other=>other.ThreadId!=id&&other.Title==task.Title&&other.ThreadId!.EndsWith(id[^length..],StringComparison.Ordinal)))length++;
+    tasks[i]=task with{Detail=id[^length..]};
+   }
+   bool alwaysOnTop=true;
+   if(root.TryGetProperty("alwaysOnTop",out _) && !Flag("alwaysOnTop",out alwaysOnTop))return false;
+   state = new(character,dark,reduced,connected,running,questions,approvals,[..quota],stale,size,phase){Agents=agents,Tasks=[..tasks],AlwaysOnTop=alwaysOnTop};
    if (!connected) state = state.Offline();
    return true;
 

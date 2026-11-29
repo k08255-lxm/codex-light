@@ -114,9 +114,10 @@ test('a collapse is never undone by a render that runs before the queued toggle 
   const {host,view}=mount();view.render(buildTurns(items,ledger));
   const group=host.querySelector('.turn-process'),summary=group.querySelector('.turn-process-summary');
   summary.dispatch('click');group.open=true;assert.equal(group.open,true);
-  const row=group.querySelector('.file-step');row.open=true;row.open=false;
+  const row=group.querySelector('.file-step');row.open=true;
   // Browser order under scroll clamping: click → default action closes → render → toggle event.
   summary.dispatch('click');group._open=false;
+  assert.equal(row.open,false,'a close clears child disclosures before a queued toggle or render');
   view.render(buildTurns(items,ledger));
   assert.equal(group.open,false,'render must not re-open a group the user just collapsed');
   for(let i=0;i<3;i++){summary.dispatch('click');group._open=!group._open;view.render(buildTurns(items,ledger));}
@@ -208,7 +209,10 @@ test('native and DSH inspector operations stop feedback when the parent task set
       rpc:async()=>({thread:{id:'child',turns:[{id:'t',status,items:[cmd('c','t',{status:'inProgress',exitCode:null,_complete:false})]}]}})});
     inspector.render();assert.equal(inspector.open('child',native?'native':'dsh'),true);
     await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(host.querySelector('.agent-operation-group').dataset.running,'true');
+    const operations=host.querySelector('.agent-operation-group');
+    assert.equal(operations.dataset.running,'true');
+    operations.open=true;host.querySelector('.step').open=true;operations.open=false;operations.open=true;
+    assert.equal(host.querySelector('.step').open,false);
     assert.equal(host.querySelector('.step').dataset.running,'true');
     for(const settled of ['completed','interrupted','failed']) {
       status=settled;row.status=settled==='failed'?'error':settled;
@@ -322,6 +326,7 @@ test('collapsed file steps show real added and removed counts in chat and agent 
  const group=host.querySelector('.turn-process'); group.open=true;
  const batch=group.querySelector('.file-batch');assert.equal(batch.open,false);
  assert.equal(batch.querySelector('.files-title').textContent,'已编辑 2 个文件');
+ assert.equal(batch.querySelector('.files-stats').textContent,'+3-1');
  batch.open=true;assert.ok(q(batch,'.file-step').every(record=>!record.open));
  const rows=q(group,'.step'), file=rows[1], created=rows[2];
  assert.deepEqual(rows.map(row=>row.querySelector('.step-verb').textContent),['已运行','已编辑','已创建','已运行']);
@@ -332,6 +337,9 @@ test('collapsed file steps show real added and removed counts in chat and agent 
  item.changes[0].diff=null;render();
  assert.equal(q(group,'.file-step')[1],created);assert.equal(created.open,true);
  assert.equal(file.open,false);assert.match(file.querySelector('.step-change-stats').textContent,/行数未知/);
+ assert.match(batch.querySelector('.files-stats').textContent,/已知 \+1-0.*1 个文件行数未知/);
+ group.open=false;group.open=true;
+ assert.equal(batch.open,false);assert.equal(created.open,false);
 });
 
 test('streaming and completed agent text render the same safe Markdown with local file controls', () => {

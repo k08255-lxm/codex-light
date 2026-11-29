@@ -45,6 +45,14 @@ lines.on('line',async line=>{
  let message;try{message=JSON.parse(line);}catch{return shutdown();}
  if(exact(message,['action'])&&message.action==='shutdown')return shutdown();
  try{if(installers.receive(message)||storageBridge.receive(message))return;}catch{return shutdown();}
+ if(message?.action==='referenceFile'){
+  if(!app||!exact(message,['action','requestId','path','mime'])||!uuid(message.requestId)||typeof message.path!=='string'||message.path.length>4096||!isAbsolute(message.path)||typeof message.mime!=='string')return shutdown();
+  let record=null,error=null;
+  try{const {path:privatePath,...visible}=await app.fileUploads.reference(message.path,message.mime);record=visible;}
+  catch(cause){error=cause.code?'无法访问所选文件，请确认文件仍在原位置。':cause.message;}
+  if(!stopping)process.stdout.write(JSON.stringify({type:'fileReferenceResult',requestId:message.requestId,record,error})+'\n');
+  return;
+ }
  if(exact(message,['action','requestId','path'])&&message.action==='folderPicked'){
   if(!uuid(message.requestId)||!pendingFolder||message.requestId!==pendingFolder.requestId||!(message.path===null||(typeof message.path==='string'&&message.path.length>0&&message.path.length<=4096&&!message.path.includes('\0')&&isAbsolute(message.path))))return shutdown();
   const pending=pendingFolder;pendingFolder=undefined;clearTimeout(pending.timeout);if(!pending.expired)pending.resolve(message.path);return;

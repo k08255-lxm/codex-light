@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { validateAttachmentMetadata as validate } from "../src/attachment-policy.mjs";
 
-const MAX_SIZE = 20 * 1024 * 1024;
 const BASE = Object.freeze({ name: "report.txt", size: 0, mime: "text/plain" });
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -91,8 +90,8 @@ test("enforces name, size and MIME type and length boundaries without normalizin
   assert.equal(validate({ ...BASE, name: spaced }).name, spaced);
   for (const name of [`${maxName}x`, "", 42, null]) rejects({ name });
 
-  for (const size of [0, 1, MAX_SIZE]) assert.equal(validate({ ...BASE, size }).size, size);
-  for (const size of [-1, MAX_SIZE + 1, 0.5, 1.25, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, "1", 1n, null]) rejects({ size });
+  for (const size of [0, 1, 21*1024*1024, Number.MAX_SAFE_INTEGER]) assert.equal(validate({ ...BASE, size }).size, size);
+  for (const size of [-1, 0.5, 1.25, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, "1", 1n, null]) rejects({ size });
 
   assert.equal(validate({ ...BASE, mime: "x".repeat(128) }).category, "unknown");
   for (const mime of ["x".repeat(129), 123, "text/plain\u0000", "text/plain\n"]) rejects({ mime });

@@ -11,7 +11,7 @@ test('explicit uploaded bytes stored safely; only owned IDs resolve; close prese
 });
 test('policy rejects unsafe names and executable/image uploads; MIME conflict stays unknown',async t=>{
  const {store}=await fixture(t);for(const filename of ['/a.txt','C:\\a.txt','a.exe','script.js'])await assert.rejects(()=>store.add(bytes(),{...meta,filename}));
- await assert.rejects(()=>store.add(bytes(),{filename:'a.png',mime:'image/png'}),/image/);
+ await assert.rejects(()=>store.add(bytes(),{filename:'a.png',mime:'image/png'}),/图片/);
  const file=await store.add(bytes(),{filename:'a.pdf',mime:'text/plain'});assert.equal(file.category,'unknown');assert.equal(file.riskWarning,true);assert.match(file.warning,/无法确认文件格式/);
  const zip=await store.add(bytes(),{filename:'a.zip',mime:'application/zip'});assert.equal(zip.riskWarning,true);assert.match(zip.warning,/压缩文件/);
 });
@@ -29,10 +29,21 @@ test('JSON Lines use verified UTF-8 records with compatible or missing MIME; con
 });
 test('oversize and failing streams clean only this attempt, not historical cache',async t=>{
  const {root,store}=await fixture(t);await fs.writeFile(path.join(root,'history.txt'),'keep');
- async function* huge(){yield Buffer.alloc(FILE_ATTACHMENT_LIMITS.fileBytes);yield Buffer.from('x');}
- await assert.rejects(()=>store.add(huge(),meta),/size/);assert.deepEqual(await fs.readdir(root),['history.txt']);
+ const old=await fs.open(path.join(root,'history.txt'),'r+');await old.truncate(FILE_ATTACHMENT_LIMITS.cacheBytes-3);await old.close();
+ async function* huge(){yield Buffer.from('abc');yield Buffer.from('x');}
+ await assert.rejects(()=>store.add(huge(),meta),/200 MiB/);assert.deepEqual(await fs.readdir(root),['history.txt']);
+ await fs.writeFile(path.join(root,'history.txt'),'keep');
  async function* broken(){yield Buffer.from('part');throw Error('failure');}
  await assert.rejects(()=>store.add(broken(),meta),/failure/);assert.equal(await fs.readFile(path.join(root,'history.txt'),'utf8'),'keep');assert.equal(store.listOwned().length,0);
+});
+test('native paths above the entire cache quota remain direct references, deletion only forgets them',async t=>{
+ const {root}=await fixture(t),cache=path.join(root,'unused-cache'),store=new FileAttachmentStore({root:cache});
+ const original=path.join(root,'large.zip'),handle=await fs.open(original,'wx');
+ await handle.truncate(FILE_ATTACHMENT_LIMITS.cacheBytes+1);await handle.close();
+ const file=await store.reference(original,'application/zip');
+ assert.equal(file.size,FILE_ATTACHMENT_LIMITS.cacheBytes+1);assert.equal(file.path,await fs.realpath(original));assert.equal(file.riskWarning,true);
+ assert.deepEqual(await store.resolve([file.id]),[file]);await store.deleteOwned(file.id);
+ assert.deepEqual(await fs.readdir(root),['large.zip']);assert.equal((await fs.stat(original)).size,file.size);
 });
 test('persistent cache quota includes historical files and does not delete them',async t=>{
  const {root,store}=await fixture(t);const historical=path.join(root,'historical.bin'),h=await fs.open(historical,'w');await h.truncate(FILE_ATTACHMENT_LIMITS.cacheBytes);await h.close();

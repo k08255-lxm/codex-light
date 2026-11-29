@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDocument} from './mini-dom.mjs';
 import {OptimisticMessages} from '../public/ui/optimistic-messages.js';
+import {FILE_ATTACHMENT_REFERENCE_PREFIX} from '../public/file-reference.js';
 async function composerHarness({ mutation } = {}) {
   const { createComposer } = await import('../public/ui/composer.js');
   const { FollowUpQueue } = await import('../public/state.js');
@@ -79,7 +80,7 @@ test('operation resolution uses ID and canonical turn, never similar text from a
  s.reconcile('t',[{id:'b',type:'userMessage',_turnId:'right',content:[{type:'text',text:'same'}]}]);assert.equal(s.rows.size,0);
 });
 test('attachment-only echo and late thread creation are scoped without replay',()=>{
- const s=new OptimisticMessages(),r=s.begin({threadId:'t',generation:1,text:'',files:[{id:'f',name:'readme'}]});s.patch(r.id,{status:'accepted',turnId:'turn'});s.reconcile('t',[{id:'a',type:'userMessage',_turnId:'turn',content:[{type:'text',text:'file reference'}]}]);assert.equal(s.rows.size,0);
+ const s=new OptimisticMessages(),file={name:'readme',size:103},r=s.begin({threadId:'t',generation:1,text:'',files:[{id:'f',...file}]});s.patch(r.id,{status:'accepted',turnId:'turn'});s.reconcile('t',[{id:'a',type:'userMessage',_turnId:'turn',content:[{type:'text',text:FILE_ATTACHMENT_REFERENCE_PREFIX+JSON.stringify({...file,path:'/private/readme',category:'text'})}]}]);assert.equal(s.rows.size,0);
  const draft=s.begin({generation:2,text:'draft',method:'thread/start'});s.patch(draft.id,{requestId:'r'});s.resolve('r','succeeded',{thread:{id:'new'}});assert.equal(draft.status,'notExecuted');assert.equal(s.visible(null,2).length,0);assert.equal(s.visible('new',3).length,1);
 });
 

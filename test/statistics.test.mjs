@@ -56,6 +56,16 @@ test('two metered requests in one running turn update cost, survive restart and 
  assert.equal(data.totals.turnCount,1);assert.equal(data.totals.requestCount,2);assert.equal(data.totals.totalTokens,360);
  assert.equal(service.query({...query,from:new Date(EPOCH+1500).toISOString()}).totals.totalTokens,240);
  assert.deepEqual(data.details.data.map(r=>r.estimatedCost.usd).reduce((a,b)=>a+b),combined.usd);
+ time(2500);event('item/agentMessage/delta',{itemId:'answer',delta:'first'});
+ const inProgress=service.query({detailLevel:'turn'});
+ assert.equal(inProgress.details.total,1);
+ assert.equal(inProgress.details.data[0].performance.firstTextLatencyMs,2500);
+ assert.equal(inProgress.details.data[0].performance.durationMs,null);
+ time(4000);event('turn/completed',{turn:{id:'t',status:'completed',durationMs:4000}});
+ const finished=service.query({detailLevel:'turn'});
+ assert.equal(finished.details.data[0].performance.turnOutputTokensPerSecond,15);
+ assert.deepEqual(finished.totals,service.query(query).totals);
+ assert.equal(service.query(query).details.data[0].performance.turnOutputTokensPerSecond,null);
  await service.close();const reopened=fixture({root}).service;await reopened.load();
  assert.equal(reopened.query(query).details.total,2);await reopened.close();
 });

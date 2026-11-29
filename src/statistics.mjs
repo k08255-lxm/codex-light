@@ -420,7 +420,7 @@ export class StatisticsService {
   return {windows,asOf:at,reason:windows.length?null:'尚无当前重置周期的额度数据。'};
  }
  query(input={}){
-  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['scope','from','to','bucket','model','provider','account','cursor','limit','detailLevel'].includes(key))||input.detailLevel!==undefined&&input.detailLevel!=='request')throw error('统计查询参数无效');
+  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['scope','from','to','bucket','model','provider','account','cursor','limit','detailLevel'].includes(key))||input.detailLevel!==undefined&&!['request','turn'].includes(input.detailLevel))throw error('统计查询参数无效');
   const {scope='light',bucket='day',limit=30}=input;if(!['light','local'].includes(scope)||!['hour','day'].includes(bucket)||!Number.isInteger(limit)||limit<1||limit>100)throw error('统计范围或分页参数无效');
   for(const field of ['model','provider','account'])if(input[field]!==undefined&&!id(input[field]))throw error('统计筛选参数无效');
   const from=input.from===undefined?null:iso(input.from),to=input.to===undefined?null:iso(input.to);if((input.from!==undefined&&!from)||(input.to!==undefined&&!to)||(from&&to&&from>=to))throw error('统计日期范围无效');
@@ -440,9 +440,9 @@ export class StatisticsService {
   const buckets=new Map(),duration=bucket==='hour'?3600000:86400000;for(const row of rows){if(!row.timestamp)continue;const time=Math.floor(Date.parse(row.timestamp)/duration)*duration,start=new Date(time).toISOString();if(!buckets.has(start))buckets.set(start,[]);buckets.get(start).push(row);}
   const notes=['回合/提交数量不是上游模型API请求数。','Token仅累加有可验证基线的观察差分，首段缺失或重放不补猜。','回合平均输出为已完成回合的输出tokens/整轮秒数，包含思考、工具和等待，不是纯模型生成速度。','首次可见输出等待不是API TTFT；缺少对应推理耗时时不展示模型生成tok/s。','本地日志、本应用观测和官方账户统计不可相加。','费用仅为可匹配模型及provider的社区参考估算，不是账单。'];
   const accounts=new Map();for(const row of rows){const key=row.account?.id||'unknown';if(!accounts.has(key))accounts.set(key,{account:key,label:row.account?.label||'历史账户未知',rows:[]});accounts.get(key).rows.push(row);}
-  const details=rows.filter(row=>!row.metricsOnly);
+  const details=input.detailLevel==='turn'?rows.filter(row=>row.kind==='turn'):rows.filter(row=>!row.metricsOnly);
   const totals=aggregate(rows);
-  if(input.detailLevel)totals.requestCount=details.filter(row=>row.kind==='request').length;
+  if(input.detailLevel)totals.requestCount=rows.filter(row=>row.kind==='request').length;
   return {scope,currentAccount:this.currentAccount,accounts:[...accounts.values()].map(({rows,...entry})=>({...entry,...aggregate(rows)})),generatedAt:new Date(this.now()).toISOString(),totals,trend:[...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([start,items])=>({start,...aggregate(items)})),models:group('model'),providers:group('provider'),details:{data:details.slice(offset,offset+limit),total:details.length,nextCursor:offset+limit<details.length?Buffer.from(JSON.stringify({id:snapshot.id,offset:offset+limit})).toString('base64url'):null},
    coverage:{source:scope==='light'?'light-events':'local-codex-jsonl',partial:(scope==='light'?this.truncated:this.localCoverage.partial)||rows.some(row=>!row.tokensComplete),knownModelRows:rows.filter(row=>row.model!==null).length,unknownModelRows:rows.filter(row=>row.model===null).length,excludedOverlappingThreads:scope==='local'?this.localCoverage.excludedOverlappingThreads:0,excludedAmbiguousSessions:scope==='local'?this.localCoverage.excludedAmbiguousSessions:0,tokenRows:Object.fromEntries(TOKEN_KEYS.map(key=>[key,rows.filter(row=>row.tokens[key]!==null).length])),completeTokenRows:rows.filter(row=>row.tokensComplete).length,cacheHitRows:rows.filter(row=>row.tokens.inputTokens!==null&&row.tokens.cachedInputTokens!==null&&row.tokens.cachedInputTokens<=row.tokens.inputTokens).length,observedTurns:rows.filter(row=>row.kind==='turn').length,usageObservations:rows.filter(row=>row.kind==='usage-observation').length,retainedLimit:this.limit,persistenceWarning:this.persistenceWarning,notes},pricing:snapshot.pricing,dsh:{available:false,reason:'公开任务事件尚无已核实的用量和生成性能口径；不读取私有供应商账户或猜测费用。'}};
  }

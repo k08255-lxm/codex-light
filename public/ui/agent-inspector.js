@@ -3,7 +3,7 @@ import {dshStatusLabel} from '../dsh.js';
 import {renderMarkdown} from '../markdown.js';
 import {boundedText,ItemStore} from '../store.js';
 import {icon} from '../icons.js';
-import {renderActivityRecord,activityItems,fileBatchLabel,createFileBatch,renderCompactionRecord,describeItem,itemState} from '../activity-feed.js';
+import {renderActivityRecord,activityItems,fileBatchLabel,createFileBatch,updateOperationBatch,collapseChildrenOnClose,renderCompactionRecord,describeItem,itemState} from '../activity-feed.js';
 import {AgentHistory,mergeAgentTurns} from '../agent-history.js';
 import {asyncInputDefinition,asyncInputBodyText,createAsyncInputCard,asyncAnswerHistory} from './async-input.js';
 import {captureHistoryAnchor,restoreHistoryAnchor,mountHistoryAutoLoad} from './history-auto-load.js';
@@ -68,7 +68,7 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
  },1000);
  clockTimer?.unref?.();
  function markdown(text,cwd,threadId=state.thread?.id){const body=el('div','agent-markdown');const directory=cwd||(threadId===state.thread?.id?state.thread?.cwd||state.cwd:'');body.append(renderMarkdown(document,boundedText(text,65536),{cwd:directory,complete:true,...(onLocalLink?{onLocalLink:(ref,node)=>onLocalLink(ref,node,threadId)}:{})}));return body;}
- function toolRecord(item,key,artifacts){const record=renderActivityRecord(document,item,{artifacts});record.open=expandedTools.has(`${scope}:${key}`);record.addEventListener('toggle',()=>{if(!record.isConnected)return;const id=`${scope}:${key}`;if(record.open)expandedTools.add(id);else expandedTools.delete(id);});return record;}
+ function toolRecord(item,key,artifacts){const id=`${scope}:${key}`,record=renderActivityRecord(document,item,{artifacts});record.open=expandedTools.has(id);record.addEventListener('toggle',()=>{if(!record.isConnected)return;if(record.open)expandedTools.add(id);else expandedTools.delete(id);});return record;}
  function object(value){if(value&&typeof value==='object'&&!Array.isArray(value))return value;if(typeof value==='string'&&value.length<=65536){try{const parsed=JSON.parse(value);return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:null;}catch{}}return null;}
  function eventRecord(event){
   const data=object(event.details)||object(event.data)||object(event.content)||{};
@@ -178,7 +178,12 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
     node.addEventListener('toggle',()=>{if(!node.isConnected)return;if(node.open)expandedTools.add(id);else expandedTools.delete(id);});
     const summary=el('summary','agent-operation-summary');
     summary.append(el('span',''),el('span','agent-operation-latest'),icon(document,'down',{size:14}));
-    node.append(summary,el('div','agent-operation-items'));node.dataset.itemId=groupKey;return node;
+    node.append(summary,el('div','agent-operation-items'));node.dataset.itemId=groupKey;
+    const groupScope=scope;
+    collapseChildrenOnClose(node,child=>{
+     if(child.dataset.itemId)expandedTools.delete(`${groupScope}:${child.dataset.itemId}`);
+    });
+    return node;
    });
    group.dataset.running=String(active);
    const summary=group.children[0],latest=summary.children[1];
@@ -197,9 +202,7 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
      const files=target=>{for(const row of activityItems([item]))record(target,row);};
      if(!label){files(emit);continue;}
      const group=emit(`${key}:files:${item.id}`,()=>createFileBatch(document));
-     group.dataset.state=itemState(item);
-     group.dataset.running=String(active&&group.dataset.state==='running');
-     const title=group.querySelector('.files-title');if(title.textContent!==label)title.textContent=label;
+     updateOperationBatch(group,item,label,cwd,active);
      renderParts(group.children[1],files);
     }
    });

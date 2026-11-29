@@ -5,6 +5,7 @@ import { steerParams } from '../state.js';
 import { outcomeFromError } from '../submissions.js';
 import { reasoningParameter } from '../reasoning.js';
 import { OptimisticMessages } from './optimistic-messages.js';
+import { fileAttachmentCard } from '../attachments.js';
 
 /**
  * Ports (explicit dependencies, grouped by responsibility):
@@ -51,7 +52,8 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     for(const row of rows){
       const article=el('article','message userMessage optimistic-message');article.dataset.submission=row.id;article.dataset.status=row.status;
       const body=el('div','message-text');if(row.text)body.append(el('div','message-bubble',row.text));
-      const names=[...row.images,...row.files].map(x=>x.name||'附件');if(names.length)body.append(el('div','optimistic-attachments',names.join(' · ')));
+      const names=row.images.map(x=>x.name||'图片');if(names.length)body.append(el('div','optimistic-attachments',names.join(' · ')));
+      if(row.files.length){const cards=el('div','message-media message-files');for(const file of row.files)cards.append(fileAttachmentCard(document,file));body.append(cards);}
       const labels={sending:'正在发送…',accepted:'已发送，正在同步…',notExecuted:'未发送',failed:'发送失败',unknown:'结果待确认，请勿重复发送'};
       const status=el('div','optimistic-status',labels[row.status]);status.setAttribute('role','status');if(row.error)status.title=row.error;
       article.append(body,status);

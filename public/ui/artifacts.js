@@ -193,8 +193,9 @@ export function mountLightbox(document) {
   const dialog=el(document,'dialog','lightbox');dialog.setAttribute('aria-label','图片预览');
   const bar=el(document,'div','lightbox-bar'),title=el(document,'strong','lightbox-title'),meta=el(document,'span','lightbox-meta');
   const controls=el(document,'div','lightbox-controls');
-  function button(label,action){const node=el(document,'button','btn ghost small',label);node.type='button';node.addEventListener('click',action);controls.append(node);return node;}
-  let opener=null,image=null,localPath='',scale=1,fit=true;
+  function button(label,action,parent=controls){const node=el(document,'button','btn ghost small',label);node.type='button';node.addEventListener('click',action);parent.append(node);return node;}
+  let opener=null,image=null,localPath='',ownedUrl=null,scale=1,fit=true;
+  function releaseUrl(){if(ownedUrl){URL.revokeObjectURL(ownedUrl);ownedUrl=null;}}
   button('−',()=>zoom(scale/1.25)).setAttribute('aria-label','缩小图片');
   const percent=el(document,'output','lightbox-zoom');controls.append(percent);
   button('+',()=>zoom(scale*1.25)).setAttribute('aria-label','放大图片');
@@ -202,7 +203,9 @@ export function mountLightbox(document) {
   const actual=button('原尺寸',()=>{fit=false;scale=1;paint();});
   const imageButtons=[...controls.querySelectorAll('button')];
   const actions=el(document,'div','lightbox-file-actions');
-  if(window.codeCangDesktopImageActions===true && window.chrome?.webview?.postMessage) {
+  const bridge=window.chrome?.webview;
+  const desktop=window.codeCangDesktopImageActions===true && typeof bridge?.postMessage==='function' ? bridge : null;
+  if(desktop) {
     for(const [action,label] of [['reveal','在资源管理器中显示'],['open','用默认应用打开']]){
       const control=el(document,'button','btn ghost small',label);control.type='button';
       control.addEventListener('click',async event=>{
@@ -227,33 +230,68 @@ export function mountLightbox(document) {
       actions.append(control);imageButtons.push(control);
     }
   }
-  const close=button('关闭',()=>dialog.close());close.setAttribute('aria-label','关闭预览');
+  const heading=el(document,'div','lightbox-heading');heading.append(title,meta);bar.append(heading);
+  if(actions.childElementCount)bar.append(actions);
+  bar.append(controls);
+  const close=button('关闭',()=>dialog.close(),bar);close.classList.add('lightbox-close');close.setAttribute('aria-label','关闭预览');
   const stage=el(document,'div','lightbox-stage'),canvas=el(document,'div','lightbox-canvas');
   stage.tabIndex=0;stage.setAttribute('aria-label','图片，可滚动查看');stage.append(canvas);
-  const caption=el(document,'p','lightbox-caption');bar.append(title,meta,controls);dialog.append(bar,stage,caption);document.body.append(dialog);
-  if(actions.childElementCount)dialog.append(actions);
+  const caption=el(document,'p','lightbox-caption');dialog.append(bar,stage,caption);document.body.append(dialog);
   function paint(){
     if(!image?.naturalWidth)return;
-    for(const button of imageButtons)button.disabled=false;
     if(fit)scale=Math.min(1,Math.max(.01,(stage.clientWidth-32)/image.naturalWidth),Math.max(.01,(stage.clientHeight-32)/image.naturalHeight));
     image.style.width=Math.round(image.naturalWidth*scale)+'px';image.style.height=Math.round(image.naturalHeight*scale)+'px';
     percent.textContent=Math.round(scale*100)+'%';meta.textContent=image.naturalWidth+' × '+image.naturalHeight;
     fitButton.setAttribute('aria-pressed',String(fit));actual.setAttribute('aria-pressed',String(!fit&&scale===1));
   }
-  function zoom(value){if(!image?.naturalWidth)return;fit=false;scale=Math.max(.01,Math.min(8,value));paint();}
+  function zoom(value,point){
+    if(!image?.naturalWidth)return;
+    const before=point && image.getBoundingClientRect();
+    fit=false;scale=Math.max(.01,Math.min(8,value));paint();
+    if(before && point.x>=before.left && point.x<=before.right && point.y>=before.top && point.y<=before.bottom){
+      const after=image.getBoundingClientRect();
+      stage.scrollLeft+=after.left-point.x+(point.x-before.left)*after.width/before.width;
+      stage.scrollTop+=after.top-point.y+(point.y-before.top)*after.height/before.height;
+    }
+  }
   window.addEventListener('resize',()=>{if(dialog.open&&fit)paint();});
   dialog.addEventListener('click',event=>{if([dialog,stage,canvas].includes(event.target))dialog.close();});
-  dialog.addEventListener('close',()=>{if(dialog.open)return;canvas.replaceChildren();image=null;localPath='';opener?.isConnected&&opener.focus?.();opener=null;});
-  dialog.addEventListener('keydown',event=>{if(event.key==='+'||event.key==='='){event.preventDefault();zoom(scale*1.25);}if(event.key==='-'){event.preventDefault();zoom(scale/1.25);}});
+  dialog.addEventListener('close',()=>{if(dialog.open)return;desktop?.postMessage({type:'imagePreviewVisibility',open:false});canvas.replaceChildren();releaseUrl();image=null;localPath='';opener?.isConnected&&opener.focus?.({preventScroll:true});opener=null;});
+  dialog.addEventListener('wheel',event=>{
+    if(!dialog.open||!event.ctrlKey)return;
+    event.preventDefault();event.stopPropagation();
+    const pixels=event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?stage.clientHeight:1);
+    if(pixels)zoom(scale*1.25**Math.max(-4,Math.min(4,-pixels/100)),{x:event.clientX,y:event.clientY});
+  },{passive:false});
+  dialog.addEventListener('keydown',event=>{
+    if(!dialog.open||event.altKey||event.metaKey)return;
+    let value;
+    if(event.key==='+'||event.key==='='||event.code==='NumpadAdd')value=scale*1.25;
+    else if(event.key==='-'||event.code==='NumpadSubtract')value=scale/1.25;
+    else if(event.ctrlKey&&(event.key==='0'||event.code==='Numpad0'))value=1;
+    else return;
+    event.preventDefault();event.stopPropagation();zoom(value);
+  });
   return {open({url,name='',path='',localPath:sourcePath='',caption:text}){
     if(!/^(blob:|data:image\/(png|jpeg|webp|gif|svg\+xml|vnd\.microsoft\.icon);base64,)/i.test(url||''))return;
     localPath=sourcePath||'';
     if(!dialog.open)opener=document.activeElement;
     title.textContent=name||'图片';title.title=path||name;meta.textContent='';percent.textContent='';fit=true;scale=1;
     for(const button of imageButtons)button.disabled=true;
-    const opened=el(document,'img');image=opened;image.alt=text||name||'图片';image.draggable=false;image.addEventListener('load',paint);
-    image.addEventListener('error',()=>{if(image!==opened)return;image=null;percent.textContent='';for(const button of imageButtons)button.disabled=true;const error=el(document,'p','inline-error','无法读取此图片，文件可能已失效或无法解码。');error.setAttribute('role','status');canvas.replaceChildren(error);});
-    image.src=url;canvas.replaceChildren(image);
-    caption.textContent=text||'';caption.hidden=!text;if(!dialog.open)dialog.showModal();stage.scrollTop=0;stage.scrollLeft=0;paint();close.focus();
+    const opened=el(document,'img');image=opened;image.alt=text||name||'图片';image.draggable=false;
+    image.addEventListener('load',()=>{if(image!==opened)return;for(const button of imageButtons)button.disabled=false;paint();});
+    function showImageError(){if(image!==opened)return;image=null;percent.textContent='';for(const button of imageButtons)button.disabled=true;const error=el(document,'p','inline-error','无法读取此图片，文件可能已失效或无法解码。');error.setAttribute('role','status');canvas.replaceChildren(error);}
+    opened.addEventListener('error',showImageError);canvas.replaceChildren(opened);releaseUrl();
+    // WebView2 omits long data URLs from both native menu and download events.
+    // A short blob URL identifies the original bytes throughout Save As.
+    const inline=desktop&&/^data:([^;,]+);base64,/i.exec(url);
+    if(inline){
+      try{ownedUrl=URL.createObjectURL(decodeBase64(url.slice(inline[0].length),inline[1]));opened.src=ownedUrl;}
+      catch{showImageError();}
+    }else opened.src=url;
+    caption.textContent=text||'';caption.hidden=!text;
+    if(!dialog.open)dialog.showModal();
+    desktop?.postMessage({type:'imagePreviewVisibility',open:true,name:name||'图片'});
+    stage.scrollTop=0;stage.scrollLeft=0;paint();close.focus();
   }};
 }

@@ -45,7 +45,7 @@ export function costCompletenessReason(cost){const missing=(cost?.components||[]
 export function mountStatistics(host, { api, notice = () => {}, onPickFolder = null, readQuota = null }) {
   const document = host.ownerDocument;
   const ui = { scope: 'light', range: initialRange(document.defaultView?.localStorage), metric: 'tokens', tab: 'details', model: '', account: '', cursor: null, history: [], sort: null, anchor: null };
-  let data = null, dataBucket='day', loading = false, generation = 0, active = false, importing = false, discovered = false, localImported = false, importingPrices=false;
+  let data = null, dataBucket='day', detailLevel='request', loadedLevel=null, loading = false, generation = 0, active = false, importing = false, discovered = false, localImported = false, importingPrices=false;
   let rangeClock=null;
   let liveRefresh=null;
   let quotaGeneration=0;
@@ -282,9 +282,9 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
         if(ui.start===null){data=null;resetPaging();throw new Error('尚无当前订阅的额度重置时间，请选择其他范围。');}
       }
       if(fresh)ui.anchor=Date.now();
-      const query={...statisticsQuery(ui),detailLevel:'request'};const result = await api('/api/statistics/query', query);
+      const query={...statisticsQuery(ui),detailLevel};const result = await api('/api/statistics/query', query);
       if (mine !== generation) return;
-      loading = false; data = result;dataBucket=query.bucket; setStatus(successStatus); render();
+      loading = false; data = result;dataBucket=query.bucket;loadedLevel=query.detailLevel;setStatus(successStatus);render();
     } catch (error) {
       if (mine !== generation) return;
       loading = false; setStatus('统计读取失败：' + error.message, true); render();
@@ -352,19 +352,25 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     );
   }
 
-  const DETAIL_COLUMNS = [
+  const IDENTITY_COLUMNS = [
     ['time', '时间', row => localTime(row.timestamp || row.completedAt || row.startedAt,{seconds:true}), row => Date.parse(row.timestamp || row.completedAt || row.startedAt || '') || 0],
     ['model', '模型', row => row.model || UNKNOWN, row => row.model || ''],
     ['account', '登录账户', row => row.account?.email || (row.account?.type==='apiKey'?'API Key':UNKNOWN), row => row.account?.label || ''],
 
-    ['status', '记录', row => row.kind==='request'?'模型请求':row.kind==='turn'?'回合汇总':row.kind==='remainder'?'未分项用量':'用量记录', row => row.kind || ''],
+  ];
+  const USAGE_COLUMNS = [
     ['input', '输入', row => compact(row.tokens?.inputTokens), row => row.tokens?.inputTokens ?? -1, 'num'],
     ['cached', '缓存', row => compact(row.tokens?.cachedInputTokens), row => row.tokens?.cachedInputTokens ?? -1, 'num'],
     ['output', '输出', row => compact(row.tokens?.outputTokens), row => row.tokens?.outputTokens ?? -1, 'num'],
     ['cost', '费用', row => usd(row.estimatedCost?.usd), row => row.estimatedCost?.usd ?? -1, 'num'],
-    ['first', '首次输出', row => seconds(row.performance?.firstTextLatencyMs), row => row.performance?.firstTextLatencyMs ?? -1, 'num'],
-    ['duration', '耗时', row => seconds(row.performance?.durationMs), row => row.performance?.durationMs ?? -1, 'num'],
-    ['speed', '回合 tok/s', row => rate(row.performance?.turnOutputTokensPerSecond, 'tok/s'), row => row.performance?.turnOutputTokensPerSecond ?? -1, 'num'],
+  ];
+  const REQUEST_COLUMNS=[...IDENTITY_COLUMNS,...USAGE_COLUMNS];
+  const TURN_COLUMNS=[...IDENTITY_COLUMNS,
+    ['status','状态',row=>STATUS[row.status]||'未知',row=>row.status||''],
+    ['output','输出',row=>compact(row.tokens?.outputTokens),row=>row.tokens?.outputTokens??-1,'num'],
+    ['first','首次可见输出',row=>row.performance?.firstTextLatencyMs!=null?seconds(row.performance.firstTextLatencyMs):row.status==='inProgress'&&ui.scope==='light'?'待输出':'未采集',row=>row.performance?.firstTextLatencyMs??-1,'num'],
+    ['duration','回合耗时',row=>row.performance?.durationMs!=null?seconds(row.performance.durationMs):row.status==='inProgress'?'进行中':'未采集',row=>row.performance?.durationMs??-1,'num'],
+    ['speed','回合 tok/s',row=>row.performance?.turnOutputTokensPerSecond!=null?rate(row.performance.turnOutputTokensPerSecond,'tok/s'):row.status==='inProgress'?'待结束':row.status==='completed'?'数据不足':UNKNOWN,row=>row.performance?.turnOutputTokensPerSecond??-1,'num'],
   ];
   const GROUP_COLUMNS = [
     ['turns', '回合', row => integer(row.turnCount), row => row.turnCount ?? -1, 'num'],
@@ -378,11 +384,16 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     ['tps', '回合 tok/s p50', row => rate(row.performance?.turnOutputTokensPerSecond?.p50, 'tok/s'), row => row.performance?.turnOutputTokensPerSecond?.p50 ?? -1, 'num'],
   ];
   function renderTabs() {
-    const counts = { details: data?.details?.total, models: data?.models?.length, accounts:data?.accounts?.length };
-    tabs.replaceChildren(...[['details', '明细'], ['models', '模型'], ['accounts','登录账户']].map(([key, label]) => {
+    const counts = { details: data?.totals?.rowCount, turns:data?.totals?.turnCount, models: data?.models?.length, accounts:data?.accounts?.length };
+    tabs.replaceChildren(...[['details', '用量明细'], ['turns','回合性能'], ['models', '模型'], ['accounts','登录账户']].map(([key, label]) => {
       const tab = el(document, 'button', 'tab'); tab.type = 'button'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(ui.tab === key));
       tab.append(el(document, 'span', '', label), el(document, 'span', 'count', Number.isFinite(counts[key]) ? integer(counts[key]) : ''));
-      tab.addEventListener('click', () => { ui.tab = key; ui.sort = null; renderTable(); });
+      tab.addEventListener('click', () => {
+        ui.tab=key;ui.sort=null;
+        const level=key==='details'?'request':key==='turns'?'turn':detailLevel;
+        if(level!==detailLevel){detailLevel=level;resetPaging();void load();}
+        renderTable();
+      });
       return tab;
     }));
     const option = (label, value) => { const node = el(document, 'option', '', label); node.value = value; return node; };
@@ -434,10 +445,11 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     const openKey=costPopup.anchor?.dataset.record;
     let restoreCost=null;
     renderTabs();
-    const detail = ui.tab === 'details';
+    const detail = ui.tab === 'details' || ui.tab==='turns';
     const groupKey=ui.tab==='models'?'model':'label';
-    const columns = detail ? DETAIL_COLUMNS : [[groupKey,ui.tab==='models'?'模型':'登录账户',row=>row[groupKey]||'未归类',row=>row[groupKey]||''],...GROUP_COLUMNS];
-    let rows = detail ? data?.details?.data || [] : data?.[ui.tab] || [];
+    const columns = detail ? ui.tab==='turns'?TURN_COLUMNS:REQUEST_COLUMNS : [[groupKey,ui.tab==='models'?'模型':'登录账户',row=>row[groupKey]||'未归类',row=>row[groupKey]||''],...GROUP_COLUMNS];
+    const matching=!detail||loadedLevel===detailLevel;
+    let rows = detail ? matching?data?.details?.data||[]:[] : data?.[ui.tab] || [];
     if (ui.sort) { const column = columns.find(c => c[0] === ui.sort.key); if (column) rows = [...rows].sort((a, b) => { const x = column[3](a), y = column[3](b); return (x > y ? 1 : x < y ? -1 : 0) * ui.sort.dir; }); }
     const tableNode = el(document, 'table', 'data-table');
     const head = el(document, 'thead'); const tr = el(document, 'tr');
@@ -456,6 +468,11 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
       if (row.status) line.dataset.status = row.status;
       for (const [key, , text, , kind] of columns) {
         const td = el(document, 'td', [kind, key === 'model' ? 'mono' : ''].filter(Boolean).join(' '), text(row));
+        if(key==='status')td.classList.add('turn-status');
+        if(key==='time'&&ui.tab==='details'&&row.kind&&row.kind!=='request'){
+          const label=row.kind==='turn'?'回合汇总':row.kind==='remainder'?'未分项用量':'用量记录';
+          td.append(el(document,'small','usage-record-kind',label));
+        }
         const tokenKey={tokens:'totalTokens',input:'inputTokens',cached:'cachedInputTokens',output:'outputTokens'}[key];
         if(tokenKey&&Number.isFinite((row.tokens||row)[tokenKey]))td.title=integer((row.tokens||row)[tokenKey])+' tokens';
         if(key==='cost'&&(detail||row.estimatedCost&&!row.estimatedCost.complete)){
@@ -473,13 +490,14 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
       body.append(line);
     }
     tableNode.append(head, body);
-    scroller.replaceChildren(rows.length ? tableNode : el(document, 'p', 'table-empty', data ? '没有符合条件的记录' : '尚未读取'));
+    const empty=!matching&&loading?'正在读取…':!matching||!data?'尚未读取':'没有符合条件的记录';
+    scroller.replaceChildren(rows.length ? tableNode : el(document, 'p', 'table-empty', empty));
     if(restoreCost)restoreCost();else costPopup.close();
     renderPager();
   }
   function renderPager() {
     pager.replaceChildren();
-    if (ui.tab !== 'details' || !data) return;
+    if (!['details','turns'].includes(ui.tab) || !data || loadedLevel!==detailLevel) return;
     const prev = el(document, 'button', 'btn', '上一页'); prev.type = 'button'; prev.disabled = !ui.history.length || loading;
     const next = el(document, 'button', 'btn', '下一页'); next.type = 'button'; next.disabled = !data.details?.nextCursor || loading;
     prev.addEventListener('click', () => { if (loading) return; ui.cursor = ui.history.pop() || null; load(); });

@@ -12,6 +12,7 @@ internal sealed class MainWindow : CaptionWindow {
  readonly bool demo; readonly string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexLight","WebView","Sessions",Guid.NewGuid().ToString("N"));
  readonly CancellationTokenSource hostMessages=new();
  readonly SemaphoreSlim hostWrites=new(1,1);
+ readonly HashSet<Guid> pendingFileReferences=new();
  NotifyIcon? tray;Icon? trayIcon;
  const bool NativeStorageReady=true; // Pinned-handle native path independently reviewed; no pathname fallback.
  StorageNativeService? nativeStorage;
@@ -94,20 +95,18 @@ internal sealed class MainWindow : CaptionWindow {
    if(closing)return;
    var core=view.CoreWebView2;var settings=core.Settings;
    settings.AreDevToolsEnabled=false;settings.AreDefaultContextMenusEnabled=true;settings.AreBrowserAcceleratorKeysEnabled=false;
-   // Keep WebView2's native editing commands and clipboard handling, without browser navigation/search actions.
-   // AreBrowserAcceleratorKeysEnabled=false does not disable Ctrl+C/X/V/A/Z.
-   core.ContextMenuRequested+=(_,e)=>{
-    var target=e.ContextMenuTarget;
-    if(!target.HasSelection&&!target.IsEditable){e.Handled=true;return;}
-    for(int i=e.MenuItems.Count-1;i>=0;i--){
-     string name=e.MenuItems[i].Name;
-     bool keep=(name is "copy" or "selectAll")||(target.IsEditable&&(name is "cut" or "paste" or "undo" or "redo" or "delete"));
-     if(!keep)e.MenuItems.RemoveAt(i);
-    }
-    if(e.MenuItems.Count==0)e.Handled=true;
-   };
+   var previewMenu=new ImagePreviewMenu(this,name=>ImagePreviewMenu.PickFile(this,name));
+   core.ContextMenuRequested+=previewMenu.Filter;
+   core.SaveAsUIShowing+=previewMenu.SaveAs;
+   core.DownloadStarting+=previewMenu.Download;
    settings.IsWebMessageEnabled=true;settings.IsStatusBarEnabled=false;settings.IsPasswordAutosaveEnabled=false;settings.IsGeneralAutofillEnabled=false;
    questionNotifications=new QuestionNotificationBridge(this,core.PostWebMessageAsJson,RestoreFromTray);
+   bool? zoomControlBeforePreview=null;
+   void SetImagePreviewOpen(bool open,string? name=null){
+    previewMenu.SetPreview(open?name??"图片":null);
+    if(open&&zoomControlBeforePreview==null){zoomControlBeforePreview=settings.IsZoomControlEnabled;settings.IsZoomControlEnabled=false;}
+    else if(!open&&zoomControlBeforePreview is bool previous){settings.IsZoomControlEnabled=previous;zoomControlBeforePreview=null;}
+   }
    ulong documentId=0;
    core.WebMessageReceived+=(_,e)=>{
     if(LocalPathLinks.TrustedSource(e.Source,origin)&&LocalPathLinks.TrustedSource(core.Source,origin)){
@@ -117,7 +116,15 @@ internal sealed class MainWindow : CaptionWindow {
       using var payload=JsonDocument.Parse(json);
       if(payload.RootElement.ValueKind!=JsonValueKind.Object||!payload.RootElement.TryGetProperty("type",out var type)||type.ValueKind!=JsonValueKind.String)return;
       commandType=type.GetString();
+      if(commandType=="imagePreviewVisibility"){
+       if(payload.RootElement.TryGetProperty("open",out var open)&&open.ValueKind is JsonValueKind.True or JsonValueKind.False){
+        string? name=payload.RootElement.TryGetProperty("name",out var imageName)&&imageName.ValueKind==JsonValueKind.String?imageName.GetString():null;
+        SetImagePreviewOpen(open.GetBoolean(),name);
+       }
+       return;
+      }
      }catch(JsonException){return;}
+     if(commandType=="fileReference"){_ = RegisterFileReferenceAsync(e,json);return;}
      ulong senderDocument=documentId;
      // A close, file or image command can open a modal WinForms dialog. Return
      // to WebView2 before starting a nested Windows message loop.
@@ -127,6 +134,7 @@ internal sealed class MainWindow : CaptionWindow {
        case "windowCommand":HandleWindowCommand(json);break;
        case "desktopTaskbarBadge":taskbarBadge.HandleMessage(json,!failed);break;
        case "desktopCompanion":if(!failed)companion.Receive(json);break;
+       case "companionSizePreview":if(!failed)companion.PreviewSize(json);break;
        case "companionResizeResult":companion.SizeResult(json);break;
        case "desktopQuestionNotification":questionNotifications.Handle(json);break;
        case "desktopCloseBehavior":HandleCloseBehavior(json);break;
@@ -136,12 +144,12 @@ internal sealed class MainWindow : CaptionWindow {
     }
    };
    await core.AddScriptToExecuteOnDocumentCreatedAsync(LocalPathLinks.ClickScript);
+   await core.AddScriptToExecuteOnDocumentCreatedAsync("window.codeCangFileReferences=true");
    await core.AddScriptToExecuteOnDocumentCreatedAsync(CloseBehaviorBridge.Script(closeBehaviorNonce));
    await core.AddScriptToExecuteOnDocumentCreatedAsync(questionNotifications.Script);
    core.PermissionRequested+=(_,e)=>{e.State=CoreWebView2PermissionState.Deny;e.Handled=true;};
-   core.DownloadStarting+=(_,e)=>{e.Cancel=true;e.Handled=true;};
    core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated)QueueExternal(e.Uri);};
-   core.NavigationStarting+=(_,e)=>{if(!IsOwn(e.Uri)){e.Cancel=true;if(e.IsUserInitiated && !e.IsRedirected)QueueExternal(e.Uri);}else{documentId++;questionNotifications?.ClearAll();companion.Dispose();}};
+   core.NavigationStarting+=(_,e)=>{if(!IsOwn(e.Uri)){e.Cancel=true;if(e.IsUserInitiated && !e.IsRedirected)QueueExternal(e.Uri);}else{documentId++;SetImagePreviewOpen(false);pendingFileReferences.Clear();questionNotifications?.ClearAll();companion.Dispose();}};
    core.FrameNavigationStarting+=(_,e)=>{e.Cancel=true;};
    core.LaunchingExternalUriScheme+=(_,e)=>{e.Cancel=true;};
    core.ServerCertificateErrorDetected+=(_,e)=>{e.Action=CoreWebView2ServerCertificateErrorAction.Cancel;};
@@ -196,6 +204,11 @@ internal sealed class MainWindow : CaptionWindow {
      object? result=null;string? error=null;
      try{if(InvokeRequired||closing||nativeStorage==null)throw new IOException("Native storage unavailable");result=nativeStorage.Execute(storageAction.GetString()??"",storageInput);}catch{error="Native cleanup refused: files changed, are busy, or are outside the approved scope.";}
      await WriteHostAsync(JsonSerializer.Serialize(new{action="storageResult",requestId=storageId.ToString("D"),result,error}));continue;
+    }
+    if(type.GetString()=="fileReferenceResult"){
+     if(!message.TryGetProperty("requestId",out var request)||!Guid.TryParseExact(request.GetString(),"D",out var id))throw new InvalidDataException();
+     if(pendingFileReferences.Remove(id)&&LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))view.CoreWebView2.PostWebMessageAsJson(line);
+     continue;
     }
     if(type.GetString()=="pickFolder"){
      if(message.EnumerateObject().Count()!=2||!message.TryGetProperty("requestId",out var request)||request.ValueKind!=JsonValueKind.String||!Guid.TryParseExact(request.GetString(),"D",out var id))throw new InvalidDataException();
@@ -284,6 +297,25 @@ internal sealed class MainWindow : CaptionWindow {
   }catch(Exception error) when(error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or FormatException or JsonException or InvalidOperationException or ExternalException){MessageBox.Show(this,"无法打开此文件。请检查路径、文件格式和关联的应用。","码舱 CodeCang");}
   finally{revealingLocalPath=false;}
  }
+ async Task RegisterFileReferenceAsync(CoreWebView2WebMessageReceivedEventArgs args,string json){
+  using var parsed=JsonDocument.Parse(json);var message=parsed.RootElement;
+  if(!message.TryGetProperty("requestId",out var request)||request.ValueKind!=JsonValueKind.String||!Guid.TryParseExact(request.GetString(),"D",out var id)||
+     !message.TryGetProperty("mime",out var value)||value.ValueKind!=JsonValueKind.String||value.GetString() is not string mime||mime.Length>128||mime.Any(char.IsControl))return;
+  if(pendingFileReferences.Count>=5||!pendingFileReferences.Add(id))return;
+  try{
+   // Only a browser-selected DOM File can grant this capability. Never take a path from JSON.
+   var objects=args.AdditionalObjects;
+   string? path=objects is {Count:1} && objects[0] is CoreWebView2File file ? file.Path : null;
+   if(!string.IsNullOrEmpty(path)&&path.Length<=4096&&Path.IsPathFullyQualified(path)){
+    await WriteHostAsync(JsonSerializer.Serialize(new{action="referenceFile",requestId=id,path,mime}));return;
+   }
+   pendingFileReferences.Remove(id);
+   view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{type="fileReferenceResult",requestId=id,record=(object?)null}));
+  }catch(Exception error) when(error is IOException or InvalidOperationException or ExternalException or NotImplementedException or OperationCanceledException){
+   if(pendingFileReferences.Remove(id)&&!closing&&LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))
+    view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{type="fileReferenceResult",requestId=id,error="桌面文件引用登记失败。"}));
+  }
+ }
  async Task PickFolderAsync(string requestId){
   if(closing)return;
   RestoreFromTray();
@@ -340,12 +372,12 @@ internal sealed class MainWindow : CaptionWindow {
   Show();if(WindowState==FormWindowState.Minimized)WindowState=placement.WasMaximized?FormWindowState.Maximized:FormWindowState.Normal;
   Activate();
  }
- void OpenFromCompanion(string target){
+ void OpenFromCompanion(string target,string? threadId){
   RestoreFromTray();
   if(target!="main"&&!failed&&LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))
-   view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{type="companionOpen",target}));
+   view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{type="companionOpen",target,threadId}));
  }
- bool RequestCompanionSize(int size){
+ bool RequestCompanionSize(double size){
   if(closing||failed||!LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))return false;
   view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{type="companionResize",size}));
   return true;

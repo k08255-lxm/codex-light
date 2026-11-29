@@ -49,6 +49,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(app.url);
   await page.locator('#connection-text').filter({hasText: '演示模式'}).waitFor({state: 'attached'});
+  if(await page.locator('#first-theme').evaluate(dialog=>dialog.open))await page.locator('#first-theme button[type=submit]').click();
   if (await page.locator('#rail-sidebar').getAttribute('aria-expanded') !== 'true') await page.locator('#rail-sidebar').click();
   await page.locator('.project-group-thread').filter({hasText: '文件预览回归'}).click();
   const link = page.getByRole('button', {name: new RegExp('文件 .*测试 文件.md')});
@@ -144,6 +145,8 @@ try {
       const script = source.split('internal const string ClickScript = """')[1].split('""";')[0];
       await desktop.addInitScript({content: 'window.posted=[];window.chrome=window.chrome||{};window.chrome.webview={postMessage:m=>posted.push(m),addEventListener(){},removeEventListener(){}};' + script});
       await desktop.goto(app.url);
+      await desktop.locator('#connection-text').filter({hasText:'演示模式'}).waitFor({state:'attached'});
+      if(await desktop.locator('#first-theme').evaluate(dialog=>dialog.open))await desktop.locator('#first-theme button[type=submit]').click();
       await desktop.locator('.project-group-thread').filter({hasText:'文件预览回归'}).click();
       const main = desktop.locator('#messages .md-file-link');
       for (const [label, file] of [['截图目录', folder],['说明文档', doc]]) {
@@ -151,10 +154,38 @@ try {
         assert.deepEqual(await desktop.evaluate(()=>posted.filter(m=>m.type==='revealLocalPath').at(-1)),{type:'revealLocalPath',path:slashPath(file)});
       }
       const show = async (button,file) => {
+        await button.waitFor({state:'attached'});
+        const closedParent=button.locator('xpath=ancestor::details[not(@open)][last()]');
+        while(await closedParent.count())await closedParent.locator(':scope > summary').click();
+        await button.scrollIntoViewIfNeeded();
         await button.click();
         const dialog = desktop.locator('.lightbox');
         const dimensions=await dialog.locator('img').evaluate(async img=>{await img.decode();return [img.naturalWidth,img.naturalHeight];});
         assert.deepEqual(dimensions,[screenshotWidth,screenshotHeight]);
+        assert.match(await dialog.locator('img').getAttribute('src'),/^blob:/);
+        const title=await dialog.locator('.lightbox-title').textContent();
+        assert.deepEqual(await desktop.evaluate(()=>posted.filter(m=>m.type==='imagePreviewVisibility').at(-1)),{type:'imagePreviewVisibility',open:true,name:title});
+        const bar=dialog.locator('.lightbox-bar'), stage=dialog.locator('.lightbox-stage'), percent=dialog.locator('.lightbox-zoom');
+        assert.equal(await bar.locator('.lightbox-file-actions button').count(),2);
+        if(file===slashPath(ordinaryScreenshot)){
+          const cdp=await desktop.context().newCDPSession(desktop);
+          const viewport=()=>desktop.evaluate(()=>[devicePixelRatio,visualViewport.scale,innerWidth]);
+          const before=await viewport();
+          await desktop.keyboard.press('Control+0');assert.equal(await percent.textContent(),'100%');
+          const box=await stage.boundingBox();
+          await cdp.send('Input.dispatchMouseEvent',{type:'mouseWheel',x:box.x+box.width/2,y:box.y+box.height/2,deltaX:0,deltaY:-100,modifiers:2});
+          await percent.filter({hasText:'125%'}).waitFor();
+          await desktop.keyboard.press('Control+-');assert.equal(await percent.textContent(),'100%');
+          await desktop.keyboard.press('Control+=');assert.equal(await percent.textContent(),'125%');
+          await desktop.keyboard.press('Control+0');assert.equal(await percent.textContent(),'100%');assert.deepEqual(await viewport(),before);
+          for(const width of [400,320]){
+            await desktop.setViewportSize({width,height:760});
+            const bounds=await bar.evaluate(node=>[...node.querySelectorAll('button')].map(button=>button.getBoundingClientRect().toJSON()));
+            assert.ok(bounds.every(b=>b.left>=0&&b.right<=width&&b.width>0));
+            assert.ok(bounds.every((a,i)=>bounds.slice(i+1).every(b=>a.right<=b.left||a.left>=b.right||a.bottom<=b.top||a.top>=b.bottom)));
+          }
+          await desktop.setViewportSize({width:1280,height:900});await cdp.detach();
+        }
         for(const [label,action] of [['在资源管理器中显示','reveal'],['用默认应用打开','open']]){
           const count=await desktop.evaluate(()=>posted.filter(m=>m.type==='previewImageAction').length);
           await dialog.getByRole('button',{name:label}).click();
@@ -165,6 +196,8 @@ try {
           else{assert.equal(sent.path,undefined);assert.deepEqual([...Buffer.from(sent.png,'base64').subarray(0,8)],[137,80,78,71,13,10,26,10]);}
         }
         await dialog.getByRole('button',{name:'关闭预览'}).click();
+        assert.deepEqual(await desktop.evaluate(()=>posted.filter(m=>m.type==='imagePreviewVisibility').at(-1)),{type:'imagePreviewVisibility',open:false});
+        assert.equal(await button.evaluate(node=>node===document.activeElement),true);
       };
       await show(main.filter({hasText:'普通截图'}),slashPath(ordinaryScreenshot));
       await show(main.filter({hasText:'设置截图'}),slashPath(screenshot));

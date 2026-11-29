@@ -1,10 +1,12 @@
 // Chrome's native drag pipeline supplies real files and browser-selected MIME types.
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile, truncate, stat} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createServer} from '../src/server.mjs';
+import {DemoClient} from '../src/demo.mjs';
+import {FILE_ATTACHMENT_REFERENCE_PREFIX} from '../public/file-reference.js';
 
 const {chromium} = createRequire(import.meta.url)('playwright');
 const root = await mkdtemp(path.join(os.tmpdir(), 'codecang-drop-'));
@@ -14,7 +16,14 @@ await Promise.all([
   writeFile(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF1sAAAAASUVORK5CYII=', 'base64')),
   writeFile(zip, 'fixture'),
 ]);
-const app = await createServer({demo:true, cwd:root, fileAttachmentRoot:path.join(root,'attachments'), projectsRoot:path.join(root,'projects')});
+await truncate(zip,24 * 1024 * 1024); // Opaque test bytes, never parsed or unpacked.
+const client=new DemoClient(),call=client.call.bind(client);
+client.call=async(method,params)=>{
+  const result=await call(method,params);
+  if(method==='turn/start')for(const timer of client.timers.get(result.turn.id)||[])clearTimeout(timer);
+  return result;
+};
+const app = await createServer({client,demo:true, cwd:root, fileAttachmentRoot:path.join(root,'attachments'), projectsRoot:path.join(root,'projects')});
 let browser;
 try {
   await app.started;
@@ -78,8 +87,39 @@ try {
   assert.deepEqual(sent.confirmedFileAttachmentIds ?? [],[]);
   assert.equal(sent.attachmentIds.length,1);assert.equal(sent.fileAttachmentIds.length,1);
   await chips.first().waitFor({state:'detached'});
+  await page.locator('#messages .attachment-file').filter({hasText:'posts-48h (2).jsonl'}).waitFor();
+  // A picker selection and a running-turn steer through the same normal UI.
+  await page.locator('#file-attachment-input').setInputFiles([zip,jsonl]);
+  await chips.filter({hasText:'24 MiB'}).waitFor();
+  const handwritten='请保留我手写的路径 C:\\work\\manual.zip';
+  await page.locator('#prompt').fill(handwritten);
+  await page.locator('#send[data-mode="steer"]').click();
+  await confirm.getByRole('button',{name:'确认',exact:true}).click();
+  const cards=page.locator('#messages .userMessage.steer .attachment-file');
+  await cards.nth(1).waitFor();
+  const assertSteer=async()=>{
+    assert.match(await cards.first().textContent(),/archive\.zip24 MiB/);
+    assert.equal(await cards.nth(1).locator('strong').textContent(),'posts-48h (2).jsonl');
+    assert.equal(await page.locator('#messages .userMessage.steer .message-bubble').last().innerText(),handwritten);
+    assert.ok(!(await page.locator('#messages').textContent()).includes(FILE_ATTACHMENT_REFERENCE_PREFIX));
+  };
+  await assertSteer();
+  const history=client.items.get(sent.params.threadId),steer=history.filter(entry=>entry.item.type==='userMessage').at(-1).item;
+  const ref=JSON.parse(steer.content[1].text.slice(FILE_ATTACHMENT_REFERENCE_PREFIX.length));
+  assert.equal(ref.name,'archive.zip');assert.equal((await stat(ref.path)).size,24*1024*1024);
+  // Older history can return all text records merged into a single part.
+  steer.content=[{type:'text',text:steer.content.map(part=>part.text).join('')}];
+  await page.reload();
+  const thread=client.threads.get(sent.params.threadId);
+  if(await page.locator('#first-theme').evaluate(dialog=>dialog.open))await page.locator('#first-theme button[type=submit]').click();
+  const row=page.locator('.project-group-thread').filter({hasText:thread.name}).first();
+  await row.waitFor({state:'attached'});
+  if(!await row.isVisible())await row.locator('xpath=ancestor::*[contains(concat(" ",normalize-space(@class)," ")," project-group ")]').locator('.project-group-toggle').click();
+  await row.click();
+  await cards.nth(1).waitFor();
+  await assertSteer();
   assert.deepEqual(errors, []);
-  console.log('PASS Chrome file drag: mixed batch, image name, JSONL, count limit, settings and busy rejection, archive consent/cancel, ordinary send to DemoClient.');
+  console.log('PASS browser drag and picker with 24 MiB ZIP, normal send, two-file steer, model reference, legacy merged history, reload and reopen.');
 } finally {
   await browser?.close(); await app.close(); await rm(root,{recursive:true,force:true});
 }

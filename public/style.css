@@ -467,6 +467,9 @@ dialog::backdrop { background: var(--overlay); }
 .companion-choice img { grid-column: 1 / -1; width: 100%; height: 96px; object-fit: contain; }
 .companion-choice:has(:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .companion-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.companion-size-control { display: flex; align-items: center; gap: 10px; width: min(62%, 240px); }
+.companion-size-control input { flex: 1; min-width: 0; height: 24px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.companion-size-control output { min-width: 5.5ch; text-align: right; font-size: .8125rem; font-variant-numeric: tabular-nums; color: var(--secondary); }
 :is(input[type=checkbox], .switch) {
   --switch-width: 34px; --switch-height: 20px;
   --switch-track: var(--selected); --switch-edge: var(--border-strong); --switch-thumb: var(--tertiary);

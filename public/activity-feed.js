@@ -5,9 +5,11 @@ import {createTurnActions,createTurnUsageSource} from './ui/turn-actions.js';
 // Messages and compaction stay visible; consecutive operations form collapsible groups.
 import { boundedText, itemText } from './store.js';
 import { icon } from './icons.js';
+import { fileAttachmentCard } from './attachments.js';
+import { userMessageAttachments } from './file-reference.js';
 import { localImageRef, markdownImageRefs, renderMarkdown, updateMarkdownSegment } from './markdown.js';
 import { createConsoleCode, updateConsoleCode } from './code-format.js';
-import { formatDuration } from './state.js';
+import { fileSummary, formatDuration } from './state.js';
 import {absolutePath} from './delegated-changes.js';
 import { reasoningTimeLabel } from './reasoning-timing.js';
 import { dshToolResultAgentId, dshLifecycleEvent, dshStatusSnapshot } from './dsh.js';
@@ -64,9 +66,39 @@ export function createFileBatch(document,listTag='div'){
   const node=el(document,'details','file-batch');
   const head=el(document,'summary','step-summary file-batch-head');
   const symbol=el(document,'span','step-icon');symbol.append(icon(document,'edit',{size:14}));
-  head.append(symbol,el(document,'span','step-verb files-title'));
+  head.append(symbol,el(document,'span','step-verb files-title'),el(document,'span','files-stats'));
   node.append(head,el(document,listTag,'files-list'));
   return node;
+}
+
+function setFileBatchHeader(batch,label,summary){
+  setText(batch.querySelector('.files-title'),label);
+  const totals=batch.querySelector('.files-stats');
+  totals.hidden=!summary;
+  if(!summary)return;
+  const key=[summary.added,summary.removed,summary.complete,summary.unknownCount,summary.binaryCount,summary.statsBasis].join('/');
+  if(totals.dataset.stats!==key){
+    totals.replaceChildren(statsNode(batch.ownerDocument,summary.added,summary.removed,summary));
+    totals.dataset.stats=key;
+  }
+}
+export function updateOperationBatch(batch,item,label,cwd,live){
+  const state=itemState(item);
+  batch.dataset.state=state;batch.dataset.running=String(live&&state==='running');
+  setFileBatchHeader(batch,label,['done','running'].includes(state)?fileSummary([item],null,{cwd}):null);
+}
+
+export function collapseChildrenOnClose(group,forget){
+  function collapse(){
+    for(const child of group.querySelectorAll('details')){
+      forget?.(child);
+      if(child.open)child.open=false;
+    }
+  }
+  // Native toggle events can coalesce across a rapid close/reopen. A summary
+  // activation (including keyboard activation) records the close immediately.
+  group.firstElementChild.addEventListener('click',event=>{if(group.open&&!event.defaultPrevented)collapse();});
+  group.addEventListener('toggle',event=>{if(event.target===group&&!group.open)collapse();});
 }
 
 // Each changed path has its own disclosure, even when a tool edits several files at once.
@@ -560,11 +592,12 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
   function updateMessage(view, item, { steer = false, confirmedAnswers } = {}) {
     if (item.type === 'userMessage') {
       const content = JSON.stringify((item.content || []).map(part => part?.type === 'text' ? { type: 'text', size: part.text?.length } : part));
-      const text = (item.content || []).filter(part => part?.type === 'text').map(part => part.text).join('\n');
+      const source = (item.content || []).filter(part => part?.type === 'text').map(part => part.text).join('\n');
       const retention = retentionOf(item, (item.content || []).map((part, index) => part?.type === 'text' ? 'content.' + index : null).filter(Boolean));
       const kept = JSON.stringify(retention);
-      if (view.item && view.steer === steer && view.content === content && view.text === text && view.kept === kept) return;
-      view.item = item; view.steer = steer; view.content = content; view.text = text; view.kept = kept;
+      if (view.item && view.steer === steer && view.content === content && view.source === source && view.kept === kept && view.localFiles===item._localFiles) return;
+      const display=userMessageAttachments(item.content || []), text=display.text, files=item._localFiles || display.files;
+      view.item = item; view.steer = steer; view.content = content; view.source = source; view.text = text; view.kept = kept; view.localFiles=item._localFiles;
       view.node.classList.toggle('steer', steer);
       const parts = [];
       if (steer) parts.push(el(document, 'span', 'message-tag', '运行中补充'));
@@ -575,6 +608,11 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         view.long.update(text, { retention }); bubble.append(view.long.node);
       }
       parts.push(bubble);
+      if(files.length){
+        const row=el(document,'div','message-media message-files');
+        for(const file of files)row.append(fileAttachmentCard(document,file));
+        parts.push(row);
+      }
       view.media?.release?.();view.media=null;
       if (media.length) {
         const row = el(document, 'div', 'message-media');
@@ -691,6 +729,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     summary.append(label, latest, chevron);
     const list = el(document, 'div', 'turn-process-items');
     node.append(summary, list);
+    collapseChildrenOnClose(node);
     // The DOM node owns its open state after the first render. `toggle` is queued, so a render that runs
     // between the click and that event must never re-apply an older choice (that undid a collapse whenever
     // the shorter content clamped the scroll position and re-rendered). The click records the intent first.
@@ -729,9 +768,8 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         batch=createFileBatch(document);view.batches.set(item.id,batch);
         const head=batch.children[0];head.addEventListener('click',()=>scrollController?.pause(head));
       }
-      batch.dataset.state=itemState(item);
-      batch.dataset.running=String(running&&batch.dataset.state==='running');
-      setText(batch.querySelector('.files-title'),label);reconcile(batch.children[1],rows);nodes.push(batch);
+      updateOperationBatch(batch,item,label,getCwd(),running);
+      reconcile(batch.children[1],rows);nodes.push(batch);
     }
     for(const id of view.batches.keys())if(!batchIds.has(id))view.batches.delete(id);
     for (const id of view.rows.keys()) if (!ids.has(id)) {view.rows.get(id).images?.release?.();view.rows.delete(id);}
@@ -758,9 +796,8 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     node.setAttribute('aria-label','本轮文件变更');
     const batch=createFileBatch(document,'ul'),list=batch.children[1],head=batch.children[0];
     head.addEventListener('click',()=>scrollController?.pause(head));
-    const totals=el(document,'span','files-stats');head.append(totals);
     if (!fileState.has(turnId)) fileState.set(turnId, new Set());
-    return {node,batch,list,totals,rows:new Map(),open:fileState.get(turnId)};
+    return {node,batch,list,rows:new Map(),open:fileState.get(turnId)};
   }
   function fileRow(path) {
     const node = el(document, 'li', 'file-row');
@@ -774,9 +811,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
   function updateFiles(view, summary) {
     view.summary = summary;
     if(summary.count>1){
-      setText(view.batch.querySelector('.files-title'),`已编辑 ${summary.count} 个文件`);
-      const signature=JSON.stringify([summary.added,summary.removed,summary.complete,summary.unknownCount,summary.binaryCount,summary.statsBasis]);
-      if(view.statsKey!==signature){view.totals.replaceChildren(statsNode(document,summary.added,summary.removed,summary));view.statsKey=signature;}
+      setFileBatchHeader(view.batch,`已编辑 ${summary.count} 个文件`,summary);
       if(view.list.parentElement!==view.batch)view.batch.append(view.list);
       reconcile(view.node,[view.batch]);
     }else reconcile(view.node,[view.list]);

@@ -83,6 +83,7 @@ function requireLocalManagement(access) {
 const publicDir=fileURLToPath(new URL('../public/',import.meta.url));
 const publicFiles={'/config-settings-panel.js':'config-settings-panel.js','/preferences.js':'preferences.js','/plugin-actions-panel.js':'plugin-actions-panel.js','/account-login-panel.js':'account-login-panel.js','/local-usage-panel.js':'local-usage-panel.js','/usage-statistics.js':'usage-statistics.js','/token-pricing.js':'token-pricing.js','/plugins.js':'plugins.js','/plugins.css':'plugins.css','/pr-review-panel.js':'pr-review-panel.js','/terminal.js':'terminal.js','/vendor/xterm.mjs':'vendor/xterm.mjs','/vendor/addon-fit.mjs':'vendor/addon-fit.mjs','/vendor/xterm.css':'vendor/xterm.css','/approval-schemas.js':'approval-schemas.js','/':'index.html','/index.html':'index.html','/app.js':'app.js','/styles.css':'styles.css','/style.css':'style.css','/store.js':'store.js','/dsh.js':'dsh.js','/dsh-live.js':'dsh-live.js','/runtime-panel.js':'runtime-panel.js','/markdown.js':'markdown.js','/submissions.js':'submissions.js','/attachments.js':'attachments.js','/account.js':'account.js','/reasoning.js':'reasoning.js','/remote.js':'remote.js','/icons.js':'icons.js','/state.js':'state.js','/icon.svg':'icon.svg'};
 publicFiles['/code-format.js']='code-format.js';
+publicFiles['/file-reference.js']='file-reference.js';
 publicFiles['/ui/select.css']='ui/select.css';publicFiles['/ui/select.js']='ui/select.js';
 publicFiles['/vendor/qrcode.js']='vendor/qrcode.js';publicFiles['/ui/pairing.js']='ui/pairing.js';publicFiles['/ui/back-navigation.js']='ui/back-navigation.js';publicFiles['/ui/auto-update.js']='ui/auto-update.js';publicFiles['/ui/welcome-greeting.js']='ui/welcome-greeting.js';
 publicFiles['/ui/update-indicator.js']='ui/update-indicator.js';
@@ -230,15 +231,96 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const mobileTaskStreams=new Map();
  const companionStreams=new Set();
  let companionFeedEnabled=false,preferenceWrites=0;
+ let companionTurnScan=null,companionTurnDiagnostic=null;
  let mobileTaskUpdate=null;
  function mobileSnapshot(details=false,companion=false){
   return mobileNotifications.snapshot({connected:rpc.connected===true&&!stopping,serverInstance:operations.serverInstance,details,companion,
-   threads:sessions.snapshot().threads,requests:new Map(availableRequests('lan').map(([id,request])=>[id,presentRequest(request)]))});
+    threads:sessions.snapshot().threads,requests:companion?null:new Map(availableRequests('lan').map(([id,request])=>[id,presentRequest(request)]))});
+ }
+ function resetCompanionTurnScan(){
+  companionTurnScan=null;companionTurnDiagnostic=null;mobileNotifications.cancelReconcile();
+ }
+ function refreshCompanionTurns(threadId){
+  const available=()=>companionFeedEnabled&&companionStreams.size>0&&rpc.connected&&!stopping;
+  const visible=id=>validTaskId(id)&&!titleSummary.isInternal(id)&&!dsh.isReaderThread(id);
+  if(!available()||(threadId!==undefined&&!visible(threadId)))return;
+  if(companionTurnScan){
+   if(threadId!==undefined&&!companionTurnScan.announced.has(threadId)){
+    companionTurnScan.announced.add(threadId);
+    companionTurnScan.pending.add(threadId);
+   }
+   return;
+  }
+  const requested=threadId===undefined?[]:[threadId];
+  const scan=companionTurnScan={pending:new Set(requested),announced:new Set(requested),diagnostic:null};
+  const current=()=>companionTurnScan===scan&&available();
+  const absent=Symbol();
+  async function read(method,params){
+   try{return await rpc.call(method,params);}
+   catch(error){
+    const code=error?.code,message=error?.message;
+    if(code===-32600&&params.threadId&&[`thread not loaded: ${params.threadId}`,`thread not found: ${params.threadId}`].includes(message))return absent;
+    // Older engines can still contribute live events and any other supported metadata reads.
+    if(code!==-32601&&!(code===-32600&&/unknown (variant|method)/i.test(message)))scan.diagnostic??=method;
+    return null;
+   }
+  }
+  async function reconcile(id){
+   if(!visible(id))return;
+   try{
+    const unloaded={thread:{id,status:{type:'notLoaded'}}};
+    await mobileNotifications.reconcileThread(id,async()=>{
+     const result=await read('thread/read',{threadId:id,includeTurns:false});
+     if(result===absent)return unloaded;
+     if(!result)return {};
+     const {thread}=result;
+     if(thread?.id!==id){scan.diagnostic??='thread/read';return {};}
+     if(thread.status?.type!=='active'||!current())return {thread};
+     const latest=await read('thread/turns/list',{threadId:id,limit:1,sortDirection:'desc',itemsView:'notLoaded'});
+     if(latest===absent)return unloaded;
+     if(latest&&!Array.isArray(latest.data))scan.diagnostic??='thread/turns/list';
+     return {thread,turn:latest?.data?.[0]};
+    },()=>current()&&visible(id));
+   }catch{scan.diagnostic??='reconcile';}
+  }
+  void (async()=>{
+   try{
+    if(threadId===undefined){
+     // A rollout may end in inProgress after a shutdown. Start with threads
+     // loaded by this engine and verify their live status before restoring turns.
+     const cursors=new Set();
+     let cursor;
+     for(let page=0;page<8&&current();page++){
+      const result=await read('thread/loaded/list',{limit:100,...(cursor&&{cursor})});
+      if(!result)break;
+      if(!Array.isArray(result.data)){scan.diagnostic??='thread/loaded/list';break;}
+      for(const id of result.data)if(visible(id))scan.pending.add(id);
+      cursor=result.nextCursor;
+      if(typeof cursor!=='string'||!cursor||cursors.has(cursor))break;
+      cursors.add(cursor);
+     }
+     // Recheck known turns which may have unloaded without a subscribed event.
+     for(const id of mobileNotifications.activeThreadIds())if(visible(id))scan.pending.add(id);
+    }
+    while(current()&&scan.pending.size){
+     const batch=[...scan.pending].slice(0,4);
+     for(const id of batch)scan.pending.delete(id);
+     await Promise.all(batch.map(reconcile));
+    }
+   }catch{scan.diagnostic??='reconcile';}
+   finally{
+    if(companionTurnScan===scan){
+     if(current()&&companionTurnDiagnostic!==scan.diagnostic){companionTurnDiagnostic=scan.diagnostic;scheduleMobileTasks();}
+     companionTurnScan=null;
+    }
+   }
+  })();
  }
  function taskEvent(baseline,mode){
   const {connected,running,finished,backgroundAgents}=mobileSnapshot(mode!=='basic',mode==='companion');
   if(mode==='companion'){
-   return 'data: '+JSON.stringify({method:'bridge/companionTasks',params:{connected,running,backgroundAgents}})+'\n\n';
+   const diagnostic=companionTurnDiagnostic;
+   return 'data: '+JSON.stringify({method:'bridge/companionTasks',params:{connected,running,backgroundAgents,...(connected&&diagnostic&&{diagnostic:{code:'COMPANION_ACTIVITY_READ_FAILED',stage:diagnostic}})}})+'\n\n';
   }
   return 'data: '+JSON.stringify({method:'bridge/mobileTasks',params:{connected,running,finished,baseline}})+'\n\n';
  }
@@ -255,7 +337,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    if(enabled&&!res.destroyed)mobileTaskStreams.set(res,{mode:'companion',previous:null});
    else mobileTaskStreams.delete(res);
   }
-  if(enabled)scheduleMobileTasks();
+  if(enabled){scheduleMobileTasks();refreshCompanionTurns();}
+  else resetCompanionTurnScan();
  }
  function scheduleMobileTasks(){
   if(!mobileTaskStreams.size||mobileTaskUpdate)return;
@@ -446,9 +529,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   desktopSleep?.configure(preferences);
   if(desktopState?.persistenceWarning===sleepPreferenceWarning)desktopState.persistenceWarning=null;
  }
- if(desktopSleep){
-  try{applySleepPreferences(await desktopState.preferences());}
-  catch{desktopState.persistenceWarning=sleepPreferenceWarning;}
+ if(desktopState){
+  try{const preferences=await desktopState.preferences();applySleepPreferences(preferences);configureCompanionFeed(preferences);}
+  catch{if(desktopSleep)desktopState.persistenceWarning=sleepPreferenceWarning;}
  }
  if(runtimeAutomation)runtimeAutomation.emit=()=>broadcast({method:'bridge/runtimeUpdate',params:runtimeAutomation.snapshot()},{localOnly:true});
  let automaticStartup;
@@ -486,9 +569,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      res.write(`data: ${JSON.stringify({method:'bridge/threadReads',params:threadReads.snapshot()})}\n\n`);
      if(requestDesktop&&url.searchParams.get('companion')==='1'){
       companionStreams.add(res);
-      if(companionFeedEnabled)subscribeTasks(res,'companion');
+      if(companionFeedEnabled){subscribeTasks(res,'companion');refreshCompanionTurns();}
      }else if(url.searchParams.get('mobileTasks')==='1')subscribeTasks(res,url.searchParams.get('details')==='1'?'details':'basic');
-     const heartbeat=setInterval(()=>{if(res.writableLength>4*1024*1024)res.destroy();else res.write(': keepalive\n\n');if(mobileTaskStreams.has(res))scheduleMobileTasks();},15000);
+     const heartbeat=setInterval(()=>{if(res.writableLength>4*1024*1024)res.destroy();else res.write(': keepalive\n\n');if(mobileTaskStreams.has(res))scheduleMobileTasks();if(companionStreams.has(res))refreshCompanionTurns();},15000);
      res.once('close',()=>{streams.delete(res);mobileTaskStreams.delete(res);companionStreams.delete(res);clearInterval(heartbeat);if(requestAccess==='lan')desktopSleep?.update();});return;
     }
     if(url.pathname==='/api/mobile/notification-state'){
@@ -566,9 +649,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      json(res,200,{theme:value.theme,...(Object.hasOwn(value,'visualStyle')?{visualStyle:value.visualStyle}:{})});return;
     }
     if(url.pathname==='/api/file-uploads'){
-     if(Number(req.headers['content-length'])>20*1024*1024)throw new Error('文件不能超过 20 MiB');
      const filename=decodeURIComponent(String(req.headers['x-filename']||''));const mime=String(req.headers['x-file-mime']||'application/octet-stream');
-     const record=await fileUploads.add(req,{filename,mime});const {path:privatePath,...visible}=record;json(res,200,visible);return;
+     const record=await fileUploads.add(req,{filename,mime,contentLength:Number(req.headers['content-length']||0)});const {path:privatePath,...visible}=record;json(res,200,visible);return;
     }
     if(url.pathname==='/api/uploads'){
      const header=req.headers['x-filename'];const filename=header?decodeURIComponent(String(header)):'image';
@@ -1156,7 +1238,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(method==='remoteControl/pairing/status'&&result?.claimed)clearPairing();
  }
  function broadcast(message,{localOnly=false}={}){localOnly=localOnly||localManagement(message.method);const exposed=message.id!==undefined&&typeof message.method==='string'?presentRequest(message):message;const event=`data: ${JSON.stringify(exposed)}\n\n`;for(const [res,access] of streams){if(res.destroyed){streams.delete(res);continue;}if(localOnly&&access!=='local')continue;if(res.writableLength>4*1024*1024){streams.delete(res);res.destroy();}else res.write(event);}}
- function resetThreadReads(){threadReads.reset();mobileNotifications.reset();broadcast({method:'bridge/threadReads',params:threadReads.snapshot()});}
+ function resetThreadReads(){threadReads.reset();resetCompanionTurnScan();mobileNotifications.reset();broadcast({method:'bridge/threadReads',params:threadReads.snapshot()});refreshCompanionTurns();}
  accountLogin.on('event',event=>{if(['starting','loggingOut','completed','loggedOut','unknown','closed'].includes(event.params.state))clearStatisticsAccount();if(['completed','failed','canceled','loggedOut','unknown','closed'].includes(event.params.state)){for(const entry of operations.entries.values())if(entry.method==='account/start'&&entry.result){delete entry.result.authUrl;delete entry.result.verificationUrl;delete entry.result.userCode;entry.result.redacted=true;}}broadcast(event);if(event.params.state==='loggedOut')resetThreadReads();});
  terminal.on('event',broadcast);
  function clearDsh(){desktopSleep?.clearChildren();dsh.clear().then(()=>{dshResetError=null;},error=>{dshResetError=error?.message||'子代理读取会话清理失败';});}
@@ -1174,7 +1256,21 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(message.method==='account/login/completed'&&message.params?.success===true){resetThreadReads();pluginActions.clear();}
   threadReads.observe(message);
   mobileNotifications.observe(message);
+   if(message.method==='bridge/status'){
+    if(message.params?.connected===true)refreshCompanionTurns();
+    else resetCompanionTurnScan();
+   }
+   if(threadId&&message.method==='thread/status/changed'){
+    if(message.params?.status?.type==='active')refreshCompanionTurns(threadId);
+    else companionTurnScan?.announced.delete(threadId);
+   }
+   if(threadId&&['turn/completed','turn/interrupted','thread/closed'].includes(message.method))companionTurnScan?.announced.delete(threadId);
+  const priorStatistics=statistics.revision;
   statistics.observe(message);sessions.observe(message);threadList.observe(message);
+  // Only the first visible delta changes turn latency. Stream chunks after it
+  // should not cause another statistics query on an open dashboard.
+  if(message.method==='item/agentMessage/delta' && statistics.revision!==priorStatistics)
+   broadcast({method:'bridge/statisticsUpdated',params:{}});
   if(message.method==='bridge/status'&&message.params?.connected===true)void dshWakeup?.refreshAccount();
   if(message.method==='account/updated'||message.method==='account/login/completed'){void dshWakeup?.refreshAccount({changed:true});}
   if(['item/started','item/completed'].includes(message.method)){try{dshWakeup?.observe(threadId,message.params?.item);}catch{dshWakeup?.close();dshWakeupError='Callback binding persistence failed; automatic wakeup disabled.';}}

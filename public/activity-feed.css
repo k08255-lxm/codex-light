@@ -24,6 +24,10 @@
 .message-bubble:empty { display: none; }
 .message-tag { font-size: .75rem; color: var(--tertiary); }
 .message-media { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.message-files { max-width: 100%; }
+.message-files .attachment-file { min-width: 0; max-width: min(100%, 280px); padding: 7px 10px; }
+.message-files .attachment-label strong { max-width: 100%; }
+.message-files .attachment-label small { font-variant-numeric: tabular-nums; }
 .media-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--secondary); font-size: .75rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .agentMessage .message-text { white-space: normal; color:var(--text); }
 .agentMessage.streaming .message-text { white-space: pre-wrap; }
