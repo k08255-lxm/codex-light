@@ -1,32 +1,36 @@
 // Per-conversation overrides; never written to config.toml or browser storage.
 import { icon } from './icons.js';
-const isFastTier=tier=>tier==='priority'||tier==='fast';
-function supportsFast(model){
- if(isFastTier(model?.defaultServiceTier))return true;
- if(Array.isArray(model?.serviceTiers)&&model.serviceTiers.length)return model.serviceTiers.some(tier=>isFastTier(tier?.id));
- if(Array.isArray(model?.additionalSpeedTiers))return model.additionalSpeedTiers.some(isFastTier);
- // Older catalogs omitted both fields. Keep accepting an explicit speed selection there.
- return !Array.isArray(model?.serviceTiers);
+const normalizeTier=tier=>tier==='priority'?'fast':tier;
+const speedNames={default:'标准',fast:'快速',ultrafast:'超快'};
+function supportsTier(model,tier){
+ if(normalizeTier(model?.defaultServiceTier)===tier)return true;
+ if(model?.serviceTiers?.length)return model.serviceTiers.some(row=>normalizeTier(row?.id)===tier);
+ if(Array.isArray(model?.additionalSpeedTiers))return model.additionalSpeedTiers.some(id=>normalizeTier(id)===tier);
+ return tier==='fast'&&!Array.isArray(model?.serviceTiers);
 }
 export function createSessionControls({document, defaults, threadId, model=()=>null, onFastChange, notice, permissionStore}) {
  const sessions=new Map();
  // New drafts start with automatic review; existing threads retain configuration inheritance.
  const draftKey=Symbol('draft');
  function session(id=threadId()||draftKey){
-  if(!sessions.has(id))sessions.set(id,{permission:id===draftKey?'auto':null,fast:null,restore:false,scope:null,pending:null,revision:0,read:0,selection:0,stale:false});
+  if(!sessions.has(id))sessions.set(id,{permission:id===draftKey?'auto':null,tier:null,restore:false,scope:null,pending:null,revision:0,read:0,selection:0,stale:false});
   return sessions.get(id);
  }
  const current=()=>session();
  const chip=document.getElementById('permissions-info'), fast=document.getElementById('fast-toggle');
- function fastState(value=current(),config=defaults()){
-  const selected=model(), supported=supportsFast(selected);
-  const inherited=value.inheritedTier??config?.serviceTier??selected?.defaultServiceTier;
-  return {supported,enabled:supported&&(value.fast??isFastTier(inherited))};
+ const speedOpen=document.getElementById('speed-list-open');
+ function speedState(value=current(),config=defaults()){
+  const selected=model(),fast=supportsTier(selected,'fast'),ultrafast=supportsTier(selected,'ultrafast');
+  const requested=normalizeTier(value.tier??value.inheritedTier??config?.serviceTier??selected?.defaultServiceTier);
+  const tier=(requested==='fast'&&fast||requested==='ultrafast'&&ultrafast)?requested:'default';
+  // Omitting a tier on turn/start can keep the previous turn's Ultrafast
+  // override. Explicitly return to Standard when the next model lacks it.
+  const clearUltra=requested==='ultrafast'&&!ultrafast;
+  return {fast,ultrafast,tier,override:clearUltra||value.tier!==null&&(fast||ultrafast)?tier:null};
  }
  function modelChangeTier(){
-  const speed=fastState();
-  if(speed.enabled)return 'fast';
-  return speed.supported&&current().fast===false?'default':null;
+  const speed=speedState();
+  return speed.override??(speed.tier==='default'?null:speed.tier);
  }
  const menu=document.createElement('div');menu.className='permission-menu hidden';menu.id='permission-menu';menu.setAttribute('role','menu');
  chip.parentElement.append(menu);chip.setAttribute('aria-haspopup','menu');chip.setAttribute('aria-controls',menu.id);chip.setAttribute('aria-expanded','false');
@@ -55,14 +59,37 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
   chipIcon.replaceChildren(icon(document,unavailable?'shield':choice[3],{size:15}));
   chip.title=unavailable?'正在确认此对话保存的批准方式':value.permission?label+' · 下一条消息生效':label+' · 继承 config.toml · '+(config?.approvalPolicy||'配置尚未完整读取');
   chip.dataset.warning=String(!unavailable&&displayMode==='full');
-  const speed=fastState(value,config);
-  fast.checked=speed.enabled;
-  fast.disabled=!speed.supported;
-  fast.title=speed.supported?'Fast 模式'+(speed.enabled?'已开启':'已关闭')+(value.fast===null?'（继承）':''):'当前模型不支持 Fast 模式';
+  const speed=speedState(value,config);
+  const track=document.getElementById('reasoning-track');
+  if(track)track.dataset.speed=speed.tier;
+  fast.checked=speed.tier==='fast';
+  fast.disabled=!speed.fast;
+  fast.parentElement.classList.toggle('hidden',speed.ultrafast);
+  fast.parentElement.title=fast.title=speed.fast?'Fast 模式'+(fast.checked?'已开启':'已关闭')+(value.tier===null?'（继承）':''):'当前模型不支持 Fast 模式';
+  if(speedOpen){
+   speedOpen.classList.toggle('hidden',!speed.ultrafast);
+   speedOpen.dataset.tier=speed.tier;
+   speedOpen.title='响应速度 · '+speedNames[speed.tier];
+   if(!speed.ultrafast&&speedOpen.getAttribute('aria-expanded')==='true'){
+    document.getElementById('reasoning-speed-list').classList.add('hidden');
+    speedOpen.setAttribute('aria-expanded','false');
+   }
+   document.getElementById('speed-current').textContent=speedNames[speed.tier];
+   for(const button of document.getElementById('speed-options').querySelectorAll('button')){
+    const tier=button.dataset.tier;
+    button.hidden=tier==='fast'&&!speed.fast||tier==='ultrafast'&&!speed.ultrafast;
+    button.setAttribute('aria-checked',String(tier===speed.tier));
+   }
+   const description=model()?.serviceTiers?.find(row=>normalizeTier(row?.id)==='fast')?.description;
+   const multiplier=description?.match(/^(\d+(?:\.\d+)?)x speed\b/i)?.[1];
+   document.getElementById('speed-fast-detail').textContent=multiplier?`${multiplier} 倍速度，用量更多`:'更快生成回复，用量更多';
+  }
   const trigger=document.getElementById('model-trigger');
   if(trigger){
-   document.getElementById('model-trigger-fast').classList.toggle('hidden',!speed.enabled);
-   const name=document.getElementById('model-trigger-name').textContent, speedLabel=speed.enabled?'Fast 模式已开启':'';
+   const badge=document.getElementById('model-trigger-fast');
+   badge.classList.toggle('hidden',speed.tier==='default');
+   badge.dataset.tier=speed.tier;
+   const name=document.getElementById('model-trigger-name').textContent, speedLabel=speed.tier==='ultrafast'?'超快模式已开启':speed.tier==='fast'?'Fast 模式已开启':'';
    trigger.setAttribute('aria-label',['模型与思考强度',name,document.getElementById('reasoning-label').textContent,speedLabel].filter(Boolean).join('，'));
    trigger.title=[document.getElementById('reasoning-model-name').title||name,speedLabel].filter(Boolean).join(' · ');
   }
@@ -108,14 +135,17 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
  document.defaultView.addEventListener('resize',()=>close());document.defaultView.visualViewport?.addEventListener('resize',()=>close());
  menu.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();close(true);}if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){event.preventDefault();const buttons=[...menu.querySelectorAll('button')];const index=buttons.indexOf(document.activeElement);buttons[event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length].focus();}});
  document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target)&&!chip.contains(event.target))close();});menu.addEventListener('focusout',event=>{if(!menu.contains(event.relatedTarget)&&event.relatedTarget!==chip)close();});
- fast.addEventListener('click',()=>{
-  const speed=fastState();
-  if(!speed.supported)return;
-  current().fast=!speed.enabled;
+ function chooseTier(tier){
+  if(tier!=='default'&&!supportsTier(model(),tier))return;
+  current().tier=tier;
   render();
-  onFastChange?.(current().fast?'fast':'default');
- });
- function snapshot(id=threadId(),config=defaults()){const value=id?session(id):session(draftKey);if(id&&permissionStore&&!value.scope)throw new Error('正在读取对话批准方式，请稍后再试。');let permission=null;if(value.permission==='request'||value.permission==='auto')permission={approvalPolicy:'on-request',approvalsReviewer:value.permission==='auto'?'auto_review':'user',sandbox:'workspace-write',sandboxPolicy:{type:'workspaceWrite'}};if(value.permission==='full')permission={approvalPolicy:'never',approvalsReviewer:'user',sandbox:'danger-full-access',sandboxPolicy:{type:'dangerFullAccess'}};if(value.permission==='custom'&&value.restore){if(!config?.approvalPolicy||!config?.sandbox)throw new Error('无法还原配置权限；配置尚未完整读取。');permission={approvalPolicy:config.approvalPolicy,approvalsReviewer:config.approvalsReviewer||'user',sandbox:config.sandbox,sandboxPolicy:config.sandboxPolicy};}return structuredClone({permission,serviceTier:value.fast===null||!supportsFast(model())?null:value.fast?'fast':'default'});}
+  onFastChange?.(tier);
+ }
+ fast.addEventListener('click',()=>chooseTier(speedState().tier==='fast'?'default':'fast'));
+ for(const button of document.getElementById('speed-options')?.querySelectorAll('button')??[]){
+  button.addEventListener('click',()=>chooseTier(button.dataset.tier));
+ }
+ function snapshot(id=threadId(),config=defaults()){const value=id?session(id):session(draftKey);if(id&&permissionStore&&!value.scope)throw new Error('正在读取对话批准方式，请稍后再试。');let permission=null;if(value.permission==='request'||value.permission==='auto')permission={approvalPolicy:'on-request',approvalsReviewer:value.permission==='auto'?'auto_review':'user',sandbox:'workspace-write',sandboxPolicy:{type:'workspaceWrite'}};if(value.permission==='full')permission={approvalPolicy:'never',approvalsReviewer:'user',sandbox:'danger-full-access',sandboxPolicy:{type:'dangerFullAccess'}};if(value.permission==='custom'&&value.restore){if(!config?.approvalPolicy||!config?.sandbox)throw new Error('无法还原配置权限；配置尚未完整读取。');permission={approvalPolicy:config.approvalPolicy,approvalsReviewer:config.approvalsReviewer||'user',sandbox:config.sandbox,sandboxPolicy:config.sandboxPolicy};}return structuredClone({permission,serviceTier:speedState(value,config).override});}
  function params(snapshot,kind){
   const result={};
   if(snapshot?.permission){

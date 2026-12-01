@@ -1,10 +1,10 @@
-// Match the CLI engines of the two 0.2.3 releases. Desktop probes pass the
+// Match the CLI engines of the supported releases. Desktop probes pass the
 // actual Electron Node version, while WSL passes the selected Linux Node.
-const supported = '0.2.2 / 0.2.3-alpha.1 / 0.2.3-alpha.2';
+const supported = '0.2.2 / 0.2.3-alpha.1 / 0.2.3-alpha.2 / 0.2.3-alpha.3';
 function nodeRequirement(version) {
   if (/^0\.2\.2(?:-[\w.-]+)?$/.test(version)) return '>=22.15.0';
   if (version === '0.2.3-alpha.1') return '>=24.9.0';
-  if (version === '0.2.3-alpha.2') return '^24.22.3 || >=26.13.1';
+  if (version === '0.2.3-alpha.2' || version === '0.2.3-alpha.3') return '^24.22.3 || >=26.13.1';
   return null;
 }
 function supportsNode(version,node) {

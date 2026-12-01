@@ -41,6 +41,7 @@ test('Fast in the model selector follows projects, threads, capabilities and key
  await page.route('**/api/session/defaults',route=>route.fulfill({json:{model:'demo',reasoningEffort:'high',serviceTier:route.request().postDataJSON()?.cwd===path.join(root,'Fast')?'fast':'default'}}));
  await page.goto(app.url);
  await page.waitForFunction(()=>document.querySelector('#model option[value="demo-six"]'));
+ await page.locator('#first-theme button[type=submit]').click();
  const trigger=page.locator('#model-trigger'), badge=page.locator('#model-trigger-fast'), toggle=page.getByRole('switch',{name:'Fast 模式'});
  async function project(name){
   await page.locator('#cwd-button').click();

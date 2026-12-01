@@ -146,12 +146,18 @@
             <button type="button" id="model-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="reasoning-popover"><span id="model-trigger-name" class="model-trigger-label">默认模型</span><span id="model-trigger-fast" class="hidden" aria-hidden="true"><span data-icon="bolt"></span></span><span id="model-trigger-effort"></span><span data-icon="down"></span></button>
             <section id="reasoning-popover" class="reasoning-popover hidden" role="dialog" aria-label="模型与思考强度">
               <div id="reasoning-controls">
-                <div class="reasoning-heading"><output id="reasoning-label" for="reasoning-range">默认</output><button type="button" id="reasoning-reset" aria-label="恢复模型默认思考强度" title="恢复模型默认思考强度"><span data-icon="reset"></span></button></div>
+                <div class="reasoning-heading"><label class="reasoning-fast" title="Fast 模式"><span data-icon="bolt"></span><span class="sr-only">Fast 模式</span><input id="fast-toggle" type="checkbox" role="switch"></label><button type="button" id="speed-list-open" class="speed-entry hidden" aria-haspopup="menu" aria-expanded="false" aria-controls="speed-options"><span data-icon="bolt"></span><span class="sr-only">响应速度，<span id="speed-current">标准</span></span></button><output id="reasoning-label" for="reasoning-range">默认</output><button type="button" id="reasoning-reset" aria-label="恢复模型默认思考强度" title="恢复模型默认思考强度"><span data-icon="reset"></span></button></div>
                 <button type="button" id="model-list-open" aria-label="选择模型"><span id="reasoning-model-name">默认模型</span><span><span data-icon="right"></span></span></button>
-                <div id="reasoning-track" class="reasoning-track"><div id="reasoning-ticks" aria-hidden="true"></div><input id="reasoning-range" type="range" min="0" max="0" step="1" value="0" aria-label="思考强度"></div>
-                <label class="reasoning-fast"><span data-icon="bolt"></span>Fast 模式<input id="fast-toggle" class="switch" type="checkbox" role="switch"></label>
+                <div id="reasoning-track" class="reasoning-track"><div id="reasoning-ticks" aria-hidden="true"></div><span class="effort-thumb" aria-hidden="true"></span><input id="reasoning-range" type="range" min="0" max="0" step="1" value="0" aria-label="思考强度"></div>
               </div>
               <div id="reasoning-model-list" class="reasoning-model-list hidden" role="group" aria-label="可用模型"><div class="model-list-head"><button type="button" id="model-list-back" aria-label="返回思考强度"><span data-icon="left"></span></button><strong>选择模型</strong></div><div id="model-options"></div></div>
+              <div id="reasoning-speed-list" class="hidden">
+                <div id="speed-options" role="menu" aria-label="响应速度">
+                  <button type="button" role="menuitemradio" data-tier="default"><span>标准<small>默认速度</small></span><span data-icon="check"></span></button>
+                  <button type="button" role="menuitemradio" data-tier="fast"><span>快速<small id="speed-fast-detail">更快生成回复，用量更多</small></span><span data-icon="check"></span></button>
+                  <button type="button" role="menuitemradio" data-tier="ultrafast"><span>超快<small>最快生成回复，用量最高</small></span><span data-icon="check"></span></button>
+                </div>
+              </div>
             </section>
           </div>
           <button id="queue-send" type="button" class="queue-send hidden" title="排队到当前任务完成后发送 (Tab)"><span data-icon="queue"></span><span>排队</span></button>

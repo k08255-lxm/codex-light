@@ -9,7 +9,7 @@ export class DemoClient extends EventEmitter {
   switch(method){
    case 'remoteControl/status/read':return {status:'disabled',serverName:'演示模式',installationId:'demo',environmentId:null};
    case 'remoteControl/enable':case 'remoteControl/disable':case 'remoteControl/pairing/start':case 'remoteControl/pairing/status':case 'remoteControl/client/list':case 'remoteControl/client/revoke':throw Object.assign(new Error('演示模式不连接官方远程服务，也不创建配对'),{code:-32601});
-   case 'model/list':return {data:[{model:'demo',displayName:'演示模型（不调用 AI）',supportedReasoningEfforts:[{reasoningEffort:'high'}],defaultReasoningEffort:'high'},{model:'demo-five',displayName:'演示五档模型（不调用 AI）',supportedReasoningEfforts:['low','medium','high','xhigh','max'].map(reasoningEffort=>({reasoningEffort})),defaultReasoningEffort:'medium'},{model:'demo-six',displayName:'演示六档模型（不调用 AI）',supportedReasoningEfforts:['low','medium','high','xhigh','max','ultra'].map(reasoningEffort=>({reasoningEffort})),defaultReasoningEffort:'high'}],nextCursor:null};
+   case 'model/list':return {data:[{model:'demo',displayName:'演示模型（不调用 AI）',supportedReasoningEfforts:[{reasoningEffort:'high'}],defaultReasoningEffort:'high'},{model:'demo-five',serviceTiers:[{id:'priority',name:'Fast',description:'1.5x speed, increased usage'},{id:'ultrafast',name:'Ultrafast',description:'Fastest speed'}],displayName:'演示五档模型（不调用 AI）',supportedReasoningEfforts:['low','medium','high','xhigh','max'].map(reasoningEffort=>({reasoningEffort})),defaultReasoningEffort:'medium'},{model:'demo-six',displayName:'演示六档模型（不调用 AI）',supportedReasoningEfforts:['low','medium','high','xhigh','max','ultra'].map(reasoningEffort=>({reasoningEffort})),defaultReasoningEffort:'high'}],nextCursor:null};
    case 'mcpServerStatus/list':return {data:[{name:'dsh_subagent (demo)',authStatus:'unsupported',tools:{}}],nextCursor:null};
    case 'skills/list':return {data:[]};
    case 'thread/loaded/list':return {data:[...this.threads.keys()],nextCursor:null};
@@ -40,7 +40,7 @@ export class DemoClient extends EventEmitter {
     this.turns.set(thread.id,structuredClone(turns));return {thread};
    }
    case 'thread/list':return this.page([...this.threads.values()].filter(t=>!!t.archived===!!p.archived).filter(t=>!p.searchTerm||(t.name||'').includes(p.searchTerm)).sort((a,b)=>b.updatedAt-a.updatedAt),p);
-   case 'thread/start':{const createdAt=Date.now()/1000,thread={id:randomUUID(),cwd:p.cwd,model:p.model||'demo',reasoningEffort:null,name:'新对话',preview:'',createdAt,updatedAt:createdAt};this.threads.set(thread.id,thread);this.items.set(thread.id,[]);this.turns.set(thread.id,[]);return {thread,model:thread.model,reasoningEffort:thread.reasoningEffort};}
+   case 'thread/start':{const createdAt=Date.now()/1000,thread={id:randomUUID(),cwd:p.cwd,model:p.model||'demo',reasoningEffort:null,name:'新对话',preview:'',...(p.serviceTier?{serviceTier:p.serviceTier}:{}),createdAt,updatedAt:createdAt};this.threads.set(thread.id,thread);this.items.set(thread.id,[]);this.turns.set(thread.id,[]);return {thread,model:thread.model,reasoningEffort:thread.reasoningEffort};}
    case 'thread/resume':case 'thread/read':{const thread=this.threads.get(p.threadId);if(!thread)throw new Error('对话不存在');return {thread:{...thread,turns:p.excludeTurns?[]:this.turns.get(p.threadId)},model:thread.model,reasoningEffort:thread.reasoningEffort};}
    case 'thread/settings/update':{
     const thread=this.threads.get(p.threadId);if(!thread)throw new Error('对话不存在');
@@ -55,6 +55,7 @@ export class DemoClient extends EventEmitter {
    case 'turn/start':{
     const thread=this.threads.get(p.threadId);if(!thread)throw new Error('对话不存在');
     if(this.turns.get(p.threadId).some(t=>t.status==='inProgress'))throw Object.assign(new Error('演示对话已有任务在运行'),{code:-32600});
+    if(p.serviceTier)thread.serviceTier=p.serviceTier;
     if(p.model)thread.model=p.model;if(typeof p.effort==='string')thread.reasoningEffort=p.effort;this.modelTurns.push({threadId:p.threadId,model:thread.model,effort:p.effort,effortWasProvided:Object.hasOwn(p,'effort'),inheritedEffort:thread.reasoningEffort});if(this.modelTurns.length>50)this.modelTurns.shift();
     const turn={id:randomUUID(),status:'inProgress',items:[]};this.turns.get(p.threadId).push(turn);thread.name=(p.input.find(item=>item.type==='text')?.text || '图片演示').slice(0,35);thread.updatedAt=Date.now()/1000;
     const emit=(method,params)=>this.emit('event',{method,params:{threadId:p.threadId,turnId:turn.id,...params}});

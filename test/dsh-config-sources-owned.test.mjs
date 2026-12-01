@@ -5,6 +5,15 @@ import {ProviderSources,yamlParser} from '../src/dsh-provider-sources.mjs';
 import {DshConfigSourcesService,discoverDshInstallation} from '../src/dsh-config-sources.mjs';
 import {createServer} from '../src/server.mjs';import {DemoClient} from '../src/demo.mjs';
 const doc=(api='openai-responses',extra={})=>[{id:'unrelated-tool',name:'synthetic-plugin',config:{command:'DO_NOT_IMPORT'}},{id:'llm-pi-ai',name:'@deepseek-ai/dsh-llm-pi-ai',config:{providers:{synthetic:{api,baseURL:'https://synthetic.invalid/v1',apiKeyEnv:'SYNTHETIC_API_KEY',models:[{id:'synthetic-model',contextWindow:1000,maxTokens:100}],...extra}}}}];
+test('alpha.3 provider rows follow composition order and retain credential validation',t=>{
+ const f=fixture(t),base=doc(),row={id:'gateway',name:'@deepseek-ai/dsh-llm-pi-ai/provider',config:{provider:'synthetic',api:'anthropic-messages'}};
+ for(const [rows,api] of [[[...base,{insert:[row]}],'anthropic-messages'],[[row,...base],'openai-responses'],[[...base,{...row,disabled:true}],'openai-responses']]){
+  f.write(rows);const runtime=f.manager.prepare(f.config);
+  assert.ok(fs.readFileSync(runtime.patch,'utf8').includes(api));
+ }
+ f.write([{...row,config:{...row.config,apiKey:'forbidden-fixture'}}]);
+ assert.throws(()=>f.manager.prepare(f.config));
+});
 function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-sources-owned-')),home=path.join(root,'home'),configDir=path.join(root,'config'),stateDir=path.join(root,'state'),source=path.join(home,'profiles','desktop','cordis.patch.yml');fs.mkdirSync(path.dirname(source),{recursive:true});fs.writeFileSync(source,JSON.stringify(doc()));fs.mkdirSync(stateDir);const patch=path.join(stateDir,'base.yml'),legacyPatch=path.join(stateDir,'legacy.yml');fs.writeFileSync(patch,'- id: base\n');fs.writeFileSync(legacyPatch,'- id: legacy\n');const manager=new ProviderSources({home,configDir,stateDir,sourcePath:source,parseYaml:JSON.parse});t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return {root,home,configDir,stateDir,source,manager,config:{patch,legacyPatch},write:(value)=>fs.writeFileSync(source,JSON.stringify(value))};}
 test('source discovery and status are metadata-only; no tool tree or credentials projected',t=>{const f=fixture(t),status=f.manager.status();assert.equal(status.available,true);assert.equal(status.activation.state,'pendingRestart');assert.equal(status.sources[0].providers[0].id,'synthetic');const output=JSON.stringify(status);assert.ok(!output.includes('DO_NOT_IMPORT'));assert.ok(!output.includes('SYNTHETIC_API_KEY'));assert.equal(status.validation,'provider-import-schema');});
 test('auto-follow refreshes new immutable runtime config, previous runtime patch stays stable',t=>{const f=fixture(t),first=f.manager.prepare(f.config),bytes=fs.readFileSync(first.patch,'utf8');f.write(doc('anthropic-messages'));const second=f.manager.prepare(f.config);assert.notEqual(first.patch,second.patch);assert.notEqual(first.providerRevision,second.providerRevision);assert.equal(fs.readFileSync(first.patch,'utf8'),bytes);assert.match(fs.readFileSync(second.patch,'utf8'),/anthropic-messages/);assert.ok(!bytes.includes('DO_NOT_IMPORT'));});

@@ -209,6 +209,57 @@ test('an older engine reports deferred settings and the next turn uses the reque
  assert.equal(next.threadId,owner.threadId);assert.equal(next.model,'demo-five');assert.equal(f.client.modelTurns.at(-1).inheritedEffort,'medium');
 });
 
+test('Ultrafast is scoped to advertised models and dragging previews continuously before one commit',async t=>{
+ const f=await fixture(t),{page}=f;
+ await chooseModel(page,'演示五档模型（不调用 AI）');
+ const open=page.locator('#speed-list-open'),range=page.locator('#reasoning-range');
+ await open.click();
+ const ultra=page.getByRole('menuitemradio',{name:/超快/});
+ await page.keyboard.press('End');
+ assert.equal(await ultra.evaluate(el=>el===document.activeElement),true);
+ await page.keyboard.press('Enter');
+ assert.equal(await open.getAttribute('title'),'响应速度 · 超快');
+ await page.keyboard.press('Escape');
+ const starting=onResponse(page,'thread/start');
+ const first=await send(page,'超快响应');
+ assert.equal((await starting).request().postDataJSON().params.serviceTier,'ultrafast');
+ assert.equal(first.serviceTier,'ultrafast');
+ await page.locator('#model-trigger').click();
+ await open.click();
+ const changed=onResponse(page,update,p=>p.serviceTier==='fast');
+ await page.getByRole('menuitemradio',{name:/^快速/}).click();
+ assert.equal((await changed).status(),200);
+ assert.equal(f.effects.at(-1).params.serviceTier,'priority');
+ await open.click();
+ const back=onResponse(page,update,p=>p.serviceTier==='ultrafast');
+ await ultra.click();assert.equal((await back).status(),200);
+ const rect=await range.boundingBox(),width=rect.width-26,at=index=>rect.x+13+index*width/4;
+ await page.mouse.move(at(1)+3,rect.y+rect.height/2);
+ await page.mouse.down();await page.mouse.move(at(2.4)+3,rect.y+rect.height/2);
+ const thumb=await page.locator('.effort-thumb').boundingBox();
+ assert.ok(Math.abs(thumb.x+thumb.width/2-at(2.4))<2,'thumb retains the grab offset between stops');
+ assert.equal(await page.locator('#reasoning-label').textContent(),'高');
+ assert.equal(await page.locator('#effort').inputValue(),'medium');
+ const changeEffort=onResponse(page,update,p=>p.effort==='high');
+ await page.mouse.up();assert.equal((await changeEffort).status(),200);
+ assert.equal(f.effects.filter(row=>row.params.effort).length,1);
+ await page.keyboard.press('Escape');
+ const owner={threadId:first.threadId,turnId:f.client.turns.get(first.threadId)[0].id};
+ await page.locator('#prompt').fill('补充');const steer=onResponse(page,'turn/steer');
+ await page.locator('#send').click();assert.equal((await steer).status(),200);
+ await finish(f,owner);
+ const name=f.client.threads.get(first.threadId).name;
+ await page.getByRole('button',{name:f.other.name,exact:true}).click();
+ await page.getByRole('button',{name,exact:true}).click();
+ await page.locator('#model-trigger[title*="超快"]').waitFor();
+ const next=await send(page,'继续');assert.equal(next.serviceTier,'ultrafast');
+ const reset=onResponse(page,update,p=>p.model==='demo-six');
+ await chooseModel(page,'演示六档模型（不调用 AI）');
+ assert.equal((await reset).request().postDataJSON().params.serviceTier,'default');
+ assert.equal(await open.isVisible(),false);
+ assert.equal(await page.getByRole('switch',{name:'Fast 模式'}).isChecked(),false);
+});
+
 test('a completion racing a settings change keeps the selection for the next turn',async t=>{
  const entered=deferred(),gate=deferred();
  const f=await fixture(t,{beforeUpdate:async()=>{entered.resolve();await gate.promise;}});

@@ -29,7 +29,48 @@ function validateProfile(provider){
  for(const key of ['timeoutMs','websocketConnectTimeoutMs'])if(own(provider,key)&&(!Number.isSafeInteger(provider[key])||provider[key]<0))invalid();
  if(own(provider,'displayName')&&typeof provider.displayName!=='string')invalid();if(own(provider,'defaultInput')&&!modalities(provider.defaultInput))invalid();if(own(provider,'compat')&&!plain(provider.compat))invalid();if(own(provider,'cacheRetention')&&!['none','short','long'].includes(provider.cacheRetention))invalid();if(own(provider,'transport')&&!['sse','websocket','websocket-cached','auto'].includes(provider.transport))invalid();if(provider.models)for(const row of provider.models)model(row);if(own(provider,'modelOverrides')){if(!plain(provider.modelOverrides))invalid();for(const row of Object.values(provider.modelOverrides))model(row,true);}
 }
-function providersFrom(document){if(document===null)document=[];if(!Array.isArray(document)||document.some(row=>!plain(row)))throw fail('INVALID_PROVIDER_DOCUMENT','配置须为 Cordis 条目数组');const found=[];function visit(rows,depth=0){if(!Array.isArray(rows)||depth>3)return;for(const row of rows){if(!plain(row))continue;if(row.id==='llm-pi-ai')found.push(row);if(Array.isArray(row.insert))visit(row.insert,depth+1);}}visit(document);if(found.length===0)return {};if(found.length!==1||(found[0].name!==undefined&&found[0].name!=='@deepseek-ai/dsh-llm-pi-ai'))throw fail('INVALID_PROVIDER_DOCUMENT','配置须包含唯一 llm-pi-ai 的 providers 声明');const providers=found[0].config?.providers;if(providers===undefined)return {};if(!plain(providers))throw fail('INVALID_PROVIDER_DOCUMENT','提供商声明无效');safeData(providers);if(Object.keys(providers).length>128)throw fail('INVALID_PROVIDER','提供商数量无效');for(const [id,provider] of Object.entries(providers)){if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(id)||!plain(provider)||Object.keys(provider).some(key=>!PROVIDER_KEYS.has(key)))throw fail('INVALID_PROVIDER','提供商声明含无效或未支持字段');if(own(provider,'apiKeyEnv')&&(typeof provider.apiKeyEnv!=='string'||! /^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(provider.apiKeyEnv)))throw fail('INVALID_CREDENTIAL_REFERENCE','凭据引用须为环境变量名称');if(own(provider,'api')&&(typeof provider.api!=='string'||!['openai-completions','openai-responses','anthropic-messages'].includes(provider.api)))throw fail('UNSUPPORTED_PROVIDER_API','此桥仅支持已安装适配器声明的三种文本协议');if(own(provider,'baseURL')){let url;try{url=new URL(provider.baseURL);}catch{throw fail('INVALID_PROVIDER_URL','提供商地址无效');}if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw fail('INVALID_PROVIDER_URL','提供商地址须为不含认证或查询参数的 HTTP(S) 地址');}if(own(provider,'models')&&(!Array.isArray(provider.models)||provider.models.some(model=>!plain(model)||typeof model.id!=='string'||!model.id||model.id.length>256)))throw fail('INVALID_PROVIDER','模型声明无效');validateProfile(provider);}return providers;}
+function providersFrom(document){
+ if(document===null)document=[];
+ if(!Array.isArray(document)||document.some(row=>!plain(row)))throw fail('INVALID_PROVIDER_DOCUMENT','配置须为 Cordis 条目数组');
+ const providers=Object.create(null);
+ let adapterSeen=false;
+ function visit(rows,depth=0){
+  if(!Array.isArray(rows)||depth>3)return;
+  for(const row of rows){
+   if(!plain(row)||row.disabled===true)continue;
+   if(row.id==='llm-pi-ai'){
+    if(adapterSeen||row.name!==undefined&&row.name!=='@deepseek-ai/dsh-llm-pi-ai')throw fail('INVALID_PROVIDER_DOCUMENT','配置须包含唯一 llm-pi-ai 的 providers 声明');
+    adapterSeen=true;
+    if(row.config?.providers!==undefined){
+     validateProviders(row.config.providers);
+     Object.assign(providers,row.config.providers);
+    }
+   }else if(row.name==='@deepseek-ai/dsh-llm-pi-ai/provider'){
+    if(!plain(row.config)||typeof row.config.provider!=='string')throw fail('INVALID_PROVIDER_DOCUMENT','独立提供商缺少路由名称');
+    const {provider,...profile}=row.config;
+    validateProviders({[provider]:profile});
+    providers[provider]=profile;
+   }
+   visit(row.insert,depth+1);
+  }
+ }
+ visit(document);
+ if(Object.keys(providers).length>128)throw fail('INVALID_PROVIDER','提供商数量无效');
+ return providers;
+}
+function validateProviders(providers){
+ if(!plain(providers))throw fail('INVALID_PROVIDER_DOCUMENT','提供商声明无效');
+ safeData(providers);
+ if(Object.keys(providers).length>128)throw fail('INVALID_PROVIDER','提供商数量无效');
+ for(const [id,provider] of Object.entries(providers)){
+  if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(id)||!plain(provider)||Object.keys(provider).some(key=>!PROVIDER_KEYS.has(key)))throw fail('INVALID_PROVIDER','提供商声明含无效或未支持字段');
+  if(own(provider,'apiKeyEnv')&&(typeof provider.apiKeyEnv!=='string'||! /^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(provider.apiKeyEnv)))throw fail('INVALID_CREDENTIAL_REFERENCE','凭据引用须为环境变量名称');
+  if(own(provider,'api')&&(typeof provider.api!=='string'||!['openai-completions','openai-responses','anthropic-messages'].includes(provider.api)))throw fail('UNSUPPORTED_PROVIDER_API','此桥仅支持已安装适配器声明的三种文本协议');
+  if(own(provider,'baseURL')){let url;try{url=new URL(provider.baseURL);}catch{throw fail('INVALID_PROVIDER_URL','提供商地址无效');}if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw fail('INVALID_PROVIDER_URL','提供商地址须为不含认证或查询参数的 HTTP(S) 地址');}
+  if(own(provider,'models')&&(!Array.isArray(provider.models)||provider.models.some(model=>!plain(model)||typeof model.id!=='string'||!model.id||model.id.length>256)))throw fail('INVALID_PROVIDER','模型声明无效');
+  validateProfile(provider);
+ }
+}
 function publicProviders(providers){return Object.entries(providers).map(([id,row])=>({id,api:row.api??null,baseURL:row.baseURL??null,modelCount:Array.isArray(row.models)?row.models.length:null}));}
 
 export function yamlParser({home=os.homedir(),cli}={}){

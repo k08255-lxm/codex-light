@@ -44,6 +44,7 @@ test('low-frequency settings motion is scoped; conversation scrolling remains im
  assert.match(css,/:root :is\(\.stage,\.settings-section,\.work\[role="tabpanel"\]\):not\(\.hidden\)\{animation:page-enter 200ms var\(--ease-out\)\}/);
  assert.match(css,/@keyframes page-enter\{from\{opacity:0\}to\{opacity:1\}\}/);
  const approved=new Map([
+  ['.reasoning-track:is([data-dragging],[data-thumb-hover]) .effort-thumb',/transform:\s*scale\(1\.142857\)/],
   [':is(input[type=checkbox], .switch)::after',/transform:\s*translateX\(var\(--switch-position, 0\)\)/],
   [':root :is(.reasoning-popover,.changes-panel):not(.hidden)',/transform:\s*translateY\(4px\)/],
   [':root .update-indicator:active:not(:focus-visible) .update-indicator-badge',/transform:\s*scale\(\.96\)/],
@@ -73,7 +74,7 @@ test('model popover is width-capped with natural height and its own contained sc
 });
 
 test('PR surface wraps filters, keeps entries focusable and scrolls patches independently',()=>{
- const start=css.indexOf('/* Read-only GitHub PR'),end=css.indexOf('.reasoning-track.unknown',start);const pr=css.slice(start,end);assert.ok(start>=0&&pr.length>0,'PR styles missing');
+ const start=css.indexOf('/* Read-only GitHub PR'),end=css.indexOf('.turn-footer.turn-working',start);const pr=css.slice(start,end);assert.ok(start>=0&&end>start,'PR styles missing');
  assert.doesNotMatch(pr,/#[0-9a-f]{3,8}\b/i,'PR styles use theme tokens only');
  assert.match(css,/\.review-workspace\s*>\s*\*\s*\{[^}]*width:\s*min\(100%,\s*var\(--content-width\)\)/s);
  for(const pattern of [/\.pr-review-toolbar\s*\{[^}]*flex-wrap:\s*wrap/s,/\.pr-review-toolbar>label[^{}]*\{[^}]*min-width:\s*0/s,/\.pr-review-card:focus-within/,/@media\s*\(hover:hover\)[\s\S]*?\.pr-review-card:hover/,/\.pr-review-card>button\s*\{[^}]*overflow-wrap:\s*anywhere/s,/\.pr-review-patch\s*\{[^}]*white-space:\s*pre[^}]*overflow-x:\s*auto/s,/\.pr-review-list>p,\s*\.pr-review-section>p\s*\{[^}]*border:\s*1px dashed/s,/@media\s*\(forced-colors:\s*active\)/])assert.match(pr,pattern);

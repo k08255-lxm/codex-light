@@ -13,7 +13,7 @@ test('live settings expose only model, effort and service tier and distinguish u
   assert.ok(MUTATING_METHODS.has(method));
   assert.deepEqual(validateRpc(method, { ...target, model: null, effort: 'ultra', serviceTier: 'fast' }),
     { ...target, effort: 'ultra', serviceTier: 'priority' });
-  for (const serviceTier of ['priority', 'default', null]) {
+  for (const serviceTier of ['priority', 'ultrafast', 'default', null]) {
     assert.deepEqual(validateRpc(method, { ...target, serviceTier }), { ...target, serviceTier });
   }
   for (const patch of [{}, { model: null, effort: null }, { serviceTier: 'custom' }, { effort: '/high' },

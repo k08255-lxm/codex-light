@@ -80,7 +80,7 @@ export async function verifyNativeBoot({version,executablePath}) {
   await import(pathToFileURL(requireDsh.resolve('@deepseek-ai/dsh-app-boot')).href);
  } catch(error) {
   const detail=error.message.includes('EntryValidationError')?'Cordis loader lacks EntryValidationError':error.code||error.name;
-  fail('DSH_RUNTIME_UNSUPPORTED',`DSH ${version} CLI cannot load its startup dependencies (${detail}). Install the complete 0.2.3-alpha.2 CLI with matching Node and probe again.`);
+  fail('DSH_RUNTIME_UNSUPPORTED',`DSH ${version} CLI cannot load its startup dependencies (${detail}). Install a complete supported DSH CLI with matching Node and probe again.`);
  }
 }
 function ownedDirectory(dir){let parent=path.dirname(dir);while(parent!==path.dirname(parent)){if(fs.existsSync(parent)&&fs.lstatSync(parent).isSymbolicLink())fail('DSH_STATE_CONFLICT','Symlink ancestors are not accepted for bridge state');parent=path.dirname(parent);}if(fs.existsSync(dir)){const s=fs.lstatSync(dir);if(s.isSymbolicLink()||!s.isDirectory()||(typeof process.getuid==='function'&&s.uid!==process.getuid())||(s.mode&0o077))fail('DSH_STATE_CONFLICT','Bridge directory must be private and owned by this Linux user');}else fs.mkdirSync(dir,{recursive:true,mode:0o700});}

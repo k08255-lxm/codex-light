@@ -65,7 +65,7 @@ export function validateRpc(method,params,{hasAttachments=false}={}) {
   const {model,effort,serviceTier}=params;
   if(model==null&&effort==null&&serviceTier===undefined)throw new Error('请选择要调整的模型、思考强度或速度');
   if(model!=null&&(typeof model!=='string'||!model.trim()||model!==model.trim()||/[\x00-\x1f\x7f]/.test(model)))throw new Error('模型标识无效');
-  if(serviceTier!==undefined&&![null,'fast','priority','default'].includes(serviceTier))throw new Error('服务速度无效');
+  if(serviceTier!==undefined&&![null,'fast','priority','default','ultrafast'].includes(serviceTier))throw new Error('服务速度无效');
   // Null for model/effort preserves the value. Null for serviceTier clears it.
   params={threadId:params.threadId,turnId:params.turnId,...(model!=null?{model}:{}),...(effort!=null?{effort}:{}),
    ...(serviceTier!==undefined?{serviceTier:serviceTier==='fast'?'priority':serviceTier}:{})};
@@ -105,7 +105,7 @@ export function validateRpc(method,params,{hasAttachments=false}={}) {
  if(['thread/start','turn/start'].includes(method)){
   if(params.approvalPolicy!==undefined&&!validApprovalPolicy(params.approvalPolicy))throw new Error('批准策略无效');
   if(params.approvalsReviewer!==undefined&&!['user','auto_review','guardian_subagent'].includes(params.approvalsReviewer))throw new Error('批准审查方无效');
-  if(params.serviceTier!==undefined&&!['fast','default'].includes(params.serviceTier))throw new Error('服务速度无效');
+  if(params.serviceTier!==undefined&&!['fast','default','ultrafast'].includes(params.serviceTier))throw new Error('服务速度无效');
   if(params.sandboxPolicy!==undefined&&!validSandboxPolicy(params.sandboxPolicy))throw new Error('沙箱策略无效');
  }
  if(method==='turn/start'||method==='turn/steer') {

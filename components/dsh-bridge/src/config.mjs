@@ -36,11 +36,15 @@ export function runtimeConfig(state=stateDirectory(),cli=resolveDshCli()) {
   const installedPresetPatches=currentPresets ? ['standard','minimal'].map(id=>
     createRequire(cli).resolve(`@deepseek-ai/dsh-web-app/presets/${id}.patch.yml`)) : [];
   const assets=join(projectRoot,'assets/desktop-0.2');
-  const presetPatch=split ? readFileSync(join(assets,'preset-host.patch.yml'),'utf8')+
+  let presetPatch=split ? readFileSync(join(assets,'preset-host.patch.yml'),'utf8')+
     (currentPresets?'':readFileSync(join(assets,'presets.patch.yml'),'utf8')) : '';
   // 0.2.3's SDK bundle provides workspace. The bridge owns schedule activation;
   // keep it disabled when replacing the SDK server that normally provides it.
-  const hostRows=currentPresets ? `    - id: cordis-host-runner
+  // alpha.3 provides the host runner in the SDK bundle. Its former /host
+  // export is gone; the session presets supply the agent-facing tool.
+  const sdkHasCordis=manifest.version==='0.2.3-alpha.3';
+  if(sdkHasCordis)presetPatch+='\n- id: tool-cordis\n  disabled: true\n';
+  const hostRows=sdkHasCordis ? '' : currentPresets ? `    - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'
     - id: cordis-inspect-providers
       name: '@deepseek-ai/dsh-tool-cordis/host'

@@ -48,6 +48,7 @@ import { watchKeyboard } from './ui/viewport.js';
 import { mountPluginsPanel } from './plugins.js';
 import { requestKey, requestThread, validRequestId } from './approval-schemas.js';
 import { icon, hydrateIcons } from './icons.js';
+import {mountEffortSlider} from './ui/effort-slider.js';
 import { reasoningChoices, effortLabel, effortAccessibleLabel, restoredReasoning, resetReasoning, switchedReasoning, reasoningParameter, configuredReasoningView, defaultModelView, activeModelId } from './reasoning.js';
 import { ItemStore, boundedText, itemText } from './store.js';
 import { DshTaskStore } from './dsh.js';
@@ -100,6 +101,7 @@ function applyAccessMode(lan) {
 const pendingMutations = new PendingMutations(localSession);
 let draftModelChoice = readDraftModelChoice();
 let modelCatalogLoading = true;
+let renderedModelOptions=null;
 const sessionDefaults = new SessionDefaultsBridge(body => api('/api/session/defaults', body), {onChange:snapshot=>{populateEfforts();updateControls();if(snapshot.error)notice('无法读取 Codex 配置默认模型/强度：'+snapshot.error+'。没有改用模型目录默认值；可打开模型列表显式重试，发送时不会强行写入默认值。',true);}});
 const state = { connected: false, demo: false, desktop: false, reasoning: restoredReasoning(null), cwd: '', thread: null, threads: [], nextThreads: null, nextItems: null, models: [], modelGeneration: 0, turnId: null, sending: false, busy: false, openGeneration: 0, searchGeneration: 0, requests: new Map(), store: new ItemStore(Infinity, { preserveBodies: true }), nodes: new Map(), rendering: false, historyFallback: false, activeTurns: new Map(), terminalTurns: new Set(), shuttingDown: false, eventController: null, dshConnection: null, dshRefreshing: false, serverInstance: null, pendingQueries: new Set(), interruptingTurns: new Set(), uploadingImages: false, loadingThread: false, dshReads: new Map(), dshReadErrors: new Map(), dshReadSequence: 0, dshReadGeneration: 0, dshOpenDetails: new Set(), settingsPage: 'general', archivedThreads: [], archivedCursor: null, archivedGeneration: 0, accountLoading: false, usageLoading: false, renameTarget: null, cliVersion: null, ledger: new TurnLedger(), nextTurns: null, contexts: new Map(), threadSessions: [] };
 // Follow-up messages typed while a task runs. Per thread, survives navigation, never persisted.
@@ -109,6 +111,7 @@ let threadReasoning=null, openingReasoning=null;
 const liveSettingsUpdates = new Map();
 // Retain confirmed sends until native history catches up, including active background turns.
 const unindexedThreads = new Map();
+const effortSlider=mountEffortSlider(document,value=>chooseEffort(value));
 const sessionControls=createSessionControls({document,defaults:()=>sessionDefaults.snapshot().value,threadId:()=>state.thread?.id,model:()=>effectiveModel().model,onFastChange:tier=>queueLiveTurnSettings({serviceTier:tier}),notice:(...args)=>notice(...args),permissionStore:input=>api('/api/session/permission',input)});
 const queuedPreviews = new Map();
 let runtimePanel=null,pendingReconciler=null,pendingReconcilerSignature='',pendingReconcilerActive=false,pendingReconcileQueued=false;
@@ -1648,30 +1651,76 @@ function renderReasoning() {
   $('reasoning-model-name').title=modelView.source==='config'?`Codex 配置默认模型：${boundedText(modelView.id||'未知',512)}${modelView.outsideCatalog?'（不在当前模型目录）':''}`:name; $('reasoning-model-name').textContent=name; $('reasoning-label').textContent=label;
   sessionControls.render();
   $('reasoning-label').title=view.source==='override'?'显式发送所选思考强度':view.source==='inherited'?'沿用服务端线程设置；不发送强度覆盖':view.configUnsupported?`Codex 配置默认强度 ${effortLabel(view.configured)} 不在当前模型支持范围；不会发送`:view.configSupport==='unknown'?`Codex 配置默认强度 ${effortLabel(view.configured)} 是否被当前模型支持未知；不会发送`:view.source==='config'?'Codex 配置默认强度；发送时不写入覆盖值':defaults.loading?'正在读取 Codex 配置默认值；尚未发送任何设置':defaults.error?'Codex 配置默认值读取失败；发送时不写入覆盖值，可打开模型列表重试':'未读取 Codex 配置默认值；发送时不写入覆盖值';
-  const range=$('reasoning-range');range.max=String(Math.max(0,view.choices.length-1));range.value=String(Math.max(0,view.index));range.disabled=!view.choices.length||$('effort').disabled;
-  range.setAttribute('aria-valuetext',view.effective?effortAccessibleLabel(view.effective)+(view.source==='config'?'（Codex 配置默认）':view.source==='inherited'?'（继承线程设置）':'（显式发送）'):view.configUnsupported?`配置强度 ${effortAccessibleLabel(view.configured)} 不被当前模型支持`:view.configSupport==='unknown'?`配置强度 ${effortAccessibleLabel(view.configured)} 是否被当前模型支持未知`:'默认强度未知');
-  const ratio=Math.max(0,view.index)/Math.max(1,view.choices.length-1);
-  $('reasoning-track').style.setProperty('--effort-fill',`calc(14px + (100% - 28px) * ${ratio})`);$('reasoning-track').classList.toggle('unknown',view.index<0);
-  const ticks=document.createDocumentFragment();for(let i=0;i<view.choices.length;i++){const tick=el('i');tick.style.left=`${100*i/Math.max(1,view.choices.length-1)}%`;ticks.append(tick);} $('reasoning-ticks').replaceChildren(ticks);
+  effortSlider.render(JSON.stringify([state.serverInstance,state.thread?.id,active.id]),view,$('effort').disabled,view.effective?effortAccessibleLabel(view.effective)+(view.source==='config'?'（Codex 配置默认）':view.source==='inherited'?'（继承线程设置）':'（显式发送）'):view.configUnsupported?`配置强度 ${effortAccessibleLabel(view.configured)} 不被当前模型支持`:view.configSupport==='unknown'?`配置强度 ${effortAccessibleLabel(view.configured)} 是否被当前模型支持未知`:'默认强度未知');
   const entries=[{model:'',displayName:defaultLabel},...state.models.filter(m=>!m.hidden)];if($('model').value&&!entries.some(entry=>entry.model===$('model').value))entries.push({model:$('model').value,displayName:$('model').value+'（目录外）'});
-  const options=document.createDocumentFragment();for(const entry of entries){const button=el('button','model-option');button.type='button';button.setAttribute('aria-pressed',String(entry.model===$('model').value));button.title=entry.model?`${formatModelDisplayName(entry.displayName||entry.model)} · ${entry.model}`:'使用 Codex 配置中的当前模型';button.append(el('span','',formatModelDisplayName(entry.displayName||entry.model)),entry.model===$('model').value?icon(document,'check',{size:15}):el('span'));button.addEventListener('click',()=>{chooseModel(entry.model);showReasoningModels(false);$('reasoning-range').disabled?$('model-list-open').focus():$('reasoning-range').focus();});options.append(button);}
+  // Repainting an active turn must not replace the focused model menu item.
+  const menuState=JSON.stringify([entries.map(({model,displayName})=>[model,displayName]),$('model').value,defaults.loading,defaults.error]);
+  if(renderedModelOptions===menuState)return;
+  renderedModelOptions=menuState;
+  const options=document.createDocumentFragment();for(const entry of entries){const button=el('button','model-option');button.type='button';button.setAttribute('aria-pressed',String(entry.model===$('model').value));button.title=entry.model?`${formatModelDisplayName(entry.displayName||entry.model)} · ${entry.model}`:'使用 Codex 配置中的当前模型';button.append(el('span','',formatModelDisplayName(entry.displayName||entry.model)),entry.model===$('model').value?icon(document,'check',{size:15}):el('span'));button.addEventListener('click',()=>{chooseModel(entry.model);showReasoningPane();$('reasoning-range').disabled?$('model-list-open').focus():$('reasoning-range').focus();});options.append(button);}
   if(defaults.loading)options.append(el('p','model-option-note','正在读取 Codex 配置默认值…'));
   else if(defaults.error){const retry=el('button','model-option');retry.type='button';retry.append(el('span','','重新读取 Codex 配置默认值'));retry.title='上次读取失败：'+boundedText(defaults.error,300);retry.addEventListener('click',()=>{sessionDefaults.retry();});options.append(retry);}
   $('model-options').replaceChildren(options);
 }
-function showReasoningModels(show){$('reasoning-controls').classList.toggle('hidden',show);$('reasoning-model-list').classList.toggle('hidden',!show);$('reasoning-popover').classList.toggle('models-open',show);}
-function closeReasoning(focus=true){if($('reasoning-popover').classList.contains('hidden'))return;$('reasoning-popover').classList.add('hidden');$('model-trigger').setAttribute('aria-expanded','false');if(focus)$('model-trigger').focus();}
-function openReasoning(){if($('model-trigger').disabled)return;renderReasoning();showReasoningModels(false);$('reasoning-popover').classList.remove('hidden');$('model-trigger').setAttribute('aria-expanded','true');($('reasoning-range').disabled?$('model-list-open'):$('reasoning-range')).focus();}
+function hideSpeedMenu(focus=false){
+  $('reasoning-speed-list').classList.add('hidden');
+  $('speed-list-open').setAttribute('aria-expanded','false');
+  if(focus)$('speed-list-open').focus();
+}
+let pickerHeightAnimation=null;
+function showReasoningPane(pane='controls'){
+  hideSpeedMenu();
+  const models=pane==='models',panel=$('reasoning-popover');
+  const changing=models!==panel.classList.contains('models-open')&&!panel.classList.contains('hidden');
+  const animate=changing&&document.documentElement.dataset.reducedMotion!=='true'&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const height=animate?panel.getBoundingClientRect().height:0;
+  pickerHeightAnimation?.cancel();
+  $('reasoning-controls').classList.toggle('hidden',models);
+  $('reasoning-model-list').classList.toggle('hidden',!models);
+  panel.classList.toggle('models-open',models);
+  if(animate){
+    const timing={duration:320,easing:'cubic-bezier(.23,1,.32,1)'};
+    pickerHeightAnimation=panel.animate([{height:height+'px'},{height:panel.offsetHeight+'px'}],timing);
+    const nodes=models?[$('reasoning-model-list')]:[$('reasoning-track'),$('reasoning-controls').querySelector('.reasoning-heading'),$('model-list-open')];
+    for(const node of nodes)node.animate([{opacity:0,translate:models?'0 10px':'0 -10px'},{opacity:1,translate:'0 0'}],timing);
+  }
+}
+function positionSpeedMenu(){
+  const menu=$('reasoning-speed-list'),panel=$('reasoning-popover'),anchor=$('speed-list-open');
+  const box=panel.getBoundingClientRect(),button=anchor.getBoundingClientRect();
+  const left=Math.max(8,Math.min(button.right+4,innerWidth-menu.offsetWidth-8));
+  const top=Math.max(8,Math.min(button.top-5,innerHeight-menu.offsetHeight-8));
+  menu.style.left=(left-box.left-panel.clientLeft)+'px';menu.style.top=(top-box.top-panel.clientTop)+'px';
+}
+$('speed-list-open').addEventListener('click',()=>{
+  const menu=$('reasoning-speed-list');
+  if(!menu.classList.contains('hidden')){hideSpeedMenu(true);return;}
+  menu.classList.remove('hidden');positionSpeedMenu();
+  $('speed-list-open').setAttribute('aria-expanded','true');
+  $('speed-options').querySelector('[aria-checked="true"]')?.focus();
+});
+$('speed-options').addEventListener('click',event=>{if(event.target.closest('button'))hideSpeedMenu(true);});
+window.addEventListener('resize',()=>{if(!$('reasoning-speed-list').classList.contains('hidden'))positionSpeedMenu();});
+function closeReasoning(focus=true){effortSlider.cancel();hideSpeedMenu();if($('reasoning-popover').classList.contains('hidden'))return;$('reasoning-popover').classList.add('hidden');$('model-trigger').setAttribute('aria-expanded','false');if(focus)$('model-trigger').focus();}
+function openReasoning(){if($('model-trigger').disabled)return;renderReasoning();showReasoningPane();$('reasoning-popover').classList.remove('hidden');$('model-trigger').setAttribute('aria-expanded','true');($('reasoning-range').disabled?$('model-list-open'):$('reasoning-range')).focus();}
 $('model-trigger').addEventListener('click',()=>{$('reasoning-popover').classList.contains('hidden')?openReasoning():closeReasoning();});
-const chooseRangeEffort=()=>chooseEffort(reasoningChoices(effectiveModel().model)[Number($('reasoning-range').value)]||null);
-$('reasoning-range').addEventListener('input',chooseRangeEffort);
-$('reasoning-range').addEventListener('click',()=>{if($('reasoning-track').classList.contains('unknown')&&!$('reasoning-range').disabled)chooseRangeEffort();});
 $('reasoning-reset').addEventListener('click',()=>{chooseEffort(resetReasoning(effectiveModel().model,state.reasoning).override);if(!state.reasoning.override)notice('模型目录未提供默认强度，已取消本地覆盖；继续继承线程设置，不代表已清除服务端原强度。');});
-$('model-list-open').addEventListener('click',()=>{showReasoningModels(true);const active=$('model-options').querySelector('[aria-pressed="true"]');active?.focus();active?.scrollIntoView({block:'nearest',inline:'nearest'});});
-$('model-list-back').addEventListener('click',()=>{showReasoningModels(false);$('model-list-open').focus();});
+$('model-list-open').addEventListener('click',()=>{showReasoningPane('models');const active=$('model-options').querySelector('[aria-pressed="true"]');active?.focus();active?.scrollIntoView({block:'nearest',inline:'nearest'});});
+$('model-list-back').addEventListener('click',()=>{showReasoningPane();$('model-list-open').focus();});
 $('effort').addEventListener('change',()=>chooseEffort($('effort').value||null));
-$('reasoning-popover').addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeReasoning();}else if(['ArrowDown','ArrowUp'].includes(event.key)&&!$('reasoning-model-list').classList.contains('hidden')){const buttons=[...$('reasoning-model-list').querySelectorAll('button')];const index=buttons.indexOf(document.activeElement);event.preventDefault();const next=buttons[(index+(event.key==='ArrowDown'?1:buttons.length-1))%buttons.length];next?.focus();next?.scrollIntoView({block:'nearest',inline:'nearest'});}});
-document.addEventListener('pointerdown',event=>{if(!event.target.closest('.model-control'))closeReasoning(false);});
+$('reasoning-popover').addEventListener('keydown',event=>{
+  const speed=!$('reasoning-speed-list').classList.contains('hidden');
+  if(event.key==='Escape'){
+    event.preventDefault();event.stopPropagation();if(speed)hideSpeedMenu(true);else closeReasoning();return;
+  }
+  const list=speed?$('speed-options'):!$('reasoning-model-list').classList.contains('hidden')?$('reasoning-model-list'):null;
+  if(!list||!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
+  const buttons=[...list.querySelectorAll('button')].filter(button=>!button.hidden);
+  const index=buttons.indexOf(document.activeElement);
+  const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length;
+  event.preventDefault();buttons[next]?.focus();buttons[next]?.scrollIntoView({block:'nearest',inline:'nearest'});
+});
+document.addEventListener('pointerdown',event=>{if(!event.target.closest('.model-control'))closeReasoning(false);else if(!event.target.closest('#speed-list-open,#reasoning-speed-list'))hideSpeedMenu();});
 document.addEventListener('focusin',event=>{if(!event.target.closest('.model-control'))closeReasoning(false);});
 document.addEventListener('keydown',event=>{if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='m'){event.preventDefault();openReasoning();}});
 // model-loader:start

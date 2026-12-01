@@ -35,15 +35,19 @@ test('legacy CLI retains original preset and old-session compositions', t=>{
   assert.doesNotMatch(readFileSync(file,'utf8'),/dsh-agent-preset-registry/);
  }
 });
-test('0.2.3 composes standard and minimal from the selected DSH installation',t=>{
- const {home,cli}=fixture(t,split,'0.2.3-alpha.2');
+for(const version of ['0.2.3-alpha.2','0.2.3-alpha.3'])test(version+' composes presets over its own SDK host',t=>{
+ const {home,cli}=fixture(t,split,version);
  const dir=join(home,'node_modules','@deepseek-ai','dsh-web-app','presets');
  mkdirSync(dir,{recursive:true});
  const files=['standard','minimal'].map(id=>join(dir,id+'.patch.yml'));
  for(const file of files)writeFileSync(file,'[]\n');
  const config=runtimeConfig(join(home,'state'),cli);
  const patch=readFileSync(config.patch,'utf8');
- assert.match(patch,/dsh-tool-cordis\/host/);
+ if(version==='0.2.3-alpha.2')assert.match(patch,/dsh-tool-cordis\/host/);
+ else{
+  assert.doesNotMatch(patch,/dsh-tool-cordis\/host|id: cordis-host-runner/);
+  assert.match(patch,/id: tool-cordis\n  disabled: true/);
+ }
  assert.doesNotMatch(patch,/id: workspace\n|id: preset-standard/);
  assert.deepEqual(runtimeLaunch(config,{preset:'minimal'},{}).args.slice(-4),['--patch',files[0],'--patch',files[1]]);
 });
@@ -54,7 +58,8 @@ test('desktop and native probes apply the Node floor of the selected DSH release
   ['0.2.3-alpha.2','24.22.2',false],['0.2.3-alpha.2','24.22.3',true],
   ['0.2.3-alpha.2','25.9.0',false],['0.2.3-alpha.2','26.13.0',false],
   ['0.2.3-alpha.2','26.13.1',true],['0.2.3-alpha.2','27.0.0',true],
-  ['0.2.3-alpha.3','26.13.1',false],['0.2.3-alpha.2','',false]
+  ['0.2.3-alpha.3','24.22.2',false],['0.2.3-alpha.3','24.22.3',true],
+  ['0.2.3-alpha.3','26.13.1',true],['0.2.3-alpha.4','26.13.1',false],['0.2.3-alpha.2','',false]
  ])assert.equal(versions.supportsNode(dsh,node),ok,`${dsh} on ${node}`);
 });
 test('native alpha.1 reports an incomplete Cordis loader before registering',async t=>{

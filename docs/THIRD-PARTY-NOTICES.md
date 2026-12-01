@@ -18,7 +18,7 @@ retain their respective copyright, license and distribution terms.
 | [Velopack](https://github.com/velopack/velopack/tree/1.3.39-g8d2844f) | 1.3.39-g8d2844f, Windows installer/updater and managed client | MIT; upstream license retained in `desktop/velopack/LICENSE-Velopack.txt` and installed as `licenses/Velopack-LICENSE.txt`; tool-vendor notices are copied as `licenses/Velopack-VENDOR-NOTICES.md` |
 | [WiX Toolset](https://github.com/wixtoolset/wix) | 6.0.2, build tool only | Builds the internal MSI; see the build-tool terms below |
 | [Lucide](https://github.com/lucide-icons/lucide) / Feather | Earlier icon geometry | Historical ISC/MIT notices retained below |
-| [dsh-subagent-mcp](https://github.com/dqtz5vpvj9-create/dsh-subagent-mcp) | 0.8.0 upstream; bundled integration 0.8.0-light.1 | MIT bridge source and DeepSeek MIT desktop overlay; exact dependency versions and notices retained in the component |
+| [dsh-subagent-mcp](https://github.com/dqtz5vpvj9-create/dsh-subagent-mcp) | 0.8.0 upstream; bundled integration 0.8.0-light.5 | MIT bridge source and DeepSeek MIT desktop overlay; exact dependency versions and notices retained in the component |
 
 `scripts/vendor-xterm.py` records the exact upstream tarball SHA-256 hashes and
 reproduces the vendored files. The local xterm.js modification adds a Content

@@ -40,7 +40,8 @@
 :root[data-visual-style="codex"] .terminal-container,
 :root[data-visual-style="codex"] .terminal-container .xterm-viewport { background: var(--terminal-background); }
 :root[data-visual-style="codex"] .reasoning-popover {
-  --reasoning-blue: var(--brand);
+  --reasoning-blue: #3a83f7;
+  --speed-purple: #924ff7;
   --reasoning-empty: var(--selected);
   box-shadow: var(--shadow-popover);
 }
