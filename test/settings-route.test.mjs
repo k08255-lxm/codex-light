@@ -23,7 +23,7 @@ function setup(){
   const state={cwd:'/project',lan:false,connected:false};
   const dependencies={document,$,state,createNavigationHistory,conversationScroll:{capture:()=>null,restore:noop},renderThreads:noop,configPanel:view('config'),closeWindowMenu:noop,closeThreadMenu:noop,
     renderContext:()=>calls.push(['context','render']),contextDetails:{close:noop},sessionUsage:{close:noop},sessionSpeed:{close:noop},sidebarController:{setRoute:value=>calls.push(['sidebar',value]),open:()=>calls.push(['sidebar','open']),closeForNavigation:noop},
-    statsView:view('stats'),accountView:view('account'),accountLoginPanel:view('login'),pluginPanel:view('plugins'),skillsView:view('skills'),aboutView:view('about'),storageView:view('storage'),
+    statsView:view('stats'),accountView:view('account'),accountLoginPanel:view('login'),providersView:view('providers'),pluginPanel:view('plugins'),skillsView:view('skills'),aboutView:view('about'),storageView:view('storage'),
     slashMenu:{close:()=>calls.push(['slash','close'])},
     runtimePanel:null,wslRuntimePanel:view('wsl'),prReviewPanel:null,dshConnectionView:view('dsh'),dshConfigView:view('dsh-config'),lanView:view('lan'),
     renderDshConnection:noop,workbench:{label:()=>'/project'},terminalControls:noop,syncDshLiveContext:noop,syncDelegationMonitor:noop,syncRuntimePanelActivity:noop,

@@ -56,6 +56,23 @@ test('live agent events, attributed results, partial replies and questions fold 
   assert.ok(body.contains(host.querySelector('.async-input-card')));
 });
 
+test('a large team folds into one row while a parent question stays actionable at its original place',()=>{
+  const {host,view}=mount(),ledger=new TurnLedger();ledger.merge({id:'t',status:'inProgress'});
+  const event=(n,kind)=>({id:kind+n,type:'subAgentActivity',agentThreadId:'child'+n,agentPath:'/root/child'+n,kind,_turnId:'t'});
+  const question={...agent('question','t','说明','final_answer'),delivery:'async',questions:[{title:'是否继续？'}]};
+  const items=[user('ask','t','检查'),...Array.from({length:16},(_,i)=>event(i,'started')),question,cmd('proof','t'),event(3,'completed')];
+  const render=()=>view.render(buildTurns(items,ledger,{activeTurnId:'t'}));
+  render();const summary=host.querySelector('.agent-batch'),input=host.querySelector('.async-input-card');
+  assert.match(summary.textContent,/16 个子代理.*运行中 15.*已完成 1/);assert.ok(input);
+  assert.equal(host.querySelectorAll('.agent-lifecycle-event').length,0);
+  summary.click();assert.equal(host.querySelectorAll('.agent-lifecycle-event').length,17);
+  const turn=host.querySelector('.turn');
+  assert.ok(turn.children.indexOf(turn.querySelector('[data-item-id="question"]'))<turn.children.indexOf(turn.querySelector('[data-item-id="completed3"]')));
+  render();assert.equal(host.querySelector('.async-input-card'),input);
+  summary.click();assert.equal(host.querySelectorAll('.agent-lifecycle-event').length,0);
+  assert.ok(host.querySelector('.turn-process'));
+});
+
 test('repeated DSH status reads show one reply per task and keep it on the reporting turn', () => {
   const {host,view}=mount(),ledger=new TurnLedger();ledger.merge({id:'t',status:'completed'});
   const call=(id,tool,status,answer)=>({id,type:'mcpToolCall',server:'dsh_subagent',tool,status:'completed',_turnId:'t',

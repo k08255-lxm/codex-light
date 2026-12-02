@@ -12,14 +12,40 @@ import { createConsoleCode, updateConsoleCode } from './code-format.js';
 import { fileSummary, formatDuration } from './state.js';
 import {absolutePath} from './delegated-changes.js';
 import { reasoningTimeLabel } from './reasoning-timing.js';
-import { dshToolResultAgentId, dshLifecycleEvent, dshStatusSnapshot } from './dsh.js';
+import { dshToolResultAgentId, dshLifecycleEvent, dshStatusSnapshot, isDshItem } from './dsh.js';
 import { artifactCandidates } from './ui/artifacts.js';
 import { asyncInputDefinition, asyncInputBodyText, createAsyncInputCard, asyncAnswerHistory } from './ui/async-input.js';
 import { changeEvidence } from './change-stats.js';
 import { createAgentAvatar } from './ui/agent-avatar.js';
+import { nativeAgents, agentLifecycle, agentGroupThreshold, agentGroupKey, agentGroupLabels } from './ui/agents.js';
 
 const DETAIL_LIMIT = 16000;
 const DIFF_LINE_LIMIT = 1500;
+
+function turnAgentBatch(items) {
+  const delegated = new Set(), statuses = new Map(), native = [];
+  for (const item of items) {
+    if (item.type === 'subAgentActivity' || item.type === 'collabAgentToolCall') {
+      native.push(item);
+      if (item.agentThreadId || item.receiverThreadIds?.length || item.tool === 'listAgents') delegated.add(item);
+    } else if (isDshItem(item)) {
+      const event = dshLifecycleEvent(item);
+      if (event) {
+        const tone = {started:'run',completed:'ok',closed:'idle'}[event.kind];
+        statuses.set('dsh:'+event.id,agentGroupKey(tone,event.kind));
+        delegated.add(item);
+      } else if (/^dsh_(?:watch|wait|status|list|events|history)$/.test(item.tool) && item.status !== 'failed') {
+        delegated.add(item);
+      }
+    }
+  }
+  for (const row of nativeAgents(native)) statuses.set('native:'+row.id,agentGroupKey(agentLifecycle(row).tone,row.state));
+  if (statuses.size < agentGroupThreshold) return null;
+  const counts = new Map();
+  for (const status of statuses.values()) counts.set(status,(counts.get(status)||0)+1);
+  return {items:delegated,count:statuses.size,detail:Object.entries(agentGroupLabels)
+    .filter(([key])=>counts.has(key)).map(([key,label])=>label+' '+counts.get(key)).join(' · ')};
+}
 
 function el(document, tag, className, text) {
   const node = document.createElement(tag);
@@ -1003,6 +1029,8 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         if(running&&items.some(item=>item.type==='reasoning'&&itemState(item)==='running'&&Number.isFinite(item._startedAtMs)))runningClocks.push({process,items});
       };
       const lifecycleSeen=new Set(), latestReply = new Map(), agentNames = new Map();
+      const batch = turnAgentBatch(chronological);
+      let batchShown = false;
       function showReply(item, reply) {
         const key = reply.source + ':' + reply.agentId;
         if (!reply.text || latestReply.get(key) === reply.text) return;
@@ -1011,6 +1039,28 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         children.push(replyNode(view, item, reply));
       }
       for(const item of chronological){
+        if(batch?.items.has(item)){
+          if(!batchShown){
+            flushOperations(false);batchShown=true;
+            if(!view.agentBatch){
+              const summary=el(document,'button','agent-batch');summary.type='button';
+              const title=el(document,'strong','agent-batch-title'),detail=el(document,'span','agent-batch-status');
+              summary.append(icon(document,'branch',{size:16}),title,detail,icon(document,'right',{size:14}));
+              summary.addEventListener('click',()=>{
+                scrollController?.pause(summary);
+                agentExpanded.set(turn.id,!agentExpanded.get(turn.id));
+                render(lastList,{follow:false});
+              });
+              view.agentBatch={summary,title,detail};
+            }
+            const {summary,title,detail}=view.agentBatch;
+            setText(title,batch.count+' 个子代理');setText(detail,batch.detail);
+            summary.setAttribute('aria-expanded',String(!!agentExpanded.get(turn.id)));
+            summary.title=agentExpanded.get(turn.id)?'收起本轮子代理活动':'展开本轮子代理活动';
+            children.push(summary);
+          }
+          if(!agentExpanded.get(turn.id))continue;
+        }
         const nativeEvent=item.type==='subAgentActivity'&&['started','completed','interrupted'].includes(item.kind)&&item.agentThreadId;
         const dshEvent=dshLifecycleEvent(item);
         if(nativeEvent||dshEvent){

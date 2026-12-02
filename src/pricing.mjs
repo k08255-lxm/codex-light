@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {modelPriceFromCatalog,catalogPriceCandidates} from '../public/token-pricing.js';
+import {modelCapabilities} from './model-capabilities.mjs';
 const URL='https://models.dev/api.json';
 const MAX_BYTES=32*1024*1024;
 const validProvider=value=>typeof value==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(value);
@@ -42,7 +43,7 @@ export class PricingService {
    const restored=new PricingService();if(data.catalog){restored.acceptCatalog(data.catalog);if(typeof data.fetchedAt!=='string'||!Number.isFinite(Date.parse(data.fetchedAt)))throw new Error('价格缓存时间无效');restored.fetchedAt=data.fetchedAt;}
    for(const entry of data.manual)restored.setManual(entry);
    for(const entry of data.aliases){if((entry.provider!==null&&!validProvider(entry.provider))||!validModel(entry.model)||!validProvider(entry.catalogProvider)||!validModel(entry.catalogModel)||!['base','standard'].includes(entry.referenceTier))throw new Error('价格映射无效');restored.aliases.push({provider:entry.provider,model:entry.model,catalogProvider:entry.catalogProvider,catalogModel:entry.catalogModel,referenceTier:entry.referenceTier});}
-   Object.assign(this,{catalog:restored.catalog,modelCount:restored.modelCount,fetchedAt:restored.fetchedAt,manual:restored.manual,aliases:restored.aliases});
+   Object.assign(this,{catalog:restored.catalog,hasCapabilities:restored.hasCapabilities,modelCount:restored.modelCount,fetchedAt:restored.fetchedAt,manual:restored.manual,aliases:restored.aliases});
   }catch(error){if(error.code!=='ENOENT'){this.persistenceWarning='价格缓存无法安全读取，原文件已保留；请重新导入。';this.writeBlocked=true;}}
   finally{await handle?.close();}
  }
@@ -55,9 +56,9 @@ export class PricingService {
    temporary=path.join(this.root,'.pricing-'+randomBytes(12).toString('hex')+'.tmp');const handle=await fs.open(temporary,'wx',0o600);try{await handle.writeFile(data);await handle.sync();}finally{await handle.close();}await fs.rename(temporary,path.join(this.root,'pricing.json'));temporary=null;this.persistenceWarning=null;
   }catch{this.persistenceWarning='价格缓存保存失败，当前价格仅保留在内存中。';}finally{if(temporary)await fs.unlink(temporary).catch(()=>{});}});return this.queue;
  }
- async ensureFresh(){
+ async ensureFresh({metadata=false}={}){
   const now=this.clock(),age=now-Date.parse(this.fetchedAt);
-  if(this.catalog&&Number.isFinite(age)&&age>=0&&age<6*3600e3)return this.status();
+  if(this.catalog&&(!metadata||this.hasCapabilities)&&Number.isFinite(age)&&age>=0&&age<6*3600e3)return this.status();
   if(this.lastAutoAttempt!==undefined&&now-this.lastAutoAttempt<5*60e3)return this.status();
   this.lastAutoAttempt=now;
   try{await this.refresh();this.refreshWarning=null;}catch{this.refreshWarning=this.catalog?'价格同步暂不可用，继续使用已缓存参考价。':'价格同步暂不可用，未知价格不会按零计算。';}
@@ -78,20 +79,23 @@ export class PricingService {
  }
  acceptCatalog(json){
    if(!json||typeof json!=='object'||Array.isArray(json))throw new Error('来源没有有效价格目录');
-   const catalog=Object.create(null);let modelCount=0;
+   const catalog=Object.create(null);let modelCount=0,hasCapabilities=false,priced=0;
    for(const [provider,entry]of Object.entries(json)){
     if(!/^[a-zA-Z0-9_.-]{1,100}$/.test(provider)||!entry?.models||typeof entry.models!=='object'||Array.isArray(entry.models))continue;
     const models=Object.create(null);
     for(const [model,value]of Object.entries(entry.models)){
-     if(!model||model.length>200||!value?.cost||typeof value.cost!=='object'||Array.isArray(value.cost))continue;
-     const cost=structuredClone(value.cost);
-     if(!Object.values(cost).some(value=>typeof value==='number'&&Number.isFinite(value)&&value>=0))continue;
-     models[model]={cost};if(++modelCount>100000)throw new Error('价格目录超过 100000 个模型上限');
+     if(!model||model.length>200||!value||typeof value!=='object')continue;
+     const metadata=modelCapabilities(value),known=Object.keys(metadata).length>0;
+     const rate=value.cost&&typeof value.cost==='object'&&!Array.isArray(value.cost)&&Object.values(value.cost).some(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0);
+     if(!rate&&!known)continue;
+     if(known)hasCapabilities=true;
+     if(rate)priced++;
+     models[model]={...metadata,...(rate?{cost:structuredClone(value.cost)}:{})};if(++modelCount>100000)throw new Error('价格目录超过 100000 个模型上限');
     }
-    catalog[provider]={models};
+    catalog[provider]={models,...(typeof entry.api==='string'&&entry.api.length<=2048?{api:entry.api}:{})};
    }
-   if(!modelCount)throw new Error('来源没有可识别模型价格');
-   this.catalog=catalog;this.modelCount=modelCount;
+   if(!priced)throw new Error('来源没有可识别模型价格');
+   this.catalog=catalog;this.modelCount=priced;this.hasCapabilities=hasCapabilities;
  }
  status(){return {source:URL,fetchedAt:this.fetchedAt,available:this.catalog!==null||this.manual.size>0,modelCount:this.modelCount,manualCount:this.manual.size,providerCount:Object.keys(this.catalog||{}).length,matching:'manual; explicit-source; exact-provider-and-model; publisher-model-reference; consistent-model-reference',priceEffectiveAt:null,persistenceWarning:this.persistenceWarning,refreshWarning:this.refreshWarning||null,notice:'社区参考估算，非账单；路由与账户独立。默认使用模型原厂条目的参考价；分段模型按基础档估算，不代表实际扣款。'};}
  get(model,provider='openai'){

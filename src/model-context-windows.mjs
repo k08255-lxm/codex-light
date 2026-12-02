@@ -7,10 +7,10 @@ const validModel=model=>typeof model==='string' && !!model && model===model.trim
 const validSize=size=>Number.isSafeInteger(size) && size>0;
 const digest=value=>createHash('sha256').update(value).digest('hex');
 
-// model/list exposes selectable models but no window sizes. Codex maintains richer
-// metadata in its own cache. Return only public numeric fields, never identity or instructions.
-export async function readModelWindowCatalog(home){
- const empty=status=>({status,fetchedAt:null,models:{}});
+// Codex's local model cache includes private engine instructions. Callers project
+// only the needed capabilities or numeric window sizes before serving a response.
+export async function readCodexModelCache(home){
+ const empty=status=>({status,fetchedAt:null,models:[]});
  if(!home||!path.isAbsolute(home))return empty('missing');
  const file=path.join(home,'models_cache.json');
  let handle;
@@ -25,18 +25,20 @@ export async function readModelWindowCatalog(home){
   if(count!==stat.size)return empty('invalid');
   const data=JSON.parse(bytes.subarray(0,count).toString('utf8'));
   if(!Array.isArray(data?.models))return empty('invalid');
-  const models=new Map();
-  for(const item of data.models){
-   if(!validModel(item?.slug)||!validSize(item.context_window))continue;
-   models.set(item.slug,{size:item.context_window,max:validSize(item.max_context_window)?item.max_context_window:null});
-  }
   const fetched=typeof data.fetched_at==='string'?Date.parse(data.fetched_at):NaN;
-  return {status:'ready',fetchedAt:Number.isFinite(fetched)?new Date(fetched).toISOString():null,models:Object.fromEntries(models)};
+  return {status:'ready',fetchedAt:Number.isFinite(fetched)?new Date(fetched).toISOString():null,models:data.models};
  }catch(error){
   if(error.code==='ENOENT')return empty('missing');
   if(error instanceof SyntaxError)return empty('invalid');
   return empty('unreadable');
  }finally{await handle?.close();}
+}
+export async function readModelWindowCatalog(home) {
+ const {status,fetchedAt,models:rows}=await readCodexModelCache(home), models=new Map();
+ for(const item of rows){
+  if(validModel(item?.slug)&&validSize(item.context_window))models.set(item.slug,{size:item.context_window,max:validSize(item.max_context_window)?item.max_context_window:null});
+ }
+ return {status,fetchedAt,models:Object.fromEntries(models)};
 }
 
 // One atomically replaced file per model, so changes to different models cannot overwrite one another.

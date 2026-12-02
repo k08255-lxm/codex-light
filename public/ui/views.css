@@ -528,6 +528,7 @@
   :root[data-mobile-shell="android"] #rail-sidebar::after { content: "目录"; }
   :root[data-mobile-shell="android"] #rail-home::after { content: "对话"; }
   :root[data-mobile-shell="android"] #rail-usage::after { content: "用量"; }
+  :root[data-mobile-shell="android"] #rail-providers::after { content: "供应商"; }
   :root[data-mobile-shell="android"] #rail-account::after { content: "账户"; }
   :root[data-mobile-shell="android"] #rail-settings::after { content: "设置"; }
   :root[data-mobile-shell="android"] .rail-btn.active {

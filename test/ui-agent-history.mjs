@@ -9,6 +9,7 @@ let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH});
  const page=await browser.newPage({viewport:{width:1280,height:820}});
+ await page.addLocatorHandler(page.locator('#first-theme[open]'),()=>page.locator('#first-theme button[type=submit]').click());
  const errors=[];page.on('pageerror',error=>errors.push(error.message));
  await page.goto(app.url);
  await page.evaluate(async()=>{

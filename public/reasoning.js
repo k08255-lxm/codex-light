@@ -20,7 +20,7 @@ export function configuredReasoningView(model,selection,defaults,activeModel=def
  const configured=typeof defaults?.reasoningEffort==='string'&&defaults.reasoningEffort?defaults.reasoningEffort:null;
  const matched=!!configured&&typeof defaults?.model==='string'&&!!defaults.model&&activeModel===defaults.model;
  if(!matched)return {...view,source:'unknown',configured:null,configUnsupported:false,configSupport:null};
- const supported=view.choices.includes(configured),known=!!model;
+ const supported=view.choices.includes(configured),known=Array.isArray(model?.supportedReasoningEfforts);
  return {choices:view.choices,effective:supported?configured:null,index:supported?view.choices.indexOf(configured):-1,inherited:false,source:supported?'config':'unknown',configured,configUnsupported:known&&!supported,configSupport:supported?'supported':known?'unsupported':'unknown'};
 }
 export function defaultModelView(models,selected,defaults){

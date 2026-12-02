@@ -1,0 +1,327 @@
+import { icon } from '../icons.js';
+import { mountAccountLoginPanel } from '../account-login-panel.js';
+import { confirmApp } from '../app-confirm-dialog.js';
+import { mountProviderQuotas } from './provider-quota.js';
+import { mountProviderModelEditor } from './provider-model-editor.js';
+
+export function mountProvidersView(root, { api, paired }) {
+  const doc = root.ownerDocument;
+  const $ = id => root.querySelector('#' + id);
+  $('provider-paired').hidden = !paired;
+  $('providers-local').hidden = paired;
+  if (paired) return { activate() {}, deactivate() {}, updateLogin() {}, refresh() {} };
+
+  const editor = $('provider-editor'), form = $('provider-form'), fields = form.elements;
+  const loginDialog = $('provider-login-dialog'), file = $('provider-file');
+  const pasteDialog = $('provider-paste-dialog'), paste = $('provider-paste-data');
+  const local = $('providers-local'), feedback = $('provider-status');
+  const backupName = 'codecang-providers.json';
+  const call = (action, body = {}) => api('/api/providers/' + action, body);
+  let active = false, busy = false, generation = 0, readSequence = 0;
+  let snapshot, editing = null, confirmation;
+  const login = mountAccountLoginPanel($('provider-login'), {
+    api, provider: true, onAccountChanged: () => refresh(),
+  });
+  const make = (tag, text, className) => {
+    const node = doc.createElement(tag);
+    if (text) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  };
+  const quotas = mountProviderQuotas({ make, read: id => call('quota', { id }) });
+  function button(label, action) {
+    const node = make('button', label, 'btn small');
+    node.type = 'button';
+    node.addEventListener('click', action);
+    return node;
+  }
+  function status(text = '', error = false) {
+    feedback.textContent = text;
+    feedback.classList.toggle('error', error);
+  }
+  function errorTarget() {
+    if (pasteDialog.open) return $('provider-paste-error');
+    if (editor.open) return $('provider-form-error');
+    if (loginDialog.open) return $('provider-login-error');
+    return null;
+  }
+  function setBusy(value) {
+    busy = value;
+    local.inert = value;
+    form.inert = value;
+    $('provider-paste-form').inert = value;
+    root.setAttribute('aria-busy', String(value));
+  }
+  async function mutate(work) {
+    if (!active || busy) return;
+    const visit = generation;
+    const here = () => active && generation === visit;
+    ++readSequence;
+    setBusy(true);
+    status();
+    const target = errorTarget();
+    if (target) target.textContent = '';
+    try { await work(here); }
+    catch (error) {
+      if (here()) {
+        if (target && target === errorTarget()) target.textContent = error.message;
+        else status(error.message, true);
+      }
+    } finally { if (generation === visit) setBusy(false); }
+  }
+  function row(profile) {
+    const current = snapshot.activeId === profile.id;
+    const item = make('div', '', 'provider-row');
+    const mark = make('span', '', 'provider-mark');
+    mark.append(icon(doc, profile.kind === 'official' ? 'user' : profile.kind === 'api' ? 'terminal' : 'computer'));
+    const copy = make('div', '', 'provider-copy');
+    const name = make('strong', profile.name);
+    copy.append(name);
+    let detail = profile.kind === 'api' ? profile.baseUrl : profile.email !== profile.name ? profile.email : '';
+    if (profile.kind === 'official') detail = [detail, profile.currentLogin && '本机已登录'].filter(Boolean).join(' · ');
+    if (profile.id === null) detail = snapshot.defaultAccount?.email || '跟随本机 Codex 的供应商和登录状态。';
+    if (detail) copy.append(make('small', detail, 'fine'));
+    if (profile.kind==='api' && profile.models?.length) {
+      const id=profile.models[0],info=profile.modelMetadata?.[id];
+      copy.append(make('small',profile.models.length+' 个模型 · 默认模型：'+(info?.displayName||id),'provider-menu-summary'));
+    }
+    let quota;
+    if (profile.kind === 'official' || (profile.id === null && snapshot.defaultAccount)) {
+      const account = profile.id === null ? snapshot.defaultAccount : profile;
+      quota = quotas.attach(name, { ...account, id: profile.id });
+      item.classList.add('provider-account-row');
+    }
+    const actions = make('div', '', 'provider-actions');
+    if (current) {
+      const flag = make('span', '使用中', 'provider-current');
+      flag.prepend(icon(doc, 'check', { size: 15 })); actions.append(flag);
+    } else {
+      const use = button('切换', () => mutate(async here => {
+        const result = await call('activate', { id: profile.id });
+        if (here()) { render(result); status('正在使用' + profile.name + '。'); }
+      }));
+      use.setAttribute('aria-label', '切换到' + profile.name);
+      actions.append(use);
+    }
+    if (profile.id !== null) {
+      const edit = button('编辑', () => openEditor(profile));
+      edit.setAttribute('aria-label', '编辑' + profile.name); actions.append(edit);
+    }
+    item.append(mark, copy);
+    if (quota) item.append(quota);
+    item.append(actions);
+    return item;
+  }
+  function render(data) {
+    quotas.clear();
+    snapshot = data;
+    $('provider-warning').textContent = data.warning || '';
+    $('provider-default').replaceChildren(row({ id: null, name: '跟随本机配置' }));
+    for (const kind of ['official', 'api']) {
+      const list = $('provider-' + kind + '-list');
+      const profiles = data.profiles.filter(p => p.kind === kind);
+      list.replaceChildren(...profiles.map(row));
+      if (!profiles.length && !(kind === 'official' && data.defaultAccount)) list.append(make('p', kind === 'api' ? '尚未添加自定义API。' : '尚未添加官方账号。', 'provider-empty'));
+    }
+  }
+  async function refresh() {
+    if (!active || busy) return;
+    const sequence = ++readSequence;
+    try {
+      const result = await call('list');
+      if (active && sequence === readSequence) { render(result); status(); }
+    } catch (error) {
+      if (active && sequence === readSequence) status('读取供应商失败。' + error.message, true);
+    }
+  }
+  function showPanel(models) {
+    $('provider-connection-panel').hidden=models;
+    $('provider-model-panel').hidden=!models;
+    $('provider-connection-tab').setAttribute('aria-pressed',String(!models));
+    $('provider-model-tab').setAttribute('aria-pressed',String(models));
+    form.querySelector('.provider-editor-body').scrollTop=0;
+  }
+  const models = mountProviderModelEditor(form,{
+    readModels:params=>call('models',params),
+    connection:()=>{
+      const key=fields.apiKey.value.trim();
+      return {baseUrl:fields.baseUrl.value.trim(),...(editing?.id?{id:editing.id}:{}),
+        ...(fields.clearKey.checked||key?{apiKey:fields.clearKey.checked?'':key}:{})};
+    },
+    showModels:()=>showPanel(true),
+    feedback:(message,error=false)=>{
+      const node=$('provider-discovery-status');node.textContent=message;node.classList.toggle('error',error);
+    },
+  });
+  $('provider-connection-tab').addEventListener('click',()=>showPanel(false));
+  $('provider-model-tab').addEventListener('click',()=>{showPanel(true);models.auto();});
+  for(const field of [fields.baseUrl,fields.apiKey,fields.clearKey])field.addEventListener('input',models.connectionChanged);
+  const endpointFields=$('provider-endpoint-fields');
+  let automaticRead;
+  endpointFields.addEventListener('focusout',event=>{
+    clearTimeout(automaticRead);
+    if(endpointFields.contains(event.relatedTarget)||event.relatedTarget?.closest?.('[data-provider-close],#provider-remove'))return;
+    // Showing feedback resizes the centered dialog. Let the pointer's click
+    // reach its original target before starting a read on focus departure.
+    automaticRead=setTimeout(()=>{if(editor.open&&doc.hasFocus()&&!endpointFields.contains(doc.activeElement))models.auto();},200);
+  });
+  form.addEventListener('invalid',event=>{if($('provider-connection-panel').contains(event.target))showPanel(false);},true);
+  function openEditor(profile = { kind: 'api', models: [] }) {
+    editing = profile;
+    const isApi = profile.kind === 'api';
+    form.reset();
+    $('provider-form-error').textContent = '';
+    $('provider-editor-title').textContent = profile.id ? '编辑'+profile.name : '添加自定义API';
+    fields.name.value = profile.name || '';
+    fields.baseUrl.value = profile.baseUrl || '';
+    fields.baseUrl.required = isApi;
+    editor.classList.toggle('provider-api-editor',isApi);
+    for (const label of form.querySelectorAll('[data-api-field]')) label.hidden = !isApi;
+    models.reset(profile);showPanel(false);
+    $('provider-key-hint').textContent = profile.hasApiKey ? '已保存密钥。留空沿用，输入新密钥即可替换。' : '服务无需认证时可以留空。';
+    $('provider-clear-key').hidden = !profile.hasApiKey;
+    fields.apiKey.disabled = false;
+    const remove = $('provider-remove');
+    remove.hidden = !profile.id;
+    remove.disabled = !!profile.id && profile.id === snapshot?.activeId;
+    remove.title = remove.disabled ? '切换到其他供应商后即可移除。' : '';
+    editor.showModal();
+  }
+  fields.clearKey.addEventListener('change', () => {
+    fields.apiKey.disabled = fields.clearKey.checked;
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!editing) return;
+    const { id, kind } = editing;
+    const body = { id, kind, name: fields.name.value.trim() };
+    if (kind === 'api') {
+      body.baseUrl = fields.baseUrl.value.trim();
+      if (fields.clearKey.checked || fields.apiKey.value.trim()) body.apiKey = fields.clearKey.checked ? '' : fields.apiKey.value.trim();
+    }
+    void mutate(async here => {
+      if (kind==='api') {
+        if(models.pending || !models.length&&!models.discovered){
+          try { await (models.pending||models.discover()); }
+          catch(error){showPanel(true);if(!models.length)$('provider-manual-ids').open=true;throw error;}
+        }
+        if(!here())return;
+        if(!models.length){showPanel(true);throw new Error(models.discovered?'请从已发现的模型中选择要加入菜单的模型。':'请获取模型或手动填写一个模型 ID。');}
+        Object.assign(body,models.payload());
+      }
+      const data = await call('save', body);
+      if (here()) { render(data); editor.close(); status('已保存供应商。'); }
+    });
+  });
+  $('provider-remove').addEventListener('click', async () => {
+    const profile = editing;
+    if (!profile?.id || busy || !await confirmApp(doc, '从供应商列表移除「' + profile.name + '」？', {
+      titleText: '移除供应商', acceptText: '移除', danger: true, signal: confirmation.signal,
+    })) return;
+    await mutate(async here => {
+      const result = await call('remove', { id: profile.id });
+      if (here()) { render(result); editor.close(); status('已移除供应商。'); }
+    });
+  });
+  $('provider-add-api').addEventListener('click', () => openEditor());
+  $('provider-add-official').addEventListener('click', () => {
+    $('provider-login-error').textContent = ''; loginDialog.showModal(); void login.activate();
+  });
+  loginDialog.addEventListener('close', () => login.deactivate());
+  editor.addEventListener('close', () => { clearTimeout(automaticRead);editing = null; models.close();form.reset(); });
+  for (const close of root.querySelectorAll('[data-provider-close]')) {
+    close.addEventListener('click', () => { if (!busy) close.closest('dialog').close(); });
+  }
+  for (const dialog of [editor, loginDialog, pasteDialog]) dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+  $('providers-refresh').addEventListener('click', refresh);
+  function closeImport(){
+    if(pasteDialog.open)pasteDialog.close();
+    if(loginDialog.open)loginDialog.close();
+  }
+  async function importProfiles(data,here){
+    const rows=Array.isArray(data)?data:[data];
+    if(rows.some(row=>row?.format==='codecang-provider-profiles')&&!await confirmApp(doc,'将合并备份中的供应商，同一供应商的设置可能被更新。',{
+      titleText:'导入供应商备份',acceptText:'导入',signal:confirmation.signal,
+    }))return;
+    const result=await call('import',{data});
+    if(here()){render(result);closeImport();status('导入完成。');}
+  }
+  for(const id of ['providers-paste','provider-paste-auth'])$(id).addEventListener('click',()=>{
+    $('provider-paste-error').textContent='';paste.value='';pasteDialog.showModal();paste.focus();
+  });
+  pasteDialog.addEventListener('close',()=>{paste.value='';});
+  $('provider-paste-form').addEventListener('submit',event=>{
+    event.preventDefault();
+    void mutate(async here=>{
+      const value=paste.value.trim();if(!value)throw new Error('请粘贴认证 JSON 或分享链接。');
+      if(new Blob([value]).size>8*1024*1024)throw new Error('导入内容超过 8 MB。');
+      let data=value;
+      if(value.startsWith('{')||value.startsWith('[')){
+        try{data=JSON.parse(value);}catch{/* TOML can also begin with a table header. */}
+      }
+      await importProfiles(data,here);
+    });
+  });
+  for (const id of ['providers-import', 'provider-import-auth']) $(id).addEventListener('click', () => file.click());
+  file.addEventListener('change', () => {
+    const selected = Array.from(file.files); file.value = '';
+    if (!selected.length) return;
+    void mutate(async here => {
+      if (selected.reduce((sum,f)=>sum+f.size,0) > 8 * 1024 * 1024) throw new Error('文件总大小超过 8 MB。');
+      const rows=[];
+      for(const f of selected){
+        const source=(await f.text()).replace(/^\uFEFF/,'');
+        if(/\.toml$/i.test(f.name)){rows.push(source);continue;}
+        try{rows.push(JSON.parse(source));}
+        catch{throw new Error(f.name+' 不是有效的 JSON。');}
+      }
+      let data=rows.length===1?rows[0]:rows;
+      const configs=rows.filter(row=>typeof row==='string');
+      const apiKeys=rows.filter(row=>typeof row?.OPENAI_API_KEY==='string');
+      if(rows.length===2&&configs.length===1&&apiKeys.length===1){
+        data={settingsConfig:{config:configs[0],auth:apiKeys[0]}};
+      }
+      if (!here()) return;
+      await importProfiles(data,here);
+    });
+  });
+  $('providers-export').addEventListener('click', async () => {
+    if (busy || !await confirmApp(doc, '此 JSON 文件包含可直接使用的登录凭据和 API 密钥。请保存到仅自己可访问的位置。', {
+      titleText: '导出供应商备份', acceptText: '导出', signal: confirmation.signal,
+    })) return;
+    await mutate(async here => {
+      const data = await call('export', { confirmed: true });
+      if (!here()) return;
+      const link = doc.createElement('a');
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+      link.download = backupName;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      status('已发起备份下载。');
+    });
+  });
+  return {
+    activate() {
+      active = true;
+      confirmation ??= new AbortController();
+      if (!snapshot) status('正在读取供应商…');
+      return refresh();
+    },
+    deactivate() {
+      if (!active) return;
+      active = false; ++generation; ++readSequence;
+      quotas.clear();
+      confirmation?.abort(); confirmation = null;
+      if (editor.open) editor.close();
+      if (pasteDialog.open) pasteDialog.close();
+      if (loginDialog.open) loginDialog.close();
+      login.deactivate();
+      setBusy(false);
+    },
+    updateLogin(event) {
+      if (loginDialog.open) login.update(event);
+      else if (event?.state === 'completed') void refresh();
+    },
+    refresh,
+  };
+}

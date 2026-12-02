@@ -16,7 +16,7 @@ import { fileAttachmentCard } from '../attachments.js';
  * - view: `$`, `el`, `notice`, `activity`, `updateControls`, `renderMessages`, `scheduleRender`, `scrollBottom`, `renderContext`, `openProjectDialog`, `openInlineCwd`
  */
 export function createComposer({ document, session, drafts, ledger, thread, view }) {
-  const { state, followUps, sessionFor, sessionControls } = session;
+  const { state, followUps, sessionFor, sessionControls, effectiveModel } = session;
   const { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, clearSubmittedDraft, renderAttachments, autosizePrompt } = drafts;
   const { performMutation, pendingMutations, scopedPending, currentSendAvailability, renderPendingMutations } = ledger;
   const { restoreThreadReasoning, loadThreads, syncStatus, resetThreadDsh, rememberThread, recordSubmission } = thread;
@@ -86,7 +86,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     return risky.map(file => file.id);
   }
   function imageCapabilityError(images) {
-    const selectedModel = state.models.find(model => model.model === $('model').value);
+    const selectedModel = effectiveModel ? effectiveModel().model : state.models.find(model => model.model === $('model').value);
     return images.length && Array.isArray(selectedModel?.inputModalities) && !selectedModel.inputModalities.includes('image') ? '所选模型未声明图片输入能力。请选择支持图片的模型，或移除附件。' : '';
   }
   async function send(mode = 'auto', retryId = null) {

@@ -105,6 +105,32 @@ test('an unscoped idle notice respects a live turn and only a verified read can 
   assert.deepEqual(running(),[],'a verified terminal turn cannot be revived');
 });
 
+test('an older idle read cannot clear a progressing turn or a quiet turn whose identity is still live',async()=>{
+  const threadId='root',turnId='working';
+  const idle={id:threadId,source:'vscode',status:{type:'idle'}};
+  let read,latest={id:turnId,status:'inProgress'};
+  const feed=new MobileNotificationFeed({readThread:()=>read.promise,readLatestTurn:async()=>latest});
+  feed.rememberThread(idle);
+  const emit=(method,params)=>feed.observe({method,params:{threadId,...params}});
+  const running=()=>feed.snapshot({connected:true,companion:true,threads:[{threadId,state:'active',activeTurnId:turnId}]}).running;
+  emit('turn/started',{turn:{id:turnId}});
+  for(const event of ['thread/status/changed','item/commandExecution/outputDelta',null]){
+    latest={id:turnId,status:event?'completed':'inProgress'};
+    read=Promise.withResolvers();
+    emit('thread/status/changed',{status:{type:'idle'}});
+    await Promise.resolve();
+    if(event==='thread/status/changed')emit(event,{status:{type:'active'}});
+    if(event==='item/commandExecution/outputDelta')emit(event,{turnId,itemId:'cmd',delta:'progress'});
+    read.resolve(idle);
+    await new Promise(setImmediate);
+    assert.equal(running()[0]?.turnId,turnId,event||'quiet turn');
+  }
+  latest={id:turnId,status:'completed'};
+  emit('thread/status/changed',{status:{type:'idle'}});
+  await new Promise(setImmediate);
+  assert.deepEqual(running(),[]);
+});
+
 test('authenticated desktop stream recovers work already loaded or announced during its scan',async t=>{
   const root=await mkdtemp(join(tmpdir(),'codecang-companion-notifications-'));
   const state=new DesktopState({root});
@@ -157,6 +183,7 @@ test('authenticated desktop stream recovers work already loaded or announced dur
     }
   }
   await listingRead.promise;
+  assert.equal((await nextSnapshot(snapshot=>snapshot.syncing)).running.length,0);
   client.threads.set('late',{id:'late',source:'vscode',status:{type:'active'}});
   client.turns.set('late',[{id:'late-turn',status:'inProgress'}]);
   client.emit('event',active);
@@ -192,6 +219,14 @@ test('authenticated desktop stream recovers work already loaded or announced dur
   assert.equal(reconnected.running[0].agents,0);
   client.emit('event',{method:'turn/interrupted',params:{threadId:'parent',turnId:'parent-turn'}});
   assert.deepEqual((await nextSnapshot(snapshot=>snapshot.connected&&!snapshot.running.length)).running,[]);
+  client.threads.set('starting',{id:'starting',source:'vscode',status:{type:'active'}});
+  client.turns.set('starting',[]);
+  const starting={method:'thread/status/changed',params:{threadId:'starting',status:{type:'active'}}};
+  client.emit('event',starting);
+  await nextSnapshot(snapshot=>snapshot.syncing&&!snapshot.running.length);
+  client.turns.set('starting',[{id:'new-turn',status:'inProgress'}]);
+  client.emit('event',starting);
+  await nextSnapshot(snapshot=>snapshot.running.some(row=>row.turnId==='new-turn'));
 });
 
 test('paired HTTP notification feed includes only active, terminal and pending routes',async t=>{

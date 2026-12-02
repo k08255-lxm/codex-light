@@ -20,6 +20,7 @@ import {mountMobileAbout} from './ui/mobile-about.js';
 import {createQuestionIgnores} from './ui/question-ignores.js';
 import { bootstrapToken } from './ui/access.js';
 import { mountConfigSettingsPanel } from './config-settings-panel.js';
+import { mountProvidersView } from './ui/providers-view.js';
 import { mountSettingsSearch } from './ui/settings-search.js';
 import { mountSkillsView } from './ui/skills-view.js';
 import { createNotifications } from './ui/notifications.js';
@@ -538,6 +539,7 @@ function handlePendingReconcileError(marker,error){
 }
 pendingReconciler=new PendingReconciler({records:reconcilableRecords,query:marker=>api('/api/operations?requestId='+encodeURIComponent(marker.requestId)),onResult:handlePendingReconcileResult,onError:handlePendingReconcileError,interval:5000,maxBackoff:30000});
 pendingReconciler.setActive(false);
+const providersView = mountProvidersView($('settings-providers'), { api, paired: access.lan });
 // Activation also reads the login-operation snapshot. Only authoritative account events
 // invalidate account-scoped views; a read-only snapshot merely refreshes this page.
 const accountLoginPanel=mountAccountLoginPanel($('account-login-controls'),{api:accountApi,readOnly:access.lan,onAccountChanged:async()=>{if(currentRoute==='account')await refreshAccount();}});
@@ -600,6 +602,7 @@ $('dismiss-dsh-model').addEventListener('click', async () => {
 const dshConnectionView = mountDshConnection($('dsh-connection-root'), { api, runtimeTarget:()=>state.runtimeTarget, onChange: () => refreshDsh(), onModelSaved:() => { dshModelReminder.hidden = true; } });
 function resetUsage(){statsView.reset();accountView.reset();if(currentRoute==='usage')statsView.activate();if(currentRoute==='account')accountView.activate();}
 function resetAccountScopedViews(reason='账户已改变'){
+  void providersView.refresh();
   reasoningWrites.clear();openingReasoning=null;threadReasoning=null;
   state.reasoning=restoredReasoning(null);
   if(state.thread?.id){
@@ -624,6 +627,12 @@ function resetAccountScopedViews(reason='账户已改变'){
 const configPanel=mountConfigSettingsPanel($('config-panel'),{readWindowCatalog:()=>api('/api/config-settings/window-catalog',{}),setContextWindow:(model,size)=>api('/api/config-settings/context-window',{model,size}),read:()=>api('/api/config-settings/read',state.cwd?{cwd:state.cwd}:{}),plan:edits=>{if(scopedPending('config').length)throw new Error('配置状态仍在自动同步');return api('/api/config-settings/plan',{edits});},apply:params=>{if(pendingMutations.storageError||scopedPending('config').length)throw new Error('配置状态仍在自动同步');return performMutation('config/apply',params);}});
 function renderConfigPending(){const host=$('config-pending');if(!host)return;const records=scopedPending('config');host.replaceChildren();for(const marker of records){const row=el('div','pending-inline');row.setAttribute('role','status');const status=el('span','pending-inline-status','正在更新配置状态…');const failure=pendingReconcileErrors.get(marker.requestId);if(failure)status.title=failure;row.append(status);host.append(row);}}
 let eventsReconnecting = false;
+let providerRefreshPending = false;
+function refreshProviderViews() {
+  providerRefreshPending = false;
+  accountIdentity.reset();
+  resetAccountScopedViews('供应商已切换');
+}
 function setConnected(connected, label) {
   if (eventsReconnecting && !state.shuttingDown) {
     connected = false;
@@ -635,10 +644,21 @@ function setConnected(connected, label) {
     historyAutoLoad.reset();
     if (searchStatus.busy) searchStatus = {text:'',busy:false};
   }
-  if(!connected){taskNotifications?.disconnected();sessionControls.invalidate();resetContext();} if(state.connected !== connected){accountIdentity.reset();deactivatePendingReconciler();pluginPanel.reset();configPanel.reset();resetUsage();if(!connected)accountLoginPanel.update({state:'unknown'});state.dshReadGeneration++;state.dshReads.clear();state.dshReadErrors.clear();} state.connected = connected; renderThreads(); if(connected)accountQuota.start(state.serverInstance);else accountQuota.stop(); if(!connected){followUps.pauseAll('连接已断开');renderQueue();state.searchGeneration++;resetRuntimePanel();remoteReset({statusMessage:'连接已断开，无法读取远控状态。',pairMessage:'连接已断开，配对码已隐藏。',devicesMessage:'连接已断开，设备列表显示已清除；未撤销旧环境设备。'});}$('connection-dot').className = connected ? 'ok' : 'bad'; $('connection-text').textContent = label || (connected ? '本地 Codex 已连接' : '连接已断开'); $('status-info').textContent = $('connection-text').textContent; updateControls(); renderDshConnection(); remoteControls(); syncSessionDefaults(); syncDshLiveContext(); syncDelegationMonitor(); syncPendingReconciler(); syncRuntimePanelActivity(); connectionBootstrap.update(connected,state.serverInstance); }
+  if(!connected){taskNotifications?.disconnected();sessionControls.invalidate();resetContext();} if(state.connected !== connected){accountIdentity.reset();deactivatePendingReconciler();pluginPanel.reset();configPanel.reset();resetUsage();if(!connected)accountLoginPanel.update({state:'unknown'});state.dshReadGeneration++;state.dshReads.clear();state.dshReadErrors.clear();} state.connected = connected; renderThreads(); if(connected)accountQuota.start(state.serverInstance);else accountQuota.stop(); if(!connected){followUps.pauseAll('连接已断开');renderQueue();state.searchGeneration++;resetRuntimePanel();remoteReset({statusMessage:'连接已断开，无法读取远控状态。',pairMessage:'连接已断开，配对码已隐藏。',devicesMessage:'连接已断开，设备列表显示已清除；未撤销旧环境设备。'});}$('connection-dot').className = connected ? 'ok' : 'bad'; $('connection-text').textContent = label || (connected ? '本地 Codex 已连接' : '连接已断开'); $('status-info').textContent = $('connection-text').textContent; updateControls(); renderDshConnection(); remoteControls(); syncSessionDefaults(); syncDshLiveContext(); syncDelegationMonitor(); syncPendingReconciler(); syncRuntimePanelActivity(); connectionBootstrap.update(connected,state.serverInstance);
+ if(connected&&providerRefreshPending)refreshProviderViews();
+}
 function syncSessionDefaults(){sessionDefaults.sync({connected:state.connected,serverInstance:state.serverInstance,cwd:state.cwd,enabled:!state.demo});}
 function formatModelDisplayName(value){const text=typeof value==='string'?value.trim():'';if(!text)return '';return text.replace(/^GPT-(\d+(?:\.\d+)?)-([A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*)/,'GPT-$1 $2');}
 function effectiveModel(){const id=activeModelId($('model').value,sessionDefaults.snapshot().value);return {id,model:id?state.models.find(entry=>entry.model===id)||null:null};}
+function imageCapabilityLabel(model) {
+ return Array.isArray(model?.inputModalities) ? (model.inputModalities.includes('image')?'支持图片输入':'不支持图片输入') : '图片输入能力未知';
+}
+function updateAttachmentControls() {
+ const model=effectiveModel().model, unavailable=state.sending||state.uploadingImages||!state.connected;
+ $('add-attachment').disabled=unavailable||(Array.isArray(model?.inputModalities)&&!model.inputModalities.includes('image'));
+ $('add-attachment').title='添加图片 · '+imageCapabilityLabel(model);
+ $('add-file').disabled=unavailable;
+}
 function currentSendAvailability(){
  if(pendingMutations.storageError)return{disabled:true,reason:'本地消息状态记录无法安全保存，暂不能发送新消息。',action:null};
  if(chatPendingRecords().length)return{disabled:true,reason:'正在同步上一条消息状态，完成后即可继续发送。',action:'pending'};
@@ -659,7 +679,7 @@ function updateControls() { syncSettingsFolderPicker();const availability=curren
  $('composer-hint').textContent=running?(canSteer?'Tab 排队 · Shift Enter 换行':'该任务不在本窗口运行，结束后自动刷新 · Tab 排队'):'Enter 发送 · Shift Enter 换行 · / 命令';
  $('prompt').placeholder=running?'补充说明，或排队下一条消息':state.thread?'继续对话':'描述要完成的任务';
  const reason=running||availability.quiet?'':availability.reason;$('send-state-text').textContent=reason;$('send-state').classList.toggle('hidden',!reason||(!availability.action&&reason==='输入消息，或添加图片 / 文件。'));const action=$('send-state-action');action.classList.toggle('hidden',running||!availability.action||availability.action==='stop');action.dataset.action=availability.action||'';action.textContent=({reconnect:'重新检查连接',cwd:'选择工作目录',pending:'查看消息状态'})[availability.action]||'';
- $('stop').classList.toggle('hidden', !state.busy); $('stop').disabled = state.loadingThread || !state.turnId || !state.connected || !state.serverInstance || state.interruptingTurns.has(state.turnId) || pendingMutations.has('turn/interrupt', state.thread?.id, state.turnId); $('new-thread').disabled = state.sending; $('add-project').disabled=state.sending||projectsState.busy; $('model').disabled = state.sending || state.loadingThread; $('effort').disabled = $('model').disabled; $('model-trigger').disabled = $('effort').disabled; if ($('effort').disabled) closeReasoning(false); $('add-attachment').disabled = state.sending || state.uploadingImages || !state.connected; $('add-file').disabled = $('add-attachment').disabled; $('thread-menu-button').disabled = !state.thread || state.sending || state.loadingThread || state.busy || !!pendingMutations.storageError || threadPendingRecords().length>0;
+ $('stop').classList.toggle('hidden', !state.busy); $('stop').disabled = state.loadingThread || !state.turnId || !state.connected || !state.serverInstance || state.interruptingTurns.has(state.turnId) || pendingMutations.has('turn/interrupt', state.thread?.id, state.turnId); $('new-thread').disabled = state.sending; $('add-project').disabled=state.sending||projectsState.busy; $('model').disabled = state.sending || state.loadingThread; $('effort').disabled = $('model').disabled; $('model-trigger').disabled = $('effort').disabled; if ($('effort').disabled) closeReasoning(false); updateAttachmentControls(); $('thread-menu-button').disabled = !state.thread || state.sending || state.loadingThread || state.busy || !!pendingMutations.storageError || threadPendingRecords().length>0;
  syncSkillsContext();
  void questionNotifications?.flushOpen();
  taskNotifications?.reconcile();
@@ -667,6 +687,15 @@ function updateControls() { syncSettingsFolderPicker();const availability=curren
 function setCwd(cwd) { if(state.cwd !== (cwd || '')){pluginPanel.reset();configPanel.reset();} state.cwd = cwd || ''; const label=state.cwd.split(/[\\/]/).filter(Boolean).at(-1)||'无项目';$('cwd-label').textContent=label; $('cwd-button').title=state.cwd||'选择项目'; $('project-name').textContent=label;syncSessionDefaults();updateControls();renderThreads(); }
 // ---------- Router: exactly one stage is visible; every page transition goes through here ----------
 const STAGES = { chat: 'chat-page', usage: 'usage-page', account: 'account-page', settings: 'settings-dialog' };
+function selectRailRoute(name,section) {
+  const buttons=[...document.querySelectorAll('.rail-btn[data-route]')];
+  const shortcut=section && buttons.find(button=>button.dataset.railSection===section && button.checkVisibility?.()!==false);
+  for(const button of buttons){
+    const active=button.dataset.route===name && (shortcut?button===shortcut:!button.dataset.railSection);
+    button.classList.toggle('active',active);
+    if(active)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
+  }
+}
 let currentRoute = 'chat';
 let awayPosition=null,chatNeedsRender=false;
 const navigationHistory = createNavigationHistory({name:'chat',threadId:null,cwd:state.cwd});
@@ -711,11 +740,11 @@ function route(name, { section, back = false } = {}) {
   $('settings-sidebar').classList.toggle('hidden', name !== 'settings');
   sidebarController.setRoute(name);
   if (name !== 'chat') setDetailsVisible(false);
-  for (const button of document.querySelectorAll('.rail-btn[data-route]')) button.classList.toggle('active', button.dataset.route === name && !(name === 'settings' && (button.id === 'rail-plugins') !== (section === 'plugins')));
+  if(name!=='settings')selectRailRoute(name);
   // Deactivate pages being left so their polling/reads stop.
   if (previous === 'usage' && name !== 'usage') statsView.deactivate();
   if (previous === 'account' && name !== 'account') { accountView.deactivate(); accountLoginPanel.deactivate(); }
-  if (previous === 'settings' && name !== 'settings') { pluginPanel.deactivate(); skillsView.deactivate(); aboutView.deactivate(); lanView.deactivate(); runtimePanel?.setActive?.(false); wslRuntimePanel.setActive(false); }
+  if (previous === 'settings' && name !== 'settings') { providersView.deactivate(); pluginPanel.deactivate(); skillsView.deactivate(); aboutView.deactivate(); lanView.deactivate(); runtimePanel?.setActive?.(false); wslRuntimePanel.setActive(false); }
   if (previous === 'chat' && name !== 'chat') slashMenu.close();
   if (name === 'usage') statsView.activate();
   if (name === 'account') { accountView.activate(); accountLoginPanel.activate(); }
@@ -1226,6 +1255,11 @@ function renderAttachments() {
 async function uploadChosenAttachments(files, kind = 'auto') {
   if (!files.length || !state.connected || state.uploadingImages || state.sending) return;
   const asImage = file => kind === 'image' || (kind === 'auto' && (isImageFile(file) || file.type.startsWith('image/')));
+  const modalities = effectiveModel().model?.inputModalities;
+  if (Array.isArray(modalities) && !modalities.includes('image') && files.some(asImage)) {
+    notice('当前模型不支持图片输入，请先选择支持识图的模型。', true);
+    return;
+  }
   try {
     validateFileSelection(files, attachmentDraft.ids().length + fileAttachmentDraft.ids().length);
     validateImageSelection(files.filter(asImage), attachmentDraft.ids().length);
@@ -1355,7 +1389,7 @@ async function performMutation(method, params, extras = {}) {
 // Also runs whenever a newly created conversation becomes current: request cards re-scope (drafts kept).
 function resetThreadDsh(threadId) { dshTasks.reset(threadId); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); renderRequests(); }
 const composer = createComposer({ document,
-  session: { state, followUps, sessionFor, sessionControls },
+  session: { state, followUps, sessionFor, sessionControls, effectiveModel },
   drafts: { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, clearSubmittedDraft, renderAttachments, autosizePrompt: () => autosizePrompt() },
   ledger: { performMutation, pendingMutations, scopedPending, currentSendAvailability: () => currentSendAvailability(), renderPendingMutations: () => renderPendingMutations() },
   thread: { restoreThreadReasoning: (...args) => restoreThreadReasoning(...args), loadThreads: (...args) => loadThreads(...args), syncStatus: () => syncStatus(), resetThreadDsh, recordSubmission:recordThreadSubmission, rememberThread:(thread,submittedAt)=>{rememberThread(thread,submittedAt);if(currentRoute==='chat'&&state.thread?.id===thread.id)recordNavigation();} },
@@ -1581,11 +1615,13 @@ function restoreThreadReasoning(result, override) {
 function renderThreadReasoning(override){
  const {threadId,choice}=threadReasoning;
  const selected={...choice,...reasoningWrites.get(threadId)?.patch};
- const model=Object.hasOwn(selected,'model')?selected.model||'':threadReasoning.model||'';
+ const previous=Object.hasOwn(selected,'model')?selected.model||'':threadReasoning.model||'';
+ const changed=previous && state.modelProviderId && !state.models.some(row=>row.model===previous&&!row.hidden);
+ const model=changed?'':previous;
  if(model&&![...$('model').options].some(option=>option.value===model))$('model').append(new Option(model+'（目录外）',model));
  $('model').value=model;
- state.reasoning=restoredReasoning(threadReasoning.effort);
- state.reasoning.override=Object.hasOwn(selected,'effort')?selected.effort:override||null;
+ state.reasoning=restoredReasoning(changed?null:threadReasoning.effort);
+ state.reasoning.override=changed?null:(Object.hasOwn(selected,'effort')?selected.effort:override||null);
  const catalog=effectiveModel().model;
  if(choice?.effort && catalog && !reasoningChoices(catalog).includes(state.reasoning.override))state.reasoning.override=null;
  populateEfforts();
@@ -1642,6 +1678,7 @@ function populateEfforts() {
  const explicit=reasoningParameter(state.reasoning);if(explicit&&![...select.options].some(option=>option.value===explicit))select.append(new Option(effortLabel(explicit),explicit));select.value=explicit||'';renderReasoning();
 }
 function renderReasoning() {
+  updateAttachmentControls();
   const defaults=sessionDefaults.snapshot(), active=effectiveModel(), view=configuredReasoningView(active.model,state.reasoning,defaults.value,active.id), modelView=defaultModelView(state.models,$('model').value,defaults.value);
   const name=formatModelDisplayName(modelView.displayName)||(defaults.loading?'正在读取模型…':'选择模型'), effortText=view.effective?effortLabel(view.effective):'';
   const label=view.effective?effortLabel(view.effective):(defaults.loading?'读取中…':'默认');
@@ -1654,10 +1691,10 @@ function renderReasoning() {
   effortSlider.render(JSON.stringify([state.serverInstance,state.thread?.id,active.id]),view,$('effort').disabled,view.effective?effortAccessibleLabel(view.effective)+(view.source==='config'?'（Codex 配置默认）':view.source==='inherited'?'（继承线程设置）':'（显式发送）'):view.configUnsupported?`配置强度 ${effortAccessibleLabel(view.configured)} 不被当前模型支持`:view.configSupport==='unknown'?`配置强度 ${effortAccessibleLabel(view.configured)} 是否被当前模型支持未知`:'默认强度未知');
   const entries=[{model:'',displayName:defaultLabel},...state.models.filter(m=>!m.hidden)];if($('model').value&&!entries.some(entry=>entry.model===$('model').value))entries.push({model:$('model').value,displayName:$('model').value+'（目录外）'});
   // Repainting an active turn must not replace the focused model menu item.
-  const menuState=JSON.stringify([entries.map(({model,displayName})=>[model,displayName]),$('model').value,defaults.loading,defaults.error]);
+  const menuState=JSON.stringify([entries.map(({model,displayName,inputModalities})=>[model,displayName,inputModalities]),$('model').value,defaults.loading,defaults.error]);
   if(renderedModelOptions===menuState)return;
   renderedModelOptions=menuState;
-  const options=document.createDocumentFragment();for(const entry of entries){const button=el('button','model-option');button.type='button';button.setAttribute('aria-pressed',String(entry.model===$('model').value));button.title=entry.model?`${formatModelDisplayName(entry.displayName||entry.model)} · ${entry.model}`:'使用 Codex 配置中的当前模型';button.append(el('span','',formatModelDisplayName(entry.displayName||entry.model)),entry.model===$('model').value?icon(document,'check',{size:15}):el('span'));button.addEventListener('click',()=>{chooseModel(entry.model);showReasoningPane();$('reasoning-range').disabled?$('model-list-open').focus():$('reasoning-range').focus();});options.append(button);}
+  const options=document.createDocumentFragment();for(const entry of entries){const button=el('button','model-option');button.type='button';button.setAttribute('aria-pressed',String(entry.model===$('model').value));button.title=entry.model?`${formatModelDisplayName(entry.displayName||entry.model)} · ${entry.model} · ${imageCapabilityLabel(entry)}`:'使用 Codex 配置中的当前模型';button.append(el('span','',formatModelDisplayName(entry.displayName||entry.model)),entry.model===$('model').value?icon(document,'check',{size:15}):el('span'));button.addEventListener('click',()=>{chooseModel(entry.model);showReasoningPane();$('reasoning-range').disabled?$('model-list-open').focus():$('reasoning-range').focus();});options.append(button);}
   if(defaults.loading)options.append(el('p','model-option-note','正在读取 Codex 配置默认值…'));
   else if(defaults.error){const retry=el('button','model-option');retry.type='button';retry.append(el('span','','重新读取 Codex 配置默认值'));retry.title='上次读取失败：'+boundedText(defaults.error,300);retry.addEventListener('click',()=>{sessionDefaults.retry();});options.append(retry);}
   $('model-options').replaceChildren(options);
@@ -1725,11 +1762,13 @@ document.addEventListener('focusin',event=>{if(!event.target.closest('.model-con
 document.addEventListener('keydown',event=>{if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='m'){event.preventDefault();openReasoning();}});
 // model-loader:start
 async function loadModels(current=()=>true) {
-  const generation=++state.modelGeneration,rows=[],seenModels=new Set(),seenCursors=new Set();let cursor=null;
+  const generation=++state.modelGeneration,rows=[],seenModels=new Set(),seenCursors=new Set();let cursor=null,providerId=null;
   for(let page=0;page<5;page++){
     const params={limit:100};if(cursor)params.cursor=cursor;
     const result=await rpc('model/list',params);
     if(!current()||generation!==state.modelGeneration)return;
+    if(page===0)providerId=result.providerId??null;
+    else if((result.providerId??null)!==providerId)throw new Error('供应商已切换，请重新读取模型菜单。');
     for(const model of Array.isArray(result?.data)?result.data:[]){if(!model||typeof model.model!=='string'||!model.model||seenModels.has(model.model))continue;if(rows.length>=500)throw new Error('模型目录超过 500 项，已停止加载；现有模型列表保持不变。');seenModels.add(model.model);rows.push(model);}
     const next=typeof result?.nextCursor==='string'&&result.nextCursor?result.nextCursor:null;if(!next)break;
     if(seenCursors.has(next))throw new Error('模型目录分页游标未前进，已停止加载；现有模型列表保持不变。');
@@ -1738,8 +1777,16 @@ async function loadModels(current=()=>true) {
   }
   if(!current()||generation!==state.modelGeneration)return;
   // Navigation can change the current selection while the catalog is loading.
-  const selected=$('model').value;
-  state.models=rows;$('model').replaceChildren(new Option('使用 Codex 配置默认模型',''));for(const model of rows.filter(m=>!m.hidden))$('model').append(new Option(formatModelDisplayName(model.displayName||model.model),model.model));if(selected&&!Array.from($('model').options).some(option=>option.value===selected))$('model').append(new Option(selected+'（目录外）',selected));$('model').value=selected;populateEfforts();
+  state.models=rows;
+  state.modelProviderId=providerId;
+  const select=$('model'),previous=select.value;
+  select.replaceChildren(new Option('使用默认模型',''));
+  for(const model of rows.filter(row=>!row.hidden))select.append(new Option(formatModelDisplayName(model.displayName||model.model),model.model));
+  const outside=previous && !Array.from(select.options).some(option=>option.value===previous);
+  if(outside&&!providerId)select.append(new Option(previous+'（目录外）',previous));
+  select.value=outside&&providerId?'':previous;
+  if(state.thread&&threadReasoning?.threadId===state.thread.id)renderThreadReasoning();
+  else populateEfforts();
 }
 // model-loader:end
 function renderRequests({notify=false}={}) {
@@ -1766,6 +1813,13 @@ function trackRequest(message) {
 }
 function dropRequests(match) { let changed = false; for (const [key, request] of state.requests) if (match(request)) { state.requests.delete(key); changed = true; } if (changed) renderRequests(); }
 function onEvent(message) {
+  if(message.method==='bridge/providerChanged'){
+    // A process switch emits disconnected → providerChanged → connected.
+    // Account-scoped thread controls can only rehydrate once the engine is ready.
+    providerRefreshPending=true;
+    if(state.connected){refreshProviderViews();connectionBootstrap.retry();}
+    return;
+  }
   if(message.method==='bridge/threadReasoningChanged'||message.method==='thread/settings/updated'){
     const {threadId,threadSettings}=message.params||{};
     const change=threadSettings?{threadId,patch:Object.fromEntries(['model','effort'].filter(key=>Object.hasOwn(threadSettings,key)).map(key=>[key,threadSettings[key]]))}:message.params;
@@ -1809,7 +1863,9 @@ function onEvent(message) {
   }
   if(message.method==='account/updated')return accountIdentity.verify();
   if(message.method==='bridge/statisticsRecovered'){statsView.recovered();conversation.recoverTurnUsage();sessionSpeed.refresh();sessionUsage.refresh();return;}
+  if(message.method==='bridge/childUsageChanged'){sessionUsage.refreshFor(message.params?.threadId);return;}
   if(message.method==='bridge/statisticsUpdated'){statsView.usageUpdated();return;}
+  if(message.method==='bridge/providerLogin'){providersView.updateLogin(message.params);return;}
   if(message.method==='bridge/accountLogin'){accountLoginPanel.update(message.params);if(['completed','loggedOut'].includes(message.params?.state)){accountIdentity.reset();resetAccountScopedViews('账户已改变');}return;}
   if(message.method==='thread/tokenUsage/updated'){if(!state.connected)return;const snapshot=contextSnapshot(message.params);if(snapshot){cacheContext(snapshot,'live');if(snapshot.threadId===state.thread?.id)renderContext();}statsView.usageUpdated();return;}
   if(message.method==='bridge/threadReads'){
@@ -2094,7 +2150,7 @@ $('cwd-inline-save').addEventListener('click',saveInlineCwd);$('cwd-inline-input
 $('send-state-action').addEventListener('click',async()=>{const action=$('send-state-action').dataset.action;if(action==='cwd')openInlineCwd();else if(action==='pending'){$('pending-submissions').scrollIntoView({block:'nearest'});$('pending-submissions').querySelector('button')?.focus();}else if(action==='stop')$('stop').click();else if(action==='reconnect'){try{await syncStatus();connectionBootstrap.retry();sessionDefaults.retry();updateControls();}catch(error){notice('连接检查失败：'+error.message+'。没有重新发送消息。',true);}}});
 $('settings-form').addEventListener('submit', saveSettings);
 $('settings-back').addEventListener('click', closeSettings); $('settings-cancel').addEventListener('click', closeSettings);
-$('rail-plugins').addEventListener('click',()=>openSettings('plugins'));
+for(const shortcut of document.querySelectorAll('.rail-btn[data-rail-section]'))shortcut.addEventListener('click',()=>openSettings(shortcut.dataset.railSection));
 $('rail-home').addEventListener('click', () => route('chat')); $('rail-settings').addEventListener('click', () => openSettings('general'));
 $('rail-usage').addEventListener('click', () => route('usage')); $('rail-account').addEventListener('click', () => route('account'));
 mountSettingsSearch({ document, navigate(section) {
@@ -2106,14 +2162,16 @@ for (const button of document.querySelectorAll('[data-settings-section]')) butto
 function selectSettingsSection(section = 'general') {
   if(section==='account'||section==='usage'){route(section);return;}
   if(section==='lan')section='remote';
-  const sections = ['general','engines','dsh','archived','remote','plugins','skills','appearance','notifications','shortcuts','configuration','about','storage'];
+  const sections = ['general','engines','dsh','archived','remote','plugins','skills','appearance','notifications','shortcuts','configuration','providers','about','storage'];
   const page = (['storage','engines'].includes(section) && state.lan) || !sections.includes(section) ? 'general' : section; state.settingsPage = page;
+  selectRailRoute('settings',page);
   for (const name of sections) $('settings-' + name).classList.toggle('hidden', name !== page);
   for (const item of document.querySelectorAll('[data-settings-section]')) item.classList.toggle('active', item.dataset.settingsSection === section);
   document.querySelector('.settings-content').scrollTop = 0;
   let ready;
   if (page === 'dsh' && !state.lan) { ready=dshConnectionView.activate(); if(state.runtimeTarget!=='wsl')dshConfigView.activate();else dshConfigView.deactivate(); } else { dshConnectionView.deactivate(); dshConfigView.deactivate(); }
   if (page === 'configuration' && !state.lan) titleSettings.activate();
+  if (page === 'providers') ready = providersView.activate(); else providersView.deactivate();
   if (page === 'archived') loadArchived().catch(e => notice(e.message, true));
   if (page === 'skills') ready = skillsView.activate(); else skillsView.deactivate();
   if(page==='plugins')pluginPanel.activate();else pluginPanel.deactivate();renderPluginPending();

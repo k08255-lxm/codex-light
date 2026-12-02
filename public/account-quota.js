@@ -1,5 +1,23 @@
 import { el, localTime, relativeReset, windowLabel, UNKNOWN } from './ui/format.js';
 
+export const PLAN = { free: 'Free', go: 'Go', plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', edu_plus: 'Edu Plus', edu_pro: 'Edu Pro', unknown: '未知套餐' };
+
+// RPC messages can contain request URLs or authorization details. Keep only diagnostic codes;
+// an HTTP error reports this read's outcome, not an account suspension or a zero usage result.
+export function usageReadFailure(error) {
+  const message = typeof error?.message === 'string' ? error.message : '';
+  const match = message.match(/\bHTTP(?:\s+status(?:\s+(?:server|client)\s+error)?|\s+error)?[\s:(]+([45]\d\d)\b/i)
+    || message.match(/\b([45]\d\d)\s+(?:Internal Server Error|Unauthorized|Forbidden|Not Found|Too Many Requests|Bad Gateway|Service Unavailable)\b/i);
+  const reported = error?.httpStatus ?? error?.status;
+  const httpStatus = Number.isInteger(reported) && reported >= 400 && reported <= 599 ? reported : match ? Number(match[1]) : null;
+  const knownCodes = ['RPC_TIMEOUT', 'NOT_CONNECTED', 'PROCESS_EXITED', 'INPUT_BACKPRESSURE', 'TOO_MANY_REQUESTS'];
+  const rpcCode = Number.isSafeInteger(error?.code) || knownCodes.includes(error?.code) ? error.code : null;
+  const kind = httpStatus >= 500 ? 'service' : [401,403].includes(httpStatus) ? 'authorization' : httpStatus === 429 ? 'rateLimit'
+    : httpStatus === 408 || rpcCode === 'RPC_TIMEOUT' ? 'timeout' : rpcCode === -32601 ? 'unsupported'
+    : ['NOT_CONNECTED','PROCESS_EXITED'].includes(rpcCode) ? 'connection' : 'unknown';
+  return { kind, httpStatus, rpcCode };
+}
+
 /** Prefer the multi-bucket contract; the legacy view mirrors one of these buckets. */
 export function quotaBuckets(result) {
   const map = result?.rateLimitsByLimitId;
@@ -15,14 +33,17 @@ export function windowView(window, now = Date.now()) {
 }
 
 /** One relevant bucket only. An ambiguous collection must not become a fake combined quota. */
-export function sidebarQuotaWindows(result) {
+export function codexQuotaBucket(result) {
   const buckets = quotaBuckets(result);
-  const bucket = buckets.find(item => item.id === 'codex' || item.limitId === 'codex') || (buckets.length === 1 ? buckets[0] : null);
+  return buckets.find(item => item.id === 'codex' || item.limitId === 'codex') || (buckets.length === 1 ? buckets[0] : null);
+}
+export function sidebarQuotaWindows(result) {
+  const bucket = codexQuotaBucket(result);
   if (!bucket) return [];
   return ['primary', 'secondary'].map(key => ({ window: bucket[key], key })).filter(({ window }) => {
     const mins = window?.windowDurationMins;
     return Number.isFinite(window?.usedPercent) && (mins === 10080 || (Number.isInteger(mins) && mins >= 60 && mins < 1440 && mins % 60 === 0));
-  }).map(({ window, key }) => ({ ...windowView(window), minutes: window.windowDurationMins, key: `${bucket.id}:${key}:${window.windowDurationMins}`, shortLabel: window.windowDurationMins === 10080 ? '周' : `${window.windowDurationMins / 60}h`, bucket: bucket.limitName || bucket.id }));
+  }).map(({ window, key }) => ({ ...windowView(window), minutes: window.windowDurationMins, resetsAt: Number.isSafeInteger(window.resetsAt) && window.resetsAt > 0 ? window.resetsAt : null, key: `${bucket.id}:${key}:${window.windowDurationMins}`, shortLabel: window.windowDurationMins === 10080 ? '周' : `${window.windowDurationMins / 60}h`, bucket: bucket.limitName || bucket.id }));
 }
 
 function quotaRing(document, view) {

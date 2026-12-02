@@ -21,11 +21,11 @@ test('desktop companion joins task and quota updates without polling, leaking co
   assert.equal(messages.length,0);
   pet.appearance('lulu',appearance,125);await Promise.resolve();
   assert.deepEqual(messages[0],{type:'desktopCompanion',character:'lulu',size:125,alwaysOnTop:true,dark:true,reducedMotion:true,
-    connected:true,running:3,agents:0,tasks:['a','b','c'].map(threadId=>({threadId,title:'任务 '+threadId})),phase:'work',questions:2,approvals:1,quota:[{minutes:300,remaining:8}],stale:false});
+    connected:true,running:3,agents:0,tasks:['a','b','c'].map(threadId=>({threadId,title:'任务 '+threadId})),phase:'work',activityStatus:'ready',questions:2,approvals:1,quota:[{minutes:300,remaining:8}],stale:false});
   tasks(true,'a','b','c');pet.pending(2,1);await Promise.resolve();assert.equal(messages.length,1);
   fail=true;await quota.refresh();assert.equal(messages.at(-1).stale,true);
   quota.reset();pet.pending(0,0);tasks(false);await Promise.resolve();
-  assert.deepEqual(messages.at(-1),{...messages[0],questions:0,approvals:0,connected:false,running:0,tasks:[],quota:[],stale:false});
+  assert.deepEqual(messages.at(-1),{...messages[0],questions:0,approvals:0,connected:false,running:0,tasks:[],activityStatus:'checking',quota:[],stale:false});
   pet.appearance('off',appearance,125);await Promise.resolve();
   assert.deepEqual(messages.at(-1),{type:'desktopCompanion',character:'off'});
   const count=messages.length;quota.stop();tasks(true,'a');await Promise.resolve();assert.equal(messages.length,count);
@@ -73,9 +73,19 @@ test('an initial activity snapshot survives startup and toggling the pet during 
   await Promise.resolve();
   pet.appearance('nailong', appearance, 100);
   await Promise.resolve();
+  assert.equal(messages.at(-1).activityStatus, 'checking');
+  pet.activity({connected:true, running:[{threadId:'root', turnId:'turn', phase:'command'}]});
+  await Promise.resolve();
   assert.equal(messages.at(-1).running, 1);
   sync(false);
   sync(true);
   await Promise.resolve();
   assert.equal(messages.at(-1).running, 0);
+  assert.equal(messages.at(-1).activityStatus, 'checking');
+  pet.activity({connected:true, running:[], diagnostic:{code:'COMPANION_ACTIVITY_READ_FAILED'}});
+  await Promise.resolve();
+  assert.equal(messages.at(-1).activityStatus, 'unavailable');
+  pet.activity({connected:true, running:[]});
+  await Promise.resolve();
+  assert.equal(messages.at(-1).activityStatus, 'ready');
 });

@@ -4,7 +4,8 @@ import os from 'node:os';
 import {createHash,randomBytes} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {estimateTokenCost} from '../public/token-pricing.js';
-import {requestKey,requestReceipt} from './request-usage.mjs';
+import {requestKey,requestReceipt,normalizeServiceTier,recordedTier,meteredParts,subtractTokens} from './request-usage.mjs';
+import {tierPricing} from './service-tier-pricing.mjs';
 
 export const STATISTICS_LIMIT=5000;
 const MAX_BYTES=8*1024*1024;
@@ -40,6 +41,8 @@ function cleanRow(raw){
  const row=blankRow(raw.threadId,raw.turnId,'light-events');
  Object.assign(row,{timestamp:iso(raw.timestamp),startedAt:iso(raw.startedAt),completedAt:iso(raw.completedAt),model:id(raw.model),provider:providerId(raw.provider),status:raw.status,submissionCount:n(raw.submissionCount)??0,tokens:tokens(raw.tokens),tokensComplete:raw.tokensComplete===true,outputTokensComplete:raw.outputTokensComplete===true,unknownTokenFields:TOKEN_KEYS.filter(key=>raw.unknownTokenFields?.includes(key)),performance:Object.fromEntries(METRICS.map(key=>[key,metric(raw.performance?.[key])]))});
  row.account=publicAccountIdentity(raw.account);if(raw.tokenSource==='verified-local-turn')row.tokenSource='verified-local-turn';
+ if(raw.managedRoute===true)row.managedRoute=true;
+ if(Array.isArray(raw.tierUsage))for(const part of raw.tierUsage)recordTierUsage(row,{tokens:tokens(part?.tokens),model:id(part?.model),provider:providerId(part?.provider),serviceTier:normalizeServiceTier(part?.serviceTier),timestamp:iso(part?.timestamp)});
  if(raw.speed)row.speed=Object.fromEntries(SPEED_FIELDS.filter(key=>metric(raw.speed[key])!==null).map(key=>[key,raw.speed[key]]));
  if(n(raw.context?.used)!==null&&n(raw.context?.window)>0)row.context={used:raw.context.used,window:raw.context.window};
  return row;
@@ -56,19 +59,54 @@ function turnThroughput(row){
  const duration=row.performance.durationMs,output=n(row.tokens.outputTokens);
  return row.kind==='turn'&&row.status==='completed'&&row.outputTokensComplete===true&&output!==null&&metric(duration)!==null&&duration>0?output/(duration/1000):null;
 }
-function cost(row,pricing,references){
+function tierKey(part){return JSON.stringify([part.serviceTier,part.model,part.provider,Math.floor(Date.parse(part.timestamp)/3600000)]);}
+function recordTierUsage(row,part){
+ if(!part.serviceTier || !part.tokens?.totalTokens)return;
+ const key=tierKey(part),groups=row.tierUsage??=[];
+ const existing=groups.find(group=>tierKey(group)===key);
+ if(existing)for(const field of TOKEN_KEYS)existing.tokens[field]=plus(existing.tokens[field],part.tokens[field]);
+ else groups.push({...part,tokens:{...part.tokens}});
+}
+function correctStartingUsage(row,active){
+ for(const {receipt,part,tokens:amount} of active.early){
+  if(receipt){receipt.serviceTier=active.tier;receipt.model=active.model;}
+  if(!amount || (part.serviceTier===active.tier && part.model===active.model))continue;
+  const prior=row.tierUsage?.find(group=>tierKey(group)===tierKey(part));
+  if(prior){prior.tokens=subtractTokens(prior.tokens,amount);row.tierUsage=row.tierUsage.filter(group=>group.tokens.totalTokens>0);}
+  recordTierUsage(row,{...part,tokens:amount,model:active.model,serviceTier:active.tier});
+ }
+ active.early=[];
+}
+function tierSummary(prices){
+ const tiers=new Set(prices.map(p=>p.serviceTier??null)),rates=new Set(prices.map(p=>p.speedMultiplier??null));
+ return {serviceTier:tiers.size>1?'mixed':[...tiers][0]??null,speedMultiplier:rates.size===1?[...rates][0]:null,
+  tierPricingNote:[...new Set(prices.map(p=>p.tierPricingNote).filter(Boolean))].join(' ')||null};
+}
+function singleCost(row,pricing,references){
  let estimate=null,reference=null;
  if(row.model&&row.model.length<=200){try{
   const key=JSON.stringify([row.provider,row.model]);
   if(!references.has(key))references.set(key,pricing.get(row.model,row.provider));
-  reference=references.get(key);estimate=estimateTokenCost({...row.tokens,model:row.model,provider:row.provider},reference);
+  reference=tierPricing(references.get(key),row);estimate=estimateTokenCost({...row.tokens,model:row.model,provider:row.provider},reference);
  }catch{/* Invalid model/provider or schema cannot be priced. */}}
  // Output coverage requires an uninterrupted baseline from turn start. If a
  // breakdown is missing, the tariff may still price all observed tokens exactly.
  const usageComplete=row.tokensComplete===true||row.outputTokensComplete===true&&n(row.tokens.totalTokens)!==null&&estimate?.complete===true;
  const noUsage=TOKEN_KEYS.every(key=>n(row.tokens[key])===null);
- return {kind:'reference-estimate',currency:'USD',usd:estimate?.complete?estimate.usd:estimate?.knownUsd??null,complete:estimate?.complete===true&&usageComplete,tokenSource:row.tokenSource||'observed',components:estimate?.components||[],pricingComplete:estimate?.complete===true,usageComplete,reason:noUsage?'引擎未返回本轮用量':estimate?.reason||(estimate?.complete&&!usageComplete?'计价分项已齐全，但观察记录未确认覆盖整个回合':null)||(!row.model?'模型未知':null),reference:reference?{source:reference.source,scope:reference.scope??null,catalogProvider:reference.catalogProvider||null,catalogModel:reference.catalogModel||null,matchedBy:reference.matchedBy,referenceTier:reference.referenceTier||null,fetchedAt:reference.fetchedAt||null}:null};
+ return {kind:'reference-estimate',currency:'USD',serviceTier:row.serviceTier??null,speedMultiplier:reference?.speedMultiplier??null,tierPricingNote:reference?.tierPricingNote??null,usd:estimate?.complete?estimate.usd:estimate?.knownUsd??null,complete:estimate?.complete===true&&usageComplete,tokenSource:row.tokenSource||'observed',components:estimate?.components||[],pricingComplete:estimate?.complete===true,usageComplete,reason:noUsage?'引擎未返回本轮用量':estimate?.reason||(estimate?.complete&&!usageComplete?'计价分项已齐全，但观察记录未确认覆盖整个回合':null)||(!row.model?'模型未知':null),reference:reference?{source:reference.source,scope:reference.scope??null,catalogProvider:reference.catalogProvider||null,catalogModel:reference.catalogModel||null,matchedBy:reference.matchedBy,referenceTier:reference.referenceTier||null,fetchedAt:reference.fetchedAt||null}:null};
 }
+function cost(row,pricing,references){
+ if(!row.tierUsage?.length)return singleCost(row,pricing,references);
+ const parts=row.tierUsage,used=sumCounters(parts),remaining=subtractTokens(row.tokens,used);
+ const slices=remaining.totalTokens>0?[...parts,{tokens:remaining,serviceTier:null}]:parts;
+ const prices=slices.map(part=>singleCost({...row,...part,model:part.model??row.model,provider:part.provider??row.provider},pricing,references));
+ if(prices.length===1)return prices[0];
+ const priced=prices.filter(p=>p.usd!==null),complete=prices.every(p=>p.complete);
+ return {...prices[0],...tierSummary(prices),usd:priced.length?priced.reduce((n,p)=>n+p.usd,0):null,complete,
+  pricingComplete:prices.every(p=>p.pricingComplete),usageComplete:prices.every(p=>p.usageComplete),reason:prices.find(p=>p.reason)?.reason??null,
+  components:prices.flatMap(p=>p.components.map(component=>({...component,serviceTier:p.serviceTier}))),reference:null};
+}
+function sumCounters(rows){return Object.fromEntries(TOKEN_KEYS.map(k=>[k,rows.reduce((sum,row)=>plus(sum,row.tokens[k]),0)]));}
 function aggregate(rows){
  const turns=rows.filter(row=>row.kind==='turn');
  rows=rows.filter(row=>!row.metricsOnly);
@@ -81,16 +119,17 @@ function aggregate(rows){
  const submissions=turns.map(row=>n(row.submissionCount)).filter(value=>value!==null);
  return {rowCount:rows.length,turnCount:turns.length,submissionCount:submissions.length?submissions.reduce((sum,value)=>sum+value,0):rows.length?null:0,requestCount:null,...tokenTotals,cacheHitRate:input>0?cached/input:null,
   completedCount,failedCount,interruptedCount,runningCount:count('inProgress'),unknownCount:count('unknown'),successRate:terminal?completedCount/terminal:null,errorRate:terminal?failedCount/terminal:null,interruptionRate:terminal?interruptedCount/terminal:null,
-  estimatedCost:{kind:'reference-estimate',currency:'USD',usd:priced.length?priced.reduce((sum,row)=>sum+row.estimatedCost.usd,0):null,pricedRows:priced.length,partialRows:priced.filter(row=>!row.estimatedCost.complete).length,unpricedRows:rows.length-priced.length,totalRows:rows.length,complete:rows.length>0&&rows.every(row=>row.estimatedCost.complete)},
+  estimatedCost:{kind:'reference-estimate',currency:'USD',...tierSummary(rows.map(row=>row.estimatedCost)),usd:priced.length?priced.reduce((sum,row)=>sum+row.estimatedCost.usd,0):null,pricedRows:priced.length,partialRows:priced.filter(row=>!row.estimatedCost.complete).length,unpricedRows:rows.length-priced.length,totalRows:rows.length,complete:rows.length>0&&rows.every(row=>row.estimatedCost.complete)},
   performance:{...Object.fromEntries(METRICS.map(key=>[key,percentiles(turns.map(row=>row.performance[key]))])),turnOutputTokensPerSecond:percentiles(turns.map(row=>row.performance.turnOutputTokensPerSecond)),ttftMs:null,outputTokensPerSecond:null}};
 }
 
 /** Stores bounded identity/timing/token metadata only. Never retains delta text. */
 export class StatisticsService {
- constructor({pricing,root=null,now=Date.now,monotonic=()=>performance.now(),limit=STATISTICS_LIMIT}={}){
+ constructor({pricing,root=null,now=Date.now,monotonic=()=>performance.now(),limit=STATISTICS_LIMIT,getActiveProvider=()=>null}={}){
   if(root!==null&&(typeof root!=='string'||!path.isAbsolute(root)))throw new Error('Statistics root must be absolute');
   Object.assign(this,{pricing,root,now,monotonic,limit});this.rows=new Map();this.baselines=new Map();this.blockedTokenThreads=new Set();this.threads=new Map();this.active=new Map();this.localRows=[];this.localCoverage={partial:false,excludedOverlappingThreads:0,excludedAmbiguousSessions:0};this.queue=Promise.resolve();this.persistenceWarning=null;this.revision=0;this.truncated=false;this.snapshots=new Map();
   this.currentAccount=null;
+  this.getActiveProvider=getActiveProvider;
   this.requests=new Map();this.localRequests=[];
  }
  async load(){
@@ -131,7 +170,7 @@ export class StatisticsService {
  }
  thread(thread,result={}){
   if(!id(thread?.id))return;
-  const prior=this.threads.get(thread.id)||{};const info={model:id(result.model)||id(thread.model)||prior.model||null,provider:providerId(result.modelProvider)||providerId(thread.modelProvider)||prior.provider||null};
+  const prior=this.threads.get(thread.id)||{};const info={model:id(result.model)||id(thread.model)||prior.model||null,provider:providerId(result.modelProvider)||providerId(thread.modelProvider)||prior.provider||null,serviceTier:recordedTier(result,thread)??prior.serviceTier??null};
   this.threads.set(thread.id,info);if(this.threads.size>1000)this.threads.delete(this.threads.keys().next().value);
  }
  rememberBaseline(threadId,value){this.baselines.set(threadId,value);while(this.baselines.size>1000){const oldest=this.baselines.keys().next().value;this.baselines.delete(oldest);this.blockedTokenThreads.delete(oldest);}}
@@ -143,14 +182,32 @@ export class StatisticsService {
  }
  acknowledge(method,params,result){
   if(method==='account/read'){this.setAccount(result);return;}
-  if(result?.thread){this.thread(result.thread,result);if(method==='thread/start'){this.rememberBaseline(result.thread.id,Object.fromEntries(TOKEN_KEYS.map(key=>[key,0])));this.blockedTokenThreads.delete(result.thread.id);}}
+  if(result?.thread){this.thread(result.thread,{...(method==='thread/start'?params:{}),...result});if(method==='thread/start'){this.rememberBaseline(result.thread.id,Object.fromEntries(TOKEN_KEYS.map(key=>[key,0])));this.blockedTokenThreads.delete(result.thread.id);}}
+  if(method==='turn/settings/update'){
+   const active=this.active.get(keyFor(params.threadId,params.turnId));
+   if(active && result?.status==='applied'){
+    const tier=recordedTier(params);if(tier!==undefined)active.tier=tier;
+    if(id(params.model))active.model=id(params.model);
+    active.settingsChanged=true;
+   }
+   return;
+  }
   if(!['turn/start','turn/steer','review/start','thread/compact/start'].includes(method))return;
   const turnId=id(result?.turn?.id)||id(result?.turnId)||[...this.rows.values()].find(row=>row.threadId===params.threadId&&row.status==='inProgress')?.turnId;if(!turnId)return;
   const key=keyFor(params.threadId,turnId);let row=this.rows.get(key);
   if(!row){row=blankRow(params.threadId,turnId,'light-events');row.account=this.currentAccount?{...this.currentAccount}:null;row.timestamp=new Date(this.now()).toISOString();this.rows.set(key,row);}
-  row.submissionCount++;const info=this.threads.get(params.threadId)||{};row.model=id(params.model)||row.model||info.model||null;row.provider=row.provider||info.provider||null;
+  row.submissionCount++;const info=this.threads.get(params.threadId)||{};row.model=id(params.model)||row.model||info.model||null;
+  const route=providerId(this.getActiveProvider());if(route)row.managedRoute=true;row.provider=route||row.provider||info.provider||null;
   // An accepted explicit override becomes the thread's effective model for subsequent turns.
-  if(method==='turn/start'&&id(params.model))this.threads.set(params.threadId,{...info,model:id(params.model)});
+  if(method==='turn/start'){
+   const tier=recordedTier(result?.turn?.settings,params),active=this.active.get(key);
+   this.threads.set(params.threadId,{...info,model:row.model,serviceTier:tier??info.serviceTier??null});
+   if(active && !active.settingsChanged){
+    active.tier=tier??active.tier;active.model=row.model;
+    if(active.inFlight){active.inFlight.serviceTier=active.tier;active.inFlight.model=row.model;}
+    correctStartingUsage(row,active);
+   }
+  }
   this.changed();
  }
  observe(message){
@@ -164,7 +221,16 @@ export class StatisticsService {
    if(child&&model&&!this.threads.get(child)?.model)this.thread({id:child,model});
   }
   if(message.method==='thread/settings/updated'){
-   if(p.threadSettings)this.thread({id:threadId},p.threadSettings);return;
+   if(p.threadSettings){
+    this.thread({id:threadId},p.threadSettings);
+    for(const [key,active] of this.active)if(this.rows.get(key)?.threadId===threadId){
+     const tier=recordedTier(p.threadSettings);if(tier!==undefined){
+      if(active.inFlight && active.inFlight.serviceTier===null && !active.settingsChanged)active.inFlight.serviceTier=tier;
+      active.tier=tier;active.settingsChanged=true;
+     }
+     if(id(p.threadSettings.model))active.model=id(p.threadSettings.model);
+    }
+   }return;
   }
   if(message.method==='thread/tokenUsage/updated'){
    const current=tokens(p.tokenUsage?.total),previous=this.baselines.get(threadId);this.rememberBaseline(threadId,current);
@@ -173,20 +239,37 @@ export class StatisticsService {
    if(used!==null&&window>0)row.context={used,window};
    if(this.blockedTokenThreads.has(threadId))return;
    if(previous&&TOKEN_KEYS.some(field=>current[field]!==null&&previous[field]!==null&&current[field]<previous[field])){
-    this.blockedTokenThreads.add(threadId);row.tokens=emptyTokens();row.tokensComplete=false;row.outputTokensComplete=false;this.changed();return;
+    this.blockedTokenThreads.add(threadId);row.tokens=emptyTokens();delete row.tierUsage;row.tokensComplete=false;row.outputTokensComplete=false;this.changed();return;
    }
+   let delta=null;
    if(previous&&TOKEN_KEYS.every(field=>current[field]===null||previous[field]===null||current[field]>=previous[field])){
-    const delta=Object.fromEntries(TOKEN_KEYS.map(field=>[field,current[field]!==null&&previous[field]!==null?current[field]-previous[field]:null]));
+    delta=subtractTokens(current,previous);
     if(delta.totalTokens!==null&&((delta.outputTokens!==null&&delta.outputTokens>delta.totalTokens)||(delta.totalTokens===0&&TOKEN_KEYS.some(field=>delta[field]>0)))){
-     this.blockedTokenThreads.add(threadId);row.tokens=emptyTokens();row.tokensComplete=false;row.outputTokensComplete=false;this.changed();return;
+     this.blockedTokenThreads.add(threadId);row.tokens=emptyTokens();delete row.tierUsage;row.tokensComplete=false;row.outputTokensComplete=false;this.changed();return;
     }
     if(delta.outputTokens===null||delta.totalTokens===null)row.outputTokensComplete=false;
     if(delta.totalTokens>0){addUsage(row,delta);if(row.tokensComplete!==false)row.tokensComplete=TOKEN_KEYS.every(field=>delta[field]!==null);}
    }else{row.tokensComplete=false;row.outputTokensComplete=false;}
    const last=tokens(p.tokenUsage?.last);
+   const active=this.active.get(key),explicit=recordedTier(p.tokenUsage?.last,p.tokenUsage,p);
+   const part={timestamp:new Date(this.now()).toISOString(),model:active?.inFlight?.model??active?.model??row.model,provider:row.provider,
+    serviceTier:explicit!==undefined?explicit:active?.inFlight?active.inFlight.serviceTier:active?.tier??null};
+   let receipt=null;
    if(!this.blockedTokenThreads.has(threadId)&&(!previous||previous.totalTokens===null||last.totalTokens<=current.totalTokens-previous.totalTokens)){
-    this.rememberRequest(requestReceipt({threadId,turnId,endTokens:current.totalTokens,timestamp:new Date(this.now()).toISOString(),
-      tokens:last,model:row.model,provider:row.provider}));
+    const candidate=requestReceipt({threadId,turnId,endTokens:current.totalTokens,tokens:last,...part});
+    if(this.rememberRequest(candidate))receipt=candidate;
+   }
+   // On resume the cumulative prefix is unknown, but a validated last
+   // request belongs to this turn and is counted once independently of it.
+   if(receipt && (!previous || previous.totalTokens===null)){
+    delta=receipt.tokens;addUsage(row,delta);
+    row.tokensComplete=false;row.outputTokensComplete=false;
+   }
+   if(delta?.totalTokens>0)for(const slice of meteredParts(delta,receipt,part.serviceTier))recordTierUsage(row,{...part,...slice});
+   if(active && (delta?.totalTokens>0 || receipt)){
+    if(!row.submissionCount&&!active.settingsChanged && explicit===undefined && active.early.length<256)
+     active.early.push({receipt,part,tokens:delta&&receipt&&delta.totalTokens!==receipt.tokens.totalTokens?receipt.tokens:delta});
+    active.inFlight=null;
    }
    this.changed();return;
   }
@@ -194,9 +277,13 @@ export class StatisticsService {
   if(message.method==='turn/started'){
    if(this.rows.get(key)?.startedAt)return;
    const info=this.threads.get(threadId)||{},existing=this.rows.get(key),row=existing||blankRow(threadId,turnId,'light-events');if(!existing)row.account=this.currentAccount?{...this.currentAccount}:null;row.status='inProgress';row.timestamp=row.startedAt=new Date(this.now()).toISOString();row.model=row.model||info.model||null;row.provider=row.provider||info.provider||null;row.tokensComplete=this.baselines.has(threadId);row.outputTokensComplete=n(this.baselines.get(threadId)?.outputTokens)!==null;
-   this.rows.set(key,row);this.active.set(key,{turnId,start:this.monotonic(),streams:new Map(),speedItems:new Map(),streamChars:0,streamMs:0});this.changed();return;
+   const route=providerId(this.getActiveProvider());if(route){row.provider=route;row.managedRoute=true;}
+   const tier=recordedTier(p.turn?.settings,p.turn,p)??info.serviceTier??null;
+   this.rows.set(key,row);this.active.set(key,{turnId,start:this.monotonic(),streams:new Map(),speedItems:new Map(),streamChars:0,streamMs:0,tier,model:row.model,inFlight:{serviceTier:tier,model:row.model},early:[]});this.changed();return;
   }
   const row=this.rows.get(key),active=this.active.get(key);if(!row)return;
+  if(active&&!active.inFlight && ((message.method==='item/started'&&['agentMessage','reasoning','plan'].includes(p.item?.type)) || ['item/agentMessage/delta','item/reasoning/textDelta','item/reasoning/summaryTextDelta'].includes(message.method)))
+   active.inFlight={serviceTier:active.tier,model:active.model};
   if(active&&(message.method==='item/started'||message.method==='item/completed')&&id(p.item?.id)&&
      (p.item.type==='agentMessage'||toolItems.has(p.item.type))){
    let sample=active.speedItems.get(p.item.id);
@@ -256,7 +343,7 @@ export class StatisticsService {
   let updatedRows=0,modelRows=0,providerRows=0,ambiguousRows=0;
   for(const row of this.rows.values()){
    const entry=evidence.get(row.id);if(!entry)continue;let changed=false;
-   if(entry.models.size>1||entry.providers.size>1||(row.model&&entry.models.size===1&&!entry.models.has(row.model))||(row.provider&&entry.providers.size===1&&!entry.providers.has(row.provider))){ambiguousRows++;continue;}
+   if(entry.models.size>1||(!row.managedRoute&&entry.providers.size>1)||(row.model&&entry.models.size===1&&!entry.models.has(row.model))||(!row.managedRoute&&row.provider&&entry.providers.size===1&&!entry.providers.has(row.provider))){ambiguousRows++;continue;}
    // Exact thread + turn context only. Never fill historical rows from current defaults or another turn.
    if(!row.model&&entry.models.size===1){row.model=[...entry.models][0];modelRows++;changed=true;}
    if(!row.provider&&entry.providers.size===1){row.provider=[...entry.providers][0];providerRows++;changed=true;}
@@ -271,7 +358,11 @@ export class StatisticsService {
   const overlap=new Set(scan.overlappingThreadIds||[]),out=new Map();let excluded=0;
   for(const session of scan.sessions||[]){
    if(!overlap.has(session.threadId)&&session.attribution==='observed-differences-only'){
-    for(const request of session.requests||[])requestRows.push(request);
+    for(const request of session.requests||[]){
+     const live=this.requests.get(requestKey(request)),parent=this.rows.get(keyFor(request.threadId,request.turnId));
+     requestRows.push({...request,provider:live?.provider??(parent?.managedRoute?parent.provider:request.provider),
+      serviceTier:live?.serviceTier??request.serviceTier??null});
+    }
    }
    if(session.attribution!=='observed-differences-only')excluded++;
    for(const t of session.turns||[]){const row=out.get(keyFor(session.threadId,t.turnId))||blankRow(session.threadId,t.turnId,'local-codex-jsonl');Object.assign(row,{submissionCount:null,model:row.model||id(t.model),provider:row.provider||providerId(t.provider),startedAt:row.startedAt||iso(t.startedAt),completedAt:row.completedAt||iso(t.completedAt),status:statuses.has(t.status)&&!['inProgress','unknown'].includes(t.status)?t.status:row.status});row.timestamp=row.startedAt||row.completedAt;if(row.startedAt&&row.completedAt){const duration=Date.parse(row.completedAt)-Date.parse(row.startedAt);row.performance.durationMs=duration>=0?duration:null;}out.set(row.id,row);}
@@ -280,17 +371,23 @@ export class StatisticsService {
     if(!row){row=blankRow(session.threadId,turn,'local-codex-jsonl');row.submissionCount=null;row.id=key;row.kind=turn?'turn':'usage-observation';row.timestamp=iso(inc.timestamp);row.model=id(inc.model);row.provider=providerId(inc.provider);out.set(key,row);}
     if(!row.timestamp)row.timestamp=iso(inc.timestamp);
     addUsage(row,tokens(inc.tokens));
+    const live=this.rows.get(key),receipt=this.requests.get(requestKey({threadId:session.threadId,endTokens:inc.endTokens}));
+    if(live?.managedRoute)row.provider=live.provider;
+    const sameRequest=receipt?.turnId===turn&&receipt?.tokens.totalTokens===inc.tokens.totalTokens?receipt:null;
+    recordTierUsage(row,{timestamp:iso(inc.timestamp),serviceTier:sameRequest?.serviceTier??normalizeServiceTier(inc.serviceTier),model:sameRequest?.model??id(inc.model),provider:row.provider,tokens:tokens(inc.tokens)});
    }
   }
   for(const row of out.values())row.unknownTokenFields=TOKEN_KEYS.filter(key=>row.tokens[key]===null);
   // Recover only a uniquely identified, fully covered native turn; never add local totals to live totals.
   const proofs=new Map();for(const session of scan.sessions||[]){if(overlap.has(session.threadId)||session.attribution!=='observed-differences-only')continue;for(const turn of session.turns||[]){if(turn.coverageComplete!==true)continue;const key=keyFor(session.threadId,turn.turnId);proofs.set(key,(proofs.get(key)||0)+1);}}
-  let tokenRows=0;for(const row of out.values()){if(proofs.get(row.id)!==1||row.unknownTokenFields.length||row.kind!=='turn')continue;row.tokensComplete=true;row.outputTokensComplete=true;row.tokenSource='verified-local-turn';const live=this.rows.get(row.id);if(!live||live.tokensComplete||live.status==='inProgress'||live.model!==row.model||live.provider!==row.provider)continue;if(TOKEN_KEYS.some(k=>n(live.tokens[k])!==null&&live.tokens[k]>row.tokens[k]))continue;live.tokens={...row.tokens};live.tokensComplete=true;live.outputTokensComplete=true;live.unknownTokenFields=[];live.tokenSource='verified-local-turn';tokenRows++;}if(tokenRows)this.changed();recovered.tokenRows=tokenRows;
+  let tokenRows=0;for(const row of out.values()){if(proofs.get(row.id)!==1||row.unknownTokenFields.length||row.kind!=='turn')continue;row.tokensComplete=true;row.outputTokensComplete=true;row.tokenSource='verified-local-turn';const live=this.rows.get(row.id);if(!live||live.status==='inProgress'||live.model!==row.model||live.provider!==row.provider)continue;if(TOKEN_KEYS.some(k=>n(live.tokens[k])!==null&&live.tokens[k]>row.tokens[k]))continue;if(!live.tierUsage&&row.tierUsage&&(!live.tokensComplete||live.tokens.totalTokens===row.tokens.totalTokens)){live.tierUsage=structuredClone(row.tierUsage);this.changed();}if(live.tokensComplete)continue;live.tokens={...row.tokens};live.tokensComplete=true;live.outputTokensComplete=true;live.unknownTokenFields=[];live.tokenSource='verified-local-turn';tokenRows++;}if(tokenRows)this.changed();recovered.tokenRows=tokenRows;
 
   let added=0;
   for(const request of requestRows.filter(r=>this.rows.has(keyFor(r.threadId,r.turnId))).sort((a,b)=>a.timestamp.localeCompare(b.timestamp)).slice(-this.limit)){
    const oldest=this.requests.values().next().value;
    if(this.requests.size>=this.limit&&oldest&&request.timestamp<=oldest.timestamp)continue;
+   const old=this.requests.get(requestKey(request));
+   if(old && !old.serviceTier && request.serviceTier && old.turnId===request.turnId && TOKEN_KEYS.every(k=>old.tokens[k]===request.tokens[k])){old.serviceTier=request.serviceTier;this.changed();}
    if(this.rememberRequest(request))added++;
   }
   recovered.requestRows=added;if(added)this.changed();
@@ -319,6 +416,40 @@ export class StatisticsService {
   return {replyMs,toolMs,ttftMs:history?.ttftMs??null,partialHistory:history?.partial===true,
    tps:decodeMs>0?1000*decodeTokens/decodeMs:null,turnTps:turnMs>0?1000*turnTokens/turnMs:null};
  }
+ childThreadUsage(threadId,historyGroups=[],throughTokens=null){
+  if(!id(threadId))throw error('对话标识无效');
+  const references=new Map();
+  const summarize=(rows,complete)=>{
+   if(!rows.length)return {total:null,usd:null,coveredTokens:0,tokenPartial:true,partial:true};
+   const total=sumCounters(rows),estimates=rows.map(row=>cost(row,this.pricing,references));
+   const priced=estimates.filter(e=>e.usd!==null);
+   const tokenPartial=!complete||total.totalTokens===null;
+   const coveredTokens=estimates.reduce((sum,e,i)=>sum+(e.complete?(rows[i].tokens.totalTokens??0):0),0);
+   return {total,usd:priced.length?priced.reduce((sum,e)=>sum+e.usd,0):null,coveredTokens,
+    tokenPartial,partial:tokenPartial||estimates.some(e=>!e.complete)};
+  };
+  const observed=[...this.requests.values()].filter(r=>r.threadId===threadId);
+  const receipts=observed.map(r=>({...r,tokensComplete:true,account:this.rows.get(keyFor(threadId,r.turnId))?.account??null}));
+  const history=historyGroups.map(group=>{
+   const parent=this.rows.get(keyFor(threadId,group.turnId));
+   const live=group.endTokens!=null?this.requests.get(requestKey({threadId,endTokens:group.endTokens})):null;
+   const match=live&&live.turnId===group.turnId&&live.tokens.totalTokens===group.tokens?.totalTokens?live:null;
+   return {...group,tokensComplete:true,account:parent?.account??null,serviceTier:match?.serviceTier??group.serviceTier,
+    model:match?.model??group.model,provider:parent?.managedRoute?parent.provider:group.provider};
+  });
+  const native=summarize(history,history.every(g=>g.coverageComplete===true));
+  let end=0;
+  const contiguous=receipts.toSorted((a,b)=>a.endTokens-b.endTokens).every(r=>{
+   const startsAt=r.endTokens-r.tokens.totalTokens,connected=startsAt===end;end=r.endTokens;return connected;
+  });
+  const live=summarize(receipts,contiguous && !this.blockedTokenThreads.has(threadId) && this.baselines.get(threadId)?.totalTokens===end);
+  // A fork can inherit its parent's starting counter. Two numerical endpoints
+  // alone do not prove overlap or adjacency between the child and live sources.
+  const through=history.length&&history.every(g=>g.responseRecord===true&&n(g.endTokens)!==null)
+   ?history.reduce((end,g)=>Math.max(end,g.endTokens),0):throughTokens;
+  if(native.total&&n(through)!==null&&native.total.totalTokens!==through){native.tokenPartial=true;native.partial=true;}
+  return native.total&&(native.total.totalTokens??0)>=(live.total?.totalTokens??0)?native:live;
+ }
  sessionCost(threadId, historyGroups = [], throughTokens = null) {
   if(!id(threadId))throw error('对话标识无效');
   const references=new Map();
@@ -326,18 +457,22 @@ export class StatisticsService {
   for(const records of [this.rows.values(),this.localRows])for(const row of records)if(row.threadId===threadId&&row.kind==='turn')ids.add(row.turnId);
   const rows=this.usageRows(threadId,ids);
   const summarize=records=>{
-   let usd=null, coveredTokens=0, partial=false, reason=null;
+   let usd=null, coveredTokens=0, partial=false, reason=null;const prices=[];
    for(const row of records){
     const estimate=cost(row,this.pricing,references);
+    prices.push(estimate);
     if(estimate.usd!==null)usd=(usd??0)+estimate.usd;
     if(estimate.complete)coveredTokens+=row.tokens.totalTokens??0;
     else{partial=true;reason??=estimate.reason;}
    }
-   return {usd,coveredTokens,partial,reason};
+   return {usd,coveredTokens,partial,reason,...tierSummary(prices)};
   };
   const observed=summarize(rows);
-  const receipts=[...this.requests.values()].filter(r=>r.threadId===threadId);
-  const records=historyGroups.map(group=>({...group,tokensComplete:true}));
+  const receipts=[...this.requests.values()].filter(r=>r.threadId===threadId).map(r=>({...r,account:this.rows.get(keyFor(r.threadId,r.turnId))?.account??null}));
+  const records=historyGroups.map(group=>{
+   const live=this.rows.get(keyFor(threadId,group.turnId));
+   return {...group,account:live?.account??null,provider:live?.managedRoute?live.provider:group.provider,tokensComplete:true};
+  });
   if(n(throughTokens)!==null)for(const receipt of receipts){
    if(receipt.endTokens-receipt.tokens.totalTokens>=throughTokens)records.push({...receipt,tokensComplete:true});
   }
@@ -376,16 +511,21 @@ export class StatisticsService {
     model:receipt.model??parent?.model??null,provider:receipt.provider??parent?.provider??null,
     tokensComplete:true,outputTokensComplete:true,performance:{},status:'metered'};
    out.push(row);
-   let used=byTurn.get(key);if(!used){used=Object.fromEntries(TOKEN_KEYS.map(k=>[k,0]));byTurn.set(key,used);}
-   for(const field of TOKEN_KEYS)used[field]=plus(used[field],receipt.tokens[field]);
+   let used=byTurn.get(key);if(!used){used={tokens:Object.fromEntries(TOKEN_KEYS.map(k=>[k,0]))};byTurn.set(key,used);}
+   for(const field of TOKEN_KEYS)used.tokens[field]=plus(used.tokens[field],receipt.tokens[field]);
+   recordTierUsage(used,{model:row.model,provider:row.provider,serviceTier:row.serviceTier,timestamp:row.timestamp,tokens:row.tokens});
   }
   for(const parent of parents){
    const used=byTurn.get(groupKey(parent));
    if(!used){out.push(parent);continue;}
    if(parent.kind==='turn')out.push({...parent,metricsOnly:true});
-   if(parent.tokens.totalTokens>used.totalTokens){
-    const remaining=Object.fromEntries(TOKEN_KEYS.map(k=>[k,parent.tokens[k]!=null&&used[k]!=null&&parent.tokens[k]>=used[k]?parent.tokens[k]-used[k]:null]));
-    out.push({...parent,id:'remainder:'+parent.id,kind:'remainder',tokens:remaining,performance:{},submissionCount:null});
+   if(parent.tokens.totalTokens>used.tokens.totalTokens){
+    const remaining=subtractTokens(parent.tokens,used.tokens);
+    const tierUsage=(parent.tierUsage||[]).map(part=>{
+     const counted=used.tierUsage?.find(p=>tierKey(p)===tierKey(part));
+     return counted?{...part,tokens:subtractTokens(part.tokens,counted.tokens)}:part;
+    }).filter(p=>p.tokens.totalTokens>0);
+    out.push({...parent,id:'remainder:'+parent.id,kind:'remainder',tokens:remaining,tierUsage,performance:{},submissionCount:null});
    }
   }
   return out;
@@ -402,20 +542,21 @@ export class StatisticsService {
    if(!window)continue;
    const {usedPercent,windowDurationMins,resetsAt}=window, end=resetsAt*1000,start=end-windowDurationMins*60000;
    if(!Number.isSafeInteger(windowDurationMins)||windowDurationMins<=0||!Number.isSafeInteger(resetsAt)||!(start<=at&&at<end)||!Number.isFinite(usedPercent)||usedPercent<0||usedPercent>100)continue;
-   let spentUsd=0,count=0,unpriced=0,customProvider=false;
+   let spentUsd=0,count=0,unpriced=0,customProvider=false;const prices=[];
    for(const receipt of this.requests.values()){
     const parent=this.rows.get(keyFor(receipt.threadId,receipt.turnId)),time=Date.parse(receipt.timestamp);
     if(time<start||time>at||parent?.account?.id!==identity.id||parent.account.planType!==identity.planType)continue;
     const provider=receipt.provider??parent.provider;
     customProvider ||= provider!==null && provider!=='openai';
-    const priced=cost({...receipt,model:receipt.model??parent.model,provider,tokensComplete:true},this.pricing,references);
+    const priced=cost({...receipt,model:receipt.model??parent.model,provider,account:parent.account,tokensComplete:true},this.pricing,references);
+    prices.push(priced);
     count++;if(priced.complete)spentUsd+=priced.usd;else unpriced++;
    }
    const estimate=count&&!unpriced&&usedPercent>0?spentUsd/(usedPercent/100):null;
    const estimatedTotalUsd=Number.isFinite(estimate)?estimate:null;
    // Older open clients still read the remaining amount from this response.
    const remainingUsd=usedPercent===100?0:estimatedTotalUsd===null?null:estimatedTotalUsd-spentUsd;
-   windows.push({slot,windowDurationMins,startsAt:start/1000,resetsAt,usedPercent,spentUsd:count>unpriced?spentUsd:null,count,unpriced,customProvider,estimatedTotalUsd,remainingUsd});
+   windows.push({slot,windowDurationMins,startsAt:start/1000,resetsAt,usedPercent,spentUsd:count>unpriced?spentUsd:null,count,unpriced,customProvider,estimatedTotalUsd,remainingUsd,...tierSummary(prices)});
   }
   return {windows,asOf:at,reason:windows.length?null:'尚无当前重置周期的额度数据。'};
  }

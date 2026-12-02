@@ -98,7 +98,12 @@ internal sealed class MainWindow : CaptionWindow {
    var previewMenu=new ImagePreviewMenu(this,name=>ImagePreviewMenu.PickFile(this,name));
    core.ContextMenuRequested+=previewMenu.Filter;
    core.SaveAsUIShowing+=previewMenu.SaveAs;
-   core.DownloadStarting+=previewMenu.Download;
+   core.DownloadStarting+=(sender,e)=>{
+    // Provider backups contain credentials. Always ask for a destination before saving.
+    if(LocalPathLinks.TrustedSource(core.Source,origin)&&IsProviderBackup(e))
+     ChooseProviderBackupPath(e);
+    else previewMenu.Download(sender,e);
+   };
    settings.IsWebMessageEnabled=true;settings.IsStatusBarEnabled=false;settings.IsPasswordAutosaveEnabled=false;settings.IsGeneralAutofillEnabled=false;
    questionNotifications=new QuestionNotificationBridge(this,core.PostWebMessageAsJson,RestoreFromTray);
    bool? zoomControlBeforePreview=null;
@@ -251,6 +256,28 @@ internal sealed class MainWindow : CaptionWindow {
   return base.ProcessCmdKey(ref msg,keyData);
  }
  bool IsOwn(string value)=>Uri.TryCreate(value,UriKind.Absolute,out var uri)&&origin!=null&&uri.Scheme==origin.Scheme&&uri.Host==origin.Host&&uri.Port==origin.Port&&uri.UserInfo=="";
+ bool IsProviderBackup(CoreWebView2DownloadStartingEventArgs e){
+  if(origin==null||e.DownloadOperation.MimeType!="application/json")return false;
+  string prefix="blob:"+origin.GetLeftPart(UriPartial.Authority)+"/",source=e.DownloadOperation.Uri;
+  return source.StartsWith(prefix,StringComparison.Ordinal)&&Guid.TryParseExact(source[prefix.Length..],"D",out _)&&
+   Regex.IsMatch(Path.GetFileName(e.ResultFilePath),@"^codecang-providers(?: \(\d+\))?\.json$",RegexOptions.CultureInvariant);
+ }
+ void ChooseProviderBackupPath(CoreWebView2DownloadStartingEventArgs e){
+  var deferral=e.GetDeferral();
+  e.Cancel=true;e.Handled=true;
+  BeginInvoke((Action)(()=>{
+   try{
+    if(closing||!LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))return;
+    using var picker=new SaveFileDialog{Title="保存供应商备份（含账号凭据和 API 密钥）",FileName="codecang-providers.json",
+     Filter="JSON 备份 (*.json)|*.json",DefaultExt="json",AddExtension=true,OverwritePrompt=true,RestoreDirectory=true};
+    if(picker.ShowDialog(this)!=DialogResult.OK)return;
+    if(!string.Equals(Path.GetExtension(picker.FileName),".json",StringComparison.OrdinalIgnoreCase)){
+     MessageBox.Show(this,"请使用 .json 扩展名保存供应商备份。","未保存备份");return;
+    }
+    e.ResultFilePath=picker.FileName;e.Cancel=false;
+   }finally{deferral.Complete();}
+  }));
+ }
  void QueueExternal(string value){
   if(closing||IsDisposed||!IsHandleCreated)return;
   BeginInvoke((Action)(()=>{if(!closing&&!IsDisposed)OpenExternal(value);}));

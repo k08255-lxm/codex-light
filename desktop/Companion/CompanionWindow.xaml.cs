@@ -123,8 +123,8 @@ internal partial class CompanionWindow : Window {
    _ when !state.Stale && state.Limiting?.Remaining<=10 => "Notice", _ => "Accent"
   };
   StatusDot.Fill=Activity.Foreground=Ink(tone);
-  Running.Text=Count(state.Running);Questions.Text=Count(state.Questions);Approvals.Text=Count(state.Approvals);
-  Agents.Text=Count(state.Agents);
+  Running.Text=TaskCount(state.Running);Questions.Text=Count(state.Questions);Approvals.Text=Count(state.Approvals);
+  Agents.Text=TaskCount(state.Agents);
   TaskList.Visibility=state.Tasks.Length>0?Visibility.Visible:Visibility.Collapsed;
   if(TaskRows.ItemsSource is not CompanionTask[] prior||!prior.SequenceEqual(state.Tasks))TaskRows.ItemsSource=state.Tasks;
   int extraTasks=state.Running-state.Tasks.Length;
@@ -136,12 +136,13 @@ internal partial class CompanionWindow : Window {
   if (state.Quota.Length==0) QuotaRows.Children.Add(new TextBlock { Text=state.Connected?"暂无额度数据":"等待重新连接",Foreground=Ink("Muted"),Margin=new Thickness(0,4,0,0) });
   foreach (var window in state.Quota) AddQuota(window);
   var nextPose=state.Pose;
-  if(nextPose!=CompanionPose.Idle){sleeping=false;sleepAt=0;}
+  if(nextPose!=CompanionPose.Idle || state.ActivityUnconfirmed){sleeping=false;sleepAt=0;}
   else if(changed || nextPose!=basePose || (!sleeping && sleepAt==0))ResetSleep(nextPose);
   summary=state.Summary;sleepSummary=state.Describe(true);basePose=nextPose;
   AutomationProperties.SetName(CharacterButton,$"{state.Name}，{summary}。双击打开码舱，右击查看概览");
   Render();Schedule();
   string Count(int value)=>state.Connected?value.ToString():"—";
+  string TaskCount(int value)=>value==0 && state.ActivityStatus!="ready" ? "—" : Count(value);
  }
  void ApplySize(double percent) {
   if(IsVisible)resizeOrigin??=CapturePlacement();
@@ -233,7 +234,7 @@ internal partial class CompanionWindow : Window {
   if (Summary.Text!=text) Summary.Text=text;
  }
  void ClearClickAnchor(){anchorUntil=0;ClickAnchor.Visibility=Visibility.Collapsed;}
- void ResetSleep(CompanionPose pose){sleeping=false;sleepAt=pose==CompanionPose.Idle?clock.Elapsed.TotalSeconds+IdleBeforeSleep:0;}
+ void ResetSleep(CompanionPose pose){sleeping=false;sleepAt=pose==CompanionPose.Idle&&!state.ActivityUnconfirmed?clock.Elapsed.TotalSeconds+IdleBeforeSleep:0;}
  void Greet(object sender,RoutedEventArgs e) {
   if (dragged) { dragged=false;return; }
   var pointer=pressedAt;pressedAt=null;

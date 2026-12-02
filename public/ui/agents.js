@@ -60,6 +60,16 @@ export function agentLifecycle(agent) {
   return { label: '状态未知', tone: 'idle', source: 'none' };
 }
 
+// Small delegations remain inline. Larger teams share the same status buckets in both views.
+export const agentGroupThreshold = 4;
+export const agentGroupLabels = {waiting:'待处理',run:'运行中',fail:'出错',stop:'已中断',ok:'已完成',idle:'其他状态'};
+export function agentGroupKey(tone, status) {
+  if (status === 'waiting') return 'waiting';
+  if (['interrupted','interrupting'].includes(status)) return status === 'interrupted' ? 'stop' : 'run';
+  if (['error','failed','context_exhausted'].includes(status)) return 'fail';
+  return Object.hasOwn(agentGroupLabels,tone) ? tone : 'idle';
+}
+
 /** Compact labels preserve the evidence source; requested settings are never called actual. */
 export function agentDisplayMetadata(agent) {
   const safe=value=>typeof value==='string'&&value.trim()&&value.length<=256&&!/[\x00-\x1f]/.test(value)?value.trim():'';

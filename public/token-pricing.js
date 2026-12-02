@@ -20,7 +20,8 @@ export function modelPriceFromCatalog(catalog,model,{provider='openai',fetchedAt
  let entry=catalogProvider!==null&&Object.hasOwn(catalog||{},catalogProvider)&&Object.hasOwn(catalog[catalogProvider]?.models||{},catalogModel)?catalog[catalogProvider].models[catalogModel]:null;
  const candidates=catalogPriceCandidates(catalog,model);let modelReference=false,publisherReference=false;
  const publisher=modelPublisher(model);
- if(!entry&&!alias&&publisher&&Object.hasOwn(catalog?.[publisher]?.models||{},model)){catalogProvider=publisher;entry=catalog[publisher].models[model];publisherReference=true;}
+ if(!entry?.cost)entry=null;
+ if(!entry&&!alias&&publisher&&Object.hasOwn(catalog?.[publisher]?.models||{},model)&&catalog[publisher].models[model]?.cost){catalogProvider=publisher;entry=catalog[publisher].models[model];publisherReference=true;}
  // Routing IDs do not identify billing providers. A model reference is safe only
  // when every full cost structure agrees, including cache fields and tiers.
  if(!entry&&!alias&&candidates.length&&candidates.every(row=>price(row.cost.input)!==null&&price(row.cost.output)!==null&&priceStructureKey(row.cost)===priceStructureKey(candidates[0].cost))){catalogProvider=candidates[0].provider;entry=catalog[catalogProvider].models[model];modelReference=true;}

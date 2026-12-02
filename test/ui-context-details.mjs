@@ -76,7 +76,8 @@ try{
   assert.doesNotMatch(await page.locator('#speed-details').innerText(), /\d+\s*[轮步]/);
   await page.locator('#thread-title').click();await page.locator('#speed-details').waitFor({state:'hidden'});
   const usage=page.locator('#session-usage-details');
-  await page.locator('#session-cost-label').filter({hasText:'≈$0.0142'}).waitFor();
+  // The narrow footer uses the button's icon; its live text is also exposed by aria-label.
+  await page.locator('#session-usage[aria-label*="$0.0142"]').waitFor();
   assert.equal(await usage.isVisible(),false);
   const geometry=await page.locator('.composer-foot').evaluate(foot=>{
    const rect=id=>document.getElementById(id).getBoundingClientRect();
@@ -109,7 +110,7 @@ try{
  for(const {page,meter,dialog} of pages){
   await meter.filter({hasText:'50%'}).waitFor();
   await dialog.locator('#context-details-status').filter({hasText:'最近一次用量更新'}).waitFor();
-  await page.locator('#session-cost-label').filter({hasText:'已知部分'}).waitFor();
+  await page.locator('#session-usage[aria-label*="已知部分"]').waitFor();
   assert.equal(await dialog.locator('[data-scope="last"][data-metric="cachedInputTokens"]').textContent(),'未知');
  }
  client.connected=false;client.emit('event',{method:'bridge/status',params:{connected:false}});
@@ -199,7 +200,7 @@ try{
  }
  for(const {page} of pages){
   await page.locator('#rail-home').click();
-  await page.locator('#session-cost-label').filter({hasText:'$0.0142'}).waitFor();
+  await page.locator('#session-usage[aria-label*="$0.0142"]').waitFor();
   assert.equal(await page.locator('#session-usage-details').isVisible(),false);
  }
  const readsBeforeLive=costHistoryReads;

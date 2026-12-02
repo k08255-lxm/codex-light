@@ -90,3 +90,15 @@ test('forked subagent ignores copied parent IDs, models and counters until its o
  const contradictory=run([...prefix,settings(id),child[0],event('token_count',{info:{last_token_usage:{...full,total_tokens:2},total_token_usage:full}}),child[2]]);
  assert.equal(contradictory.attribution,'deferred');assert.deepEqual(contradictory.increments,[]);
 });
+
+test('child response records select own identified requests once, including forks with an inherited counter',()=>{
+ const parent='22222222-2222-4222-8222-222222222222',date='2030-01-01T00:00:01Z';
+ const own=meta({parent_thread_id:parent,forked_from_id:parent,source:{subagent:{thread_spawn:{parent_thread_id:parent}}}});
+ const record=(thread_id,response_id,end,amount)=>({type:'token_usage_record',timestamp:date,payload:{thread_id,response_id,turn_id:'turn',
+   model:'child-model',usage:{input_tokens:amount-2,output_tokens:2,cached_input_tokens:0,reasoning_output_tokens:1,cache_write_input_tokens:0,total_tokens:amount},thread_token_usage:{total_tokens:end}}});
+ const a=record(id,'a',8,8),b=record(id,'b',18,10);
+ const rows=[own,record(parent,'parent-response',1000,1000),a,a,b];
+ const result=run(rows);
+ assert.deepEqual(result.increments.map(row=>row.tokens.totalTokens),[8,10]);assert.equal(result.requests.length,2);assert.equal(result.receiptCoverage,true);
+ const partial=run([own,record(id,'c',1020,20)]);assert.deepEqual(partial.increments.map(row=>row.tokens.totalTokens),[20]);assert.equal(partial.receiptCoverage,false);
+});

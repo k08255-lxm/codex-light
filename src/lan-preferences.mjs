@@ -3,6 +3,7 @@ import {lstat,mkdir,open,rename,unlink} from 'node:fs/promises';
 import path from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
 import {tunnelEndpoint} from './lan-access.mjs';
+import {windowsDpapi} from './windows-dpapi.mjs';
 const MAX=16384;
 const failure=()=>Object.assign(new Error('无法安全读取或保存远程访问恢复设置。'),{code:'LAN_PERSISTENCE_FAILED',status:409});
 function powershell(script,input){return new Promise((resolve,reject)=>{
@@ -13,10 +14,7 @@ function powershell(script,input){return new Promise((resolve,reject)=>{
  child.on('error',()=>{clearTimeout(timer);reject(failure());});child.on('close',code=>{clearTimeout(timer);if(failed)return;code===0?resolve(out.trim()):reject(failure());});child.stdin.on('error',()=>{});child.stdin.end(input);
 });}
 export async function dpapi(bytes,mode){
- if(process.platform!=='win32'||!['protect','unprotect'].includes(mode))throw failure();
- const method=mode==='protect'?'Protect':'Unprotect';
- const text=await powershell(`$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;$b=[Convert]::FromBase64String([Console]::In.ReadToEnd());$o=[Security.Cryptography.ProtectedData]::${method}($b,[Text.Encoding]::UTF8.GetBytes('CodexLight.Lan.v1'),[Security.Cryptography.DataProtectionScope]::CurrentUser);[Console]::Write([Convert]::ToBase64String($o))`,bytes.toString('base64'));
- if(!/^[A-Za-z0-9+/=]+$/.test(text))throw failure();return Buffer.from(text,'base64');
+ try{return await windowsDpapi(bytes,mode,'lan');}catch{throw failure();}
 }
 // NLM GUID retval values cannot be safely marshalled via PowerShell's dynamic
 // IDispatch binder. These typed slots follow Microsoft's netlistmgr.h vtable.

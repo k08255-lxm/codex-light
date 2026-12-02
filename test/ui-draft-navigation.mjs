@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createServer } from '../src/server.mjs';
 import { DemoClient } from '../src/demo.mjs';
+import { providerModelList } from '../src/provider-models.mjs';
+import { DEFAULT_PREFERENCES, PREFERENCE_KEY } from '../public/preferences.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const client = new DemoClient();
@@ -48,6 +50,7 @@ after(async () => {
 });
 async function draftPage(t, width = 1440) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
+  await page.addInitScript(([key, preferences]) => localStorage.setItem(key, JSON.stringify(preferences)), [PREFERENCE_KEY, DEFAULT_PREFERENCES]);
   page.setDefaultTimeout(6000);
   t.after(() => page.close());
   return page;
@@ -243,4 +246,56 @@ test('usage loading and data share their horizontal bounds and responsive column
   assert.equal(await columns(page.locator('.kpi-row')), 2);
   await page.setViewportSize({ width: 1680, height: 900 });
   await checkBounds('.stats-overview');
+});
+
+test('provider switch refreshes an open thread and the next draft sends the edited menu selection', async t => {
+  const page = await draftPage(t);
+  let profile;
+  await page.route('**/api/status', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), demo: false } });
+  });
+  await page.route('**/api/session/defaults', route => route.fulfill({ json: { model: profile?.models[0] || 'demo' } }));
+  await page.route('**/api/rpc', async route => {
+    const { method, params } = route.request().postDataJSON();
+    if (method !== 'model/list' || !profile) return route.continue();
+    await route.fulfill({ json: await providerModelList(profile, params, () => assert.fail('unexpected native model read')) });
+  });
+  await page.goto(app.url);
+  await page.getByRole('button', { name: 'Historical conversation', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#model').value === 'demo');
+  profile = { kind: 'api', id: 'fixture', models: ['custom-primary', 'custom-secondary'], modelMetadata:{
+    'custom-primary':{inputModalities:['text'],reasoningEfforts:[]},
+    'custom-secondary':{displayName:'Vision model',inputModalities:['text','image'],reasoningEfforts:['low','high'],defaultReasoningEffort:'low'},
+  } };
+  client.emit('event', { method: 'bridge/status', params: { connected: false } });
+  client.emit('event', { method: 'bridge/providerChanged', params: { activeId: profile.id } });
+  client.emit('event', { method: 'bridge/status', params: { connected: true } });
+  await page.waitForFunction(() => document.querySelector('#model-trigger-name').textContent === 'custom-primary');
+  assert.deepEqual(await page.locator('#model option').evaluateAll(options => options.map(option => option.value)), ['', ...profile.models]);
+  assert.equal(await page.locator('#effort').inputValue(), '');
+  assert.equal(await page.locator('#add-attachment').isDisabled(), true);
+  assert.equal(await page.locator('#add-file').isDisabled(), false);
+  const image={name:'pixel.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKhkAAAAASUVORK5CYII=','base64')};
+  await page.locator('#attachment-input').setInputFiles(image);
+  await page.locator('#notice').getByText(/当前模型不支持图片输入/).waitFor();
+  assert.equal(await page.locator('.attachment-image').count(),0);
+  const inherited = await sendDraft(page, 'Continue with new provider');
+  assert.equal(Object.hasOwn(inherited, 'model'), false);
+  assert.equal(Object.hasOwn(inherited, 'effort'), false);
+  await page.locator('#new-thread:enabled').click();
+  await page.locator('#model-trigger').click();
+  await page.locator('#model-list-open').click();
+  await page.getByRole('button', { name: 'Vision model', exact: true }).click();
+  await page.locator('#reasoning-range').press('End');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#add-attachment').isDisabled(), false);
+  await page.locator('#attachment-input').setInputFiles(image);
+  await page.locator('.attachment-image').waitFor();
+  const selected = await sendDraft(page, 'Use custom secondary model');
+  assert.equal(selected.model, 'custom-secondary');
+  assert.equal(selected.effort, 'high');
+  assert.equal(client.modelTurns.at(-1).model, 'custom-secondary');
+  const items=client.items.get(selected.threadId);
+  assert.ok(items.some(({item})=>item.type==='userMessage'&&item.content.some(part=>part.type==='image'&&part.url.startsWith('data:image/png;base64,'))));
 });

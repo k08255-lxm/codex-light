@@ -71,14 +71,24 @@ const fromLog = values => Object.fromEntries(contextFields.map(([key])=>[
 ]));
 
 // Price only attributable counter differences, grouped by their recorded model and provider.
-function historyCostGroups(bytes) {
+function historyCostGroups(bytes,completeFile,child) {
  const usage=parseLocalCodexUsage(bytes,{sourceId:'thread-history'});
  if(usage.attribution!=='observed-differences-only')return [];
+ if(usage.receiptCoverage!==undefined)return usage.requests.map(({turnId,model,provider,serviceTier,timestamp,tokens,endTokens})=>({
+  turnId,model,provider,serviceTier,timestamp,tokens,endTokens,responseRecord:true,coverageComplete:completeFile&&usage.receiptCoverage,
+ }));
  const groups=new Map();
- for(const {model,provider,tokens} of usage.increments){
-  const key=JSON.stringify([model,provider]),group=groups.get(key);
-  if(!group){groups.set(key,{model,provider,tokens:{...tokens}});continue;}
+ for(const {model,provider,tokens,timestamp,serviceTier,turnId} of usage.increments){
+  // The public rates can change at a specified hour, including within a turn.
+  const hour=Number.isFinite(Date.parse(timestamp))?Math.floor(Date.parse(timestamp)/3600000):null;
+  const key=JSON.stringify([turnId,model,provider,serviceTier,hour]),group=groups.get(key);
+  if(!group){groups.set(key,{turnId,model,provider,serviceTier,timestamp,tokens:{...tokens}});continue;}
   for(const field of Object.keys(tokens))group.tokens[field]=group.tokens[field]===null||tokens[field]===null?null:group.tokens[field]+tokens[field];
+ }
+ if(child){
+  const sum=usage.increments.reduce((total,row)=>total+row.tokens.totalTokens,0);
+  const complete=completeFile&&sum===usage.snapshot?.totalTokens&&usage.turns.length>0&&usage.turns.every(turn=>turn.coverageComplete);
+  for(const group of groups.values())group.coverageComplete=complete;
  }
  return [...groups.values()];
 }
@@ -146,7 +156,7 @@ export async function readInlineHistoryContext({rollout,threadId,roots,caseSensi
    // For larger logs the first complete tail counter establishes a fresh baseline.
    const bytes=offset===0 ? Buffer.from(tail) : info.size<=MAX_RECOVERY_LOG_BYTES
     ? await read(0,info.size,true) : Buffer.from(prefix.slice(0,firstEnd+1)+lines.slice(1).join('\n'));
-   costGroups=bytes ? historyCostGroups(bytes) : [];
+   costGroups=bytes ? historyCostGroups(bytes,info.size<=MAX_RECOVERY_LOG_BYTES,Boolean(meta.parent_thread_id||meta.source?.subagent?.thread_spawn)) : [];
   }
   const after=await handle.stat();
   if(after.size<info.size||after.nlink!==1)return null;

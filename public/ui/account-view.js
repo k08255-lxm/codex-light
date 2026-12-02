@@ -3,11 +3,10 @@
 import { el, compact, integer, usd, localTime, UNKNOWN } from './format.js';
 import { barChart } from './chart.js';
 import { icon } from '../icons.js';
-import { quotaBuckets, windowView } from '../account-quota.js';
-export { quotaBuckets, windowView } from '../account-quota.js';
+import { PLAN, quotaBuckets, usageReadFailure, windowView } from '../account-quota.js';
+export { quotaBuckets, usageReadFailure, windowView } from '../account-quota.js';
 
 const AUTH = { chatgpt: 'ChatGPT 登录', apiKey: 'API Key', amazonBedrock: 'Amazon Bedrock' };
-const PLAN = { free: 'Free', go: 'Go', plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', edu_plus: 'Edu Plus', edu_pro: 'Edu Pro', unknown: '未知套餐' };
 const micros = value => typeof value === 'number' && Number.isFinite(value) ? value / 1e6 : null;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const decimal = value => finite(value) ? value.toLocaleString('zh-CN', { maximumFractionDigits: 6 }) : UNKNOWN;
@@ -18,22 +17,6 @@ function creditDescription(credit) {
   return /^Thanks for using Codex! You['’]ve been granted one free rate limit reset\.?$/i.test(text) ? '' : text;
 }
 const REACHED = { rate_limit_reached: '已达使用限额', workspace_owner_credits_depleted: '工作区额度已耗尽', workspace_member_credits_depleted: '成员额度已耗尽', workspace_owner_usage_limit_reached: '已达工作区用量上限', workspace_member_usage_limit_reached: '已达成员用量上限' };
-
-// RPC messages can contain request URLs or authorization details. Keep only diagnostic codes;
-// an HTTP error reports this read's outcome, not an account suspension or a zero usage result.
-export function usageReadFailure(error) {
-  const message = typeof error?.message === 'string' ? error.message : '';
-  const match = message.match(/\bHTTP(?:\s+status(?:\s+(?:server|client)\s+error)?|\s+error)?[\s:(]+([45]\d\d)\b/i)
-    || message.match(/\b([45]\d\d)\s+(?:Internal Server Error|Unauthorized|Forbidden|Not Found|Too Many Requests|Bad Gateway|Service Unavailable)\b/i);
-  const reported = error?.httpStatus ?? error?.status;
-  const httpStatus = Number.isInteger(reported) && reported >= 400 && reported <= 599 ? reported : match ? Number(match[1]) : null;
-  const knownCodes = ['RPC_TIMEOUT', 'NOT_CONNECTED', 'PROCESS_EXITED', 'INPUT_BACKPRESSURE', 'TOO_MANY_REQUESTS'];
-  const rpcCode = Number.isSafeInteger(error?.code) || knownCodes.includes(error?.code) ? error.code : null;
-  const kind = httpStatus >= 500 ? 'service' : [401,403].includes(httpStatus) ? 'authorization' : httpStatus === 429 ? 'rateLimit'
-    : httpStatus === 408 || rpcCode === 'RPC_TIMEOUT' ? 'timeout' : rpcCode === -32601 ? 'unsupported'
-    : ['NOT_CONNECTED','PROCESS_EXITED'].includes(rpcCode) ? 'connection' : 'unknown';
-  return { kind, httpStatus, rpcCode };
-}
 
 function usageFailureText(scope, failure) {
   const descriptions = {

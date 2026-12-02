@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="/ui/views.css">
 <link rel="stylesheet" href="/plugins.css">
 <link rel="stylesheet" href="/ui/account-view.css">
+<link rel="stylesheet" href="/ui/providers-view.css">
 <link rel="stylesheet" href="/ui/about-view.css">
 <link rel="stylesheet" href="/ui/panel-resize.css">
 <link rel="stylesheet" href="/project-navigation.css">
@@ -46,9 +47,10 @@
     <span class="rail-brand" aria-hidden="true"><span data-icon="brand"></span></span>
     <button id="rail-sidebar" class="rail-btn" title="收起侧栏" aria-label="收起侧栏" aria-controls="sidebar" aria-expanded="true"><span data-icon="panel"></span></button>
     <div class="rail-group">
-      <button id="rail-home" class="rail-btn active" data-route="chat" title="对话" aria-label="对话"><span data-icon="home"></span></button>
+      <button id="rail-home" class="rail-btn active" data-route="chat" title="对话" aria-label="对话" aria-current="page"><span data-icon="home"></span></button>
       <button id="rail-usage" class="rail-btn" data-route="usage" title="用量与性能" aria-label="用量与性能"><span data-icon="chart"></span></button>
-      <button id="rail-plugins" class="rail-btn" data-route="settings" title="插件" aria-label="插件"><span data-icon="plug"></span></button>
+      <button id="rail-plugins" class="rail-btn" data-route="settings" data-rail-section="plugins" title="插件" aria-label="插件"><span data-icon="plug"></span></button>
+      <button id="rail-providers" class="rail-btn" data-route="settings" data-rail-section="providers" title="供应商管理" aria-label="供应商管理"><span data-icon="branch"></span></button>
     </div>
     <div class="rail-spacer"></div>
     <div id="account-quota" hidden></div>
@@ -83,6 +85,7 @@
         <button class="settings-nav-item" data-settings-section="shortcuts"><span data-icon="keyboard"></span><span>快捷键</span></button>
         <div class="side-section"><span>Codex</span></div>
         <button class="settings-nav-item" data-settings-section="configuration"><span data-icon="settings"></span><span>配置</span></button>
+        <button class="settings-nav-item" data-settings-section="providers" data-search-keywords="官方账号 ChatGPT 登录 设备码 认证文件 自定义API Responses 模型菜单 供应商 导入 导出 备份"><span data-icon="branch"></span><span>供应商</span></button>
         <button class="settings-nav-item" data-settings-section="archived"><span data-icon="archive"></span><span>已归档</span></button>
         <button class="settings-nav-item" data-settings-section="dsh"><span data-icon="branch"></span><span>DSH 与 MCP</span></button>
         <button class="settings-nav-item" data-settings-section="skills" data-search-keywords="Skills 技能管理 启用 停用 导入" data-search-target="#skills-search"><span data-icon="spark"></span><span>技能</span></button>
@@ -299,6 +302,73 @@
         <div class="panel"><dl class="kv keys"><dt>新对话</dt><dd><kbd>Ctrl N</kbd></dd><dt>模型与思考强度</dt><dd><kbd>Ctrl Shift M</kbd></dd><dt>发送 / 运行中立即补充</dt><dd><kbd>Enter</kbd></dd><dt>运行中排队</dt><dd><kbd>Tab</kbd></dd><dt>换行</dt><dd><kbd>Shift Enter</kbd></dd><dt>命令与技能</dt><dd><kbd>/</kbd></dd><dt>关闭弹层</dt><dd><kbd>Esc</kbd></dd></dl></div>
       </section>
       <section id="settings-configuration" class="settings-section hidden"><h1>配置</h1><div id="config-pending"></div><div id="config-panel"></div><div id="title-settings-root" class="local-only"></div></section>
+      <section id="settings-providers" class="settings-section hidden">
+        <h1>供应商</h1>
+        <div id="providers-local" hidden>
+          <p class="settings-subtitle">为 Codex 切换官方账号或兼容 Responses API 的服务。</p>
+          <p id="provider-status" class="provider-feedback" role="status"></p>
+          <p id="provider-warning" class="provider-feedback error" role="status"></p>
+          <div class="provider-heading"><h2 class="section-title">本机配置</h2><button type="button" id="providers-refresh" class="btn ghost small"><span data-icon="refresh"></span>刷新</button></div>
+          <div id="provider-default" class="panel provider-list"></div>
+          <div class="provider-heading"><h2 class="section-title">官方账号</h2><button type="button" id="provider-add-official" class="btn small"><span data-icon="plus"></span>添加账号</button></div>
+          <div id="provider-official-list" class="panel provider-list"></div>
+          <div class="provider-heading"><h2 class="section-title">自定义API</h2><button type="button" id="provider-add-api" class="btn small"><span data-icon="plus"></span>添加 API</button></div>
+          <div id="provider-api-list" class="panel provider-list"></div>
+          <h2 class="section-title">导入与导出</h2>
+          <div class="panel provider-backup">
+            <p class="fine">支持 Codex 和 CLIProxyAPI 认证 JSON、码舱备份及 CC Switch 的 Codex 供应商配置。导出的备份包含凭据。</p>
+            <div class="provider-actions"><button type="button" id="providers-import" class="btn">选择文件</button><button type="button" id="providers-paste" class="btn">粘贴导入</button><button type="button" id="providers-export" class="btn">导出备份</button></div>
+          </div>
+          <input type="file" id="provider-file" accept="application/json,.json,.toml" multiple hidden>
+        </div>
+        <div id="provider-paired" class="panel provider-backup" hidden><span data-icon="computer"></span><p>请在运行码舱的电脑上打开「设置 → 供应商」，管理账号、API 密钥和模型菜单。</p></div>
+        <dialog id="provider-editor" class="provider-dialog" aria-labelledby="provider-editor-title">
+          <div class="provider-dialog-head"><h2 id="provider-editor-title"></h2><button type="button" class="btn ghost icon-only" data-provider-close aria-label="关闭编辑"><span data-icon="close"></span></button></div>
+          <form id="provider-form">
+            <div class="provider-tabs" data-api-field aria-label="供应商配置"><button type="button" id="provider-connection-tab" aria-pressed="true">连接</button><button type="button" id="provider-model-tab" aria-pressed="false">模型菜单</button></div>
+            <div class="provider-editor-body">
+            <div id="provider-connection-panel">
+            <label class="provider-field"><span>显示名称</span><input name="name" type="text" autocomplete="off" required></label>
+            <div data-api-field id="provider-endpoint-fields">
+            <label class="provider-field"><span>API 基础地址</span><small class="fine" id="provider-address-hint">例如 https://api.example.com/v1。填好地址和密钥后会从此服务获取模型。</small><input name="baseUrl" type="url" inputmode="url" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="provider-address-hint"></label>
+            <label class="provider-field"><span>API 密钥</span><small class="fine" id="provider-key-hint"></small><input name="apiKey" type="password" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="provider-key-hint"></label>
+            <label id="provider-clear-key" hidden><input type="checkbox" name="clearKey"> 移除已保存的密钥</label>
+            </div></div>
+            <div id="provider-model-panel" hidden>
+              <div class="provider-model-bar"><h3>当前模型</h3><button id="provider-read-models" type="button" class="btn small"><span data-icon="refresh"></span>获取模型</button></div>
+              <div id="provider-model-picker"><label class="sr-only" for="provider-selected-model">编辑模型</label><select id="provider-selected-model"></select><button id="provider-model-up" class="btn small" type="button" aria-label="上移模型" title="上移模型"><span data-icon="up"></span></button><button id="provider-model-down" class="btn small" type="button" aria-label="下移模型" title="下移模型"><span data-icon="up"></span></button><button id="provider-model-remove" class="btn small" type="button" aria-label="从菜单移除模型">移除</button></div>
+              <div class="provider-discover" id="provider-discovered" hidden><select id="provider-available-models" aria-label="可加入的模型"></select><button id="provider-append-model" type="button" class="btn small">加入</button><button id="provider-append-all" type="button" class="btn small">全部加入</button></div>
+              <details id="provider-manual-ids"><summary>手动填写模型 ID</summary><label class="provider-field"><span>模型清单</span><small class="fine" id="provider-model-hint">每行一个模型 ID，排在最前的是默认模型。</small><textarea name="models" rows="3" spellcheck="false" autocapitalize="none" aria-describedby="provider-model-hint"></textarea></label></details>
+              <div id="provider-model-settings" hidden>
+                <div class="provider-setting"><label for="provider-model-name">模型显示名称</label><small data-source="displayName"></small><button type="button" data-auto="displayName">恢复自动</button><input id="provider-model-name" autocomplete="off"></div>
+                <fieldset class="provider-setting"><legend>思考强度</legend><div class="provider-setting-meta"><small data-source="reasoningEfforts"></small><button type="button" data-auto="reasoningEfforts">恢复自动</button></div><div id="provider-efforts"></div></fieldset>
+                <div class="provider-capability-grid">
+                  <div class="provider-setting"><label for="provider-default-effort">默认思考强度</label><small data-source="defaultReasoningEffort"></small><button type="button" data-auto="defaultReasoningEffort">恢复自动</button><select id="provider-default-effort"></select></div>
+                  <div class="provider-setting"><label for="provider-images">图片输入</label><small data-source="inputModalities"></small><button type="button" data-auto="inputModalities">恢复自动</button><select id="provider-images"><option value="unknown" disabled>未声明</option><option value="text">仅文本</option><option value="text,image">支持识图</option><option value="image" hidden>仅图片</option><option value="empty" hidden>未提供输入类型</option></select></div>
+                </div>
+                <div class="provider-setting"><label for="provider-model-window">上下文窗口</label><small data-source="contextWindow"></small><button type="button" data-auto="contextWindow">恢复自动</button><div class="provider-window-field"><input id="provider-model-window" type="text" inputmode="numeric" autocomplete="off" placeholder="未声明"><span>tokens</span></div></div>
+              </div>
+            </div></div>
+            <p id="provider-discovery-status" class="provider-feedback" role="status" data-api-field></p>
+            <p id="provider-form-error" class="provider-feedback" role="alert"></p>
+            <div class="provider-dialog-actions"><button type="button" id="provider-remove" class="btn ghost danger">移除</button><button type="button" class="btn" data-provider-close>取消</button><button type="submit" class="btn primary">保存</button></div>
+          </form>
+        </dialog>
+        <dialog id="provider-login-dialog" class="provider-dialog" aria-labelledby="provider-login-title">
+          <div class="provider-dialog-head"><h2 id="provider-login-title">添加官方账号</h2><button type="button" class="btn ghost icon-only" data-provider-close aria-label="关闭登录"><span data-icon="close"></span></button></div>
+          <div id="provider-login"></div>
+          <div class="provider-login-import"><span class="fine">已有账号认证？</span><button type="button" id="provider-import-auth" class="btn small">选择认证文件</button><button type="button" id="provider-paste-auth" class="btn small">粘贴认证 JSON</button></div>
+          <p id="provider-login-error" class="provider-feedback" role="alert"></p>
+        </dialog>
+        <dialog id="provider-paste-dialog" class="provider-dialog" aria-labelledby="provider-paste-title">
+          <div class="provider-dialog-head"><h2 id="provider-paste-title">粘贴导入</h2><button type="button" class="btn ghost icon-only" data-provider-close aria-label="关闭导入"><span data-icon="close"></span></button></div>
+          <form id="provider-paste-form">
+            <label class="provider-field"><span>认证 JSON、供应商配置或 CC Switch 分享链接</span><textarea id="provider-paste-data" rows="5" autocomplete="off" spellcheck="false" autocapitalize="none" required></textarea></label>
+            <p id="provider-paste-error" class="provider-feedback" role="alert"></p>
+            <div class="provider-dialog-actions"><button type="button" class="btn" data-provider-close>取消</button><button type="submit" class="btn primary">导入</button></div>
+          </form>
+        </dialog>
+      </section>
       <section id="settings-archived" class="settings-section hidden"><div class="section-head"><h1>已归档</h1><button id="refresh-archived" class="btn small">刷新</button></div><div id="archived-list" class="panel list-panel"><p class="fine">尚未读取。</p></div><button id="more-archived" class="btn hidden">加载更多</button></section>
       <section id="settings-remote" class="settings-section hidden">
         <h1>远程控制</h1>
@@ -344,7 +414,7 @@
     <div class="inspector-head"><strong id="details-title">子代理</strong><button id="close-details" class="btn icon-only ghost" aria-label="关闭"><span data-icon="close"></span></button></div>
     <div id="dsh-panel" class="inspector-body">
       <div hidden><strong id="dsh-status-label"></strong><button id="refresh-dsh" type="button">检查连接</button><p id="dsh-status-details"></p><span id="dsh-live-state"></span><p id="dsh-live-meta"></p></div>
-      <section class="agent-inspector" aria-label="当前对话的子代理"><div class="agent-list-toolbar"><strong>当前对话</strong><button id="dsh-live-refresh" class="btn icon-only ghost" type="button" title="刷新子代理列表" aria-label="刷新子代理列表"><span data-icon="refresh"></span></button></div><p id="dsh-live-warning" class="dsh-live-warning dsh-error hidden" role="status"></p><div id="dsh-tasks" class="agent-inspector-content"><p class="muted">当前对话暂无子代理</p></div></section>
+      <section class="agent-inspector" aria-label="当前对话的子代理"><div class="agent-list-toolbar"><strong id="agent-list-title">当前对话</strong><button id="dsh-live-refresh" class="btn icon-only ghost" type="button" title="刷新子代理列表" aria-label="刷新子代理列表"><span data-icon="refresh"></span></button></div><p id="dsh-live-warning" class="dsh-live-warning dsh-error hidden" role="status"></p><div id="dsh-tasks" class="agent-inspector-content"><p class="muted">当前对话暂无子代理</p></div></section>
     </div>
   </aside>
 </div>
@@ -369,6 +439,10 @@
 </dialog>
 <section id="session-usage-details" class="turn-usage-popover dock-stat-popover" popover="auto" role="dialog" aria-labelledby="session-usage-title">
   <div class="turn-usage-head"><strong id="session-usage-title">本次对话用量</strong><strong id="session-token-total">—</strong></div>
+  <dl class="speed-readings" aria-label="用量来源">
+    <div><dt>主对话</dt><dd id="session-main-tokens">—</dd></div>
+    <div><dt id="session-child-label">子代理</dt><dd id="session-child-tokens">—</dd></div>
+  </dl>
   <dl class="speed-readings">
     <div><dt>缓存命中</dt><dd id="session-cache-hit">—</dd></div>
     <div><dt>未缓存输入</dt><dd id="session-input">—</dd></div>
@@ -377,6 +451,7 @@
     <div><dt>预估费用（USD）</dt><dd id="session-cost">—</dd></div>
   </dl>
   <p id="session-cost-status" class="fine" role="status"></p>
+  <p id="session-child-status" class="fine" role="status"></p>
 </section>
 <section id="speed-details" class="turn-usage-popover dock-stat-popover" popover="auto" role="dialog" aria-labelledby="speed-title">
   <div class="turn-usage-head"><strong id="speed-title">会话速度</strong></div>

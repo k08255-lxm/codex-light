@@ -182,6 +182,7 @@ div.step-detail { white-space: normal; padding: 6px 0; }
 .speed-readings > div:not([hidden]) { display:flex; justify-content:space-between; align-items:baseline; gap:10px; padding:4px 0; }
 .speed-readings dt { color:var(--secondary); }
 .speed-readings dd { margin:0; }
+#session-child-status:empty { display:none; }
 .context-details-body { padding:16px; }
 .context-details-body .dialog-header { align-items:center; margin:0; }
 .context-details-body h2 { margin:0; font-size:1.02rem; }

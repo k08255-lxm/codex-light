@@ -19,6 +19,8 @@ internal sealed record QuotaWindow(int Minutes, double Remaining) {
 internal sealed record CompanionState(string Character, bool Dark, bool ReducedMotion, bool Connected,
  int Running, int Questions, int Approvals, QuotaWindow[] Quota, bool Stale, double SizePercent=100, CompanionPose WorkPhase=CompanionPose.Work) {
  internal int Agents {get;init;}
+ internal string ActivityStatus {get;init;}="ready";
+ internal bool ActivityUnconfirmed => Activity==CompanionPose.Idle && ActivityStatus!="ready";
  internal bool AlwaysOnTop {get;init;}=true;
  internal CompanionTask[] Tasks {get;init;}=[];
  internal const int MinSize=50, MaxSize=200;
@@ -36,18 +38,21 @@ internal sealed record CompanionState(string Character, bool Dark, bool ReducedM
   CompanionPose.Offline => "连接已断开", CompanionPose.Question => $"等你回答 · {Questions} 项",
   CompanionPose.Approval => $"等你审批 · {Approvals} 项", CompanionPose.Work => $"{Running} 个任务进行中",
   CompanionPose.Thinking => "思考中", CompanionPose.Command => "执行命令中", CompanionPose.Team => "子代理协作中",
+  CompanionPose.Idle when ActivityStatus=="checking" => "正在同步任务状态",
+  CompanionPose.Idle when ActivityStatus=="unavailable" => "暂时无法确认任务状态",
   _ => "待机中"
  };
  internal string Summary=>Describe(false);
  internal string Describe(bool sleeping){
+   if (ActivityUnconfirmed) return Status;
    if (Activity is CompanionPose.Question or CompanionPose.Approval or CompanionPose.Offline || Stale || Limiting is not {} limit) return sleeping?"睡觉中":Status;
    string task = Activity switch { CompanionPose.Idle => sleeping?"睡觉中":"待机", CompanionPose.Work when Running==1 => "工作中",
     CompanionPose.Work => $"{Running} 项运行", _ => Status };
    return $"{task} · {limit.ShortLabel} 剩 {limit.Percent}";
  }
- internal CompanionPose Pose => Activity==CompanionPose.Idle && !Stale && Limiting?.Remaining<=10 ? CompanionPose.Low : Activity;
+ internal CompanionPose Pose => Activity==CompanionPose.Idle && !ActivityUnconfirmed && !Stale && Limiting?.Remaining<=10 ? CompanionPose.Low : Activity;
  internal bool RecoveredFrom(CompanionState previous) =>
-  Character==previous.Character && Activity==CompanionPose.Idle && previous.Pose==CompanionPose.Low && !Stale &&
+  Character==previous.Character && Activity==CompanionPose.Idle && !ActivityUnconfirmed && previous.Pose==CompanionPose.Low && !Stale &&
   Limiting?.Remaining>30 && previous.Limiting is {} low && Quota.Any(q=>q.Minutes==low.Minutes);
 
  internal CompanionState Offline() => this with { Connected = false, Running = 0, Agents = 0, Tasks = [], Questions = 0, Approvals = 0, Quota = [], Stale = false };
@@ -89,6 +94,11 @@ internal sealed record CompanionState(string Character, bool Dark, bool ReducedM
    }
    int agents=0;
    if(root.TryGetProperty("agents",out _) && !Count("agents",out agents))return false;
+   string activityStatus="ready";
+   if(root.TryGetProperty("activityStatus",out var activityField)){
+    if(activityField.ValueKind!=JsonValueKind.String || activityField.GetString() is not ("ready" or "checking" or "unavailable"))return false;
+    activityStatus=activityField.GetString()!;
+   }
    var tasks=new List<CompanionTask>();var ids=new HashSet<string>(StringComparer.Ordinal);
    bool hasIds=root.TryGetProperty("tasks",out var taskRows);
    if(hasIds||root.TryGetProperty("taskNames",out taskRows)){
@@ -114,7 +124,7 @@ internal sealed record CompanionState(string Character, bool Dark, bool ReducedM
    }
    bool alwaysOnTop=true;
    if(root.TryGetProperty("alwaysOnTop",out _) && !Flag("alwaysOnTop",out alwaysOnTop))return false;
-   state = new(character,dark,reduced,connected,running,questions,approvals,[..quota],stale,size,phase){Agents=agents,Tasks=[..tasks],AlwaysOnTop=alwaysOnTop};
+   state = new(character,dark,reduced,connected,running,questions,approvals,[..quota],stale,size,phase){Agents=agents,Tasks=[..tasks],AlwaysOnTop=alwaysOnTop,ActivityStatus=activityStatus};
    if (!connected) state = state.Offline();
    return true;
 

@@ -20,8 +20,14 @@ export function mountHistoryAutoLoad({container, button, status, canLoad, load, 
     if (pending || (!manual && failed) || !canLoad()) return;
     const key = getKey(), version = epoch;
     if (!background) scrollController?.pause();
+    const retrying = failed;
     const ticket = {}; pending = ticket; failed = false; button.disabled = true;
-    feedback(() => { button.ariaBusy = 'true'; button.textContent = label; status.textContent = ''; });
+    feedback(() => {
+      button.ariaBusy = 'true';
+      // At scrollTop zero the viewport cannot compensate for removing the retry
+      // message. Keep it in flow until the new page and its final status arrive.
+      if (!retrying) { button.textContent = label; status.textContent = ''; }
+    });
     try {
       await load();
       if (key !== getKey() || version !== epoch) return;

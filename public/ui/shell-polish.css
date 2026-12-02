@@ -100,6 +100,20 @@ body .app{height:calc(100dvh - 38px)}
 @media(pointer:coarse){.agent-lifecycle-event{min-height:36px}}
 .agent-lifecycle-event strong{font-weight:500;color:var(--text)}
 .agent-lifecycle-event .ui-icon:last-child{margin-left:auto}
+.agent-batch{display:flex;align-items:center;gap:8px;width:100%;padding:9px 6px;text-align:left;border-radius:var(--r-sm);color:var(--secondary);font-size:.8125rem}
+.agent-batch-title{font-weight:550;color:var(--text);white-space:nowrap}
+.agent-batch-status{min-width:0;line-height:1.45}
+.agent-batch>.ui-icon{flex:none}
+.agent-batch>.ui-icon:last-child{margin-left:auto}
+.agent-batch[aria-expanded="true"]>.ui-icon:last-child,.agent-list-group[open]>summary>.ui-icon{transform:rotate(90deg)}
+.agent-list-group{border-bottom:1px solid var(--border)}
+.agent-list-group>summary{display:flex;align-items:center;gap:8px;min-height:40px;padding:6px 4px;cursor:pointer;list-style:none;font-size:.8125rem}
+.agent-list-group>summary::-webkit-details-marker{display:none}
+.agent-list-group>summary strong{font-weight:550}
+.agent-list-count{margin-left:auto;color:var(--secondary);font-variant-numeric:tabular-nums}
+.agent-list-members{padding-left:8px}
+.agent-list-members>.agent-row:last-child{border-bottom:0}
+@media(hover:hover){.agent-batch:hover,.agent-list-group>summary:hover{background:var(--surface)}}
 
 /* Settings keep names and controls on the same row, with supporting text attached to its setting. */
 #settings-dialog .settings-section{min-width:0}

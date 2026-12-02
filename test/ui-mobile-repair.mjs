@@ -43,7 +43,12 @@ try{
  await page.evaluate(()=>{window.originalUpdateButton=document.querySelector('#app-update-indicator');});
  assert.equal(await page.locator('.app-titlebar > #app-update-indicator').count(),1);
  assert.equal(await page.locator('.rail .update-indicator').count(),0);
- assert.deepEqual(await page.locator('.rail .rail-btn:visible').evaluateAll(buttons=>buttons.map(b=>b.id)),['rail-home','rail-usage','rail-account','rail-settings']);
+ assert.deepEqual(await page.locator('.rail .rail-btn:visible').evaluateAll(buttons=>buttons.map(b=>b.id)),['rail-home','rail-usage','rail-providers','rail-account','rail-settings']);
+ await page.locator('#rail-providers').click();
+ await page.locator('#provider-paired').waitFor();
+ assert.equal(await page.locator('#rail-providers').getAttribute('aria-current'),'page');
+ assert.equal(await page.locator('#providers-local').isVisible(),false);
+ await page.locator('#settings-back').click();
  await page.locator('#app-update-indicator').click();
  assert.equal(await page.locator('#settings-about').isVisible(),false);
  assert.deepEqual(await page.evaluate(()=>window.nativeCalls.at(-1)),['android-update-open']);

@@ -21,8 +21,9 @@ export class MobileNotificationFeed {
   #retired = new Map();
   #checks = new Map();
 
-  constructor({readThread, changed = () => {},isQuestionIgnored=()=>false}) {
+  constructor({readThread, readLatestTurn, changed = () => {},isQuestionIgnored=()=>false}) {
     this.changed = changed;
+    this.readLatestTurn = readLatestTurn;
     this.isQuestionIgnored = isQuestionIgnored;
     this.routes = new MobileTaskRoutes(readThread, changed);
   }
@@ -43,18 +44,31 @@ export class MobileNotificationFeed {
   cancelReconcile() { this.#checks.clear(); }
 
   reconcileThread(threadId, read, current) {
-    if (this.#checks.has(threadId)) return this.#checks.get(threadId);
-    const check = Promise.resolve().then(()=>this.#checks.get(threadId)===check&&current()?read():{}).then(({thread, turn})=>{
-      if (this.#checks.get(threadId)!==check || !current() || thread?.id!==threadId) return;
+    if (this.#checks.has(threadId)) return this.#checks.get(threadId).promise;
+    const check = {observedActive:false};
+    const isCurrent = () => this.#checks.get(threadId)===check && current();
+    check.promise = Promise.resolve().then(()=>isCurrent()?read():{}).then(async ({thread, turn})=>{
+      if (!isCurrent() || thread?.id!==threadId) return;
       this.routes.remember(thread);
-      if (inactiveStatuses.has(thread.status?.type)) this.#stop(threadId);
+      if (inactiveStatuses.has(thread.status?.type)) {
+        if (check.observedActive) return;
+        const activity = this.#running.get(threadId);
+        // An idle thread description can precede the end of a live turn. Compare
+        // the exact turn before retiring it, including during a quiet command.
+        if (thread.status.type==='idle' && activity && this.readLatestTurn) {
+          const latest = await this.readLatestTurn(threadId);
+          if (isCurrent() && !check.observedActive && latest?.id===activity.turnId && completedStates.has(latest.status)) this.#stop(threadId,latest.id);
+          return;
+        }
+        this.#stop(threadId);
+      }
       else if (thread.status?.type==='active' && turn?.status==='inProgress' && validId(turn.id) && this.#track(threadId,turn.id)) this.changed();
       else if (completedStates.has(turn?.status) && validId(turn.id)) this.#stop(threadId,turn.id);
     }).finally(()=>{
       if (this.#checks.get(threadId)===check) this.#checks.delete(threadId);
     });
     this.#checks.set(threadId,check);
-    return check;
+    return check.promise;
   }
 
   ignoreQuestion(threadId,itemId) {
@@ -127,7 +141,12 @@ export class MobileNotificationFeed {
     const ended = method === 'turn/completed' || method === 'turn/interrupted';
     const closed = ['thread/closed','thread/archived','thread/deleted'].includes(method);
     const inactive = method === 'thread/status/changed' && inactiveStatuses.has(params.status?.type);
-    if(started || ended || closed || inactive || (!previous && signalsLiveTurn(method))) this.#checks.delete(threadId);
+    const liveProgress = validId(turnId) && signalsLiveTurn(method);
+    if(started || ended || closed || inactive || (liveProgress && (!previous || previous.turnId===turnId))) this.#checks.delete(threadId);
+    if(method==='thread/status/changed' && params.status?.type==='active'){
+      const check=this.#checks.get(threadId);
+      if(check)check.observedActive=true;
+    }
     if (validId(turnId) && (started || ended)) this.routes.isRoot(threadId);
     if (validId(turnId) && (started || (!previous && signalsLiveTurn(method)))) {
       this.#track(threadId,turnId);

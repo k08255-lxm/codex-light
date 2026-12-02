@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {officialLoginUrl,mountAccountLoginPanel} from '../public/account-login-panel.js';
 class Node{constructor(tag,doc){this.tag=tag;this.ownerDocument=doc;this.children=[];this.listeners={};this.disabled=false;this.ownText='';}set textContent(v){this.ownText=String(v);this.children=[];}get textContent(){return this.ownText+this.children.map(n=>n.textContent).join('');}set innerHTML(v){throw new Error('HTML forbidden');}append(...n){this.children.push(...n);}replaceChildren(...n){this.children=[];this.ownText='';this.append(...n);}setAttribute(k,v){this[k]=v;}addEventListener(k,fn){(this.listeners[k]??=[]).push(fn);}async click(){if(this.disabled)return;for(const fn of this.listeners.click||[])await fn();}}
 const all=node=>[node,...node.children.flatMap(all)];const button=(root,name)=>all(root).find(n=>n.tag==='button'&&n.textContent===name);
-function setup(t,api,confirm=true,onAccountChanged=()=>{}){const doc={defaultView:{confirm:()=>confirm},createElement(tag){return new Node(tag,doc);}};const root=new Node('div',doc);const panel=mountAccountLoginPanel(root,{api,onAccountChanged,confirmDialog:async()=>confirm});t.after(()=>panel.destroy());return {root,panel};}
+function setup(t,api,confirm=true,onAccountChanged=()=>{},provider=false){const doc={defaultView:{confirm:()=>confirm},createElement(tag){return new Node(tag,doc);}};const root=new Node('div',doc);const panel=mountAccountLoginPanel(root,{api,onAccountChanged,provider,confirmDialog:async()=>confirm});t.after(()=>panel.destroy());return {root,panel};}
 test('only exact safe official HTTPS URLs allowed',()=>{assert.equal(officialLoginUrl('https://auth.openai.com/path?opaque=x'),'https://auth.openai.com/path?opaque=x');for(const url of ['http://chatgpt.com','https://auth.openai.com.evil.test','https://u:p@auth.openai.com','https://chatgpt.com:444','javascript:alert(1)'])assert.throws(()=>officialLoginUrl(url));});
 test('mount is idle and explicit start displays local link but never calls account changed from clicking',async t=>{const calls=[];let changed=0;const {root,panel}=setup(t,async(path,body)=>{calls.push([path,body]);return {type:'chatgpt',loginId:'one',authUrl:'https://auth.openai.com/a?opaque=x'};},true,()=>changed++);assert.equal(calls.length,0);await button(root,'网页登录').click();assert.deepEqual(calls,[['/api/account/start',{type:'chatgpt'}]]);const link=all(root).find(n=>n.tag==='a');assert.equal(link.rel,'noopener noreferrer');assert.equal(changed,0);panel.update({state:'completed',loginId:'other'});assert.equal(changed,0);panel.update({state:'completed',loginId:'one'});assert.equal(changed,1);assert.ok(!root.textContent.includes('opaque'));assert.equal(all(root).filter(n=>n.tag==='a').length,0);});
 test('device code clears on deactivate and snapshot waiting never restores secret',async t=>{const {root,panel}=setup(t,async(path)=>path.endsWith('snapshot')?{state:'waiting',loginId:'one'}:{type:'chatgptDeviceCode',loginId:'one',verificationUrl:'https://chatgpt.com/device',userCode:'SECRET-CODE'});await button(root,'设备码登录').click();assert.ok(root.textContent.includes('SECRET-CODE'));panel.deactivate();assert.ok(!root.textContent.includes('SECRET-CODE'));await panel.activate();assert.equal(all(root).filter(n=>n.tag==='a').length,0);assert.equal(button(root,'取消当前登录').disabled,false);});
@@ -10,3 +10,22 @@ test('redacted replay does not auto-create another login or render missing URL',
 test('logout requires explicit confirmation and declares confirmed to adapter',async t=>{const calls=[];const {root}=setup(t,async(path,body)=>{calls.push([path,body]);return {loggedOut:true};});await button(root,'退出共享账户').click();assert.deepEqual(calls,[['/api/account/logout',{confirmed:true}]]);const second=setup(t,async()=>{throw new Error('must not call');},false);await button(second.root,'退出共享账户').click();});
 test('cancel sends only current owned loginId',async t=>{const calls=[];const {root}=setup(t,async(path,body)=>{calls.push([path,body]);return path.endsWith('start')?{type:'chatgpt',loginId:'mine',authUrl:'https://chatgpt.com/login'}:{status:'canceled'};});await button(root,'网页登录').click();await button(root,'取消当前登录').click();assert.deepEqual(calls[1],['/api/account/cancel',{loginId:'mine'}]);});
 test('late response after leaving never re-displays code',async t=>{let resolve;const pending=new Promise(r=>resolve=r);const {root,panel}=setup(t,()=>pending);const run=button(root,'设备码登录').click();panel.deactivate();resolve({type:'chatgptDeviceCode',loginId:'late',verificationUrl:'https://chatgpt.com/device',userCode:'SECRET'});await run;assert.ok(!root.textContent.includes('SECRET'));});
+
+test('provider login recovers from a failed start, then refreshes the list on confirmed completion',async t=>{
+ let starts=0,updates=0;
+ const {root,panel}=setup(t,async path=>{
+  if(path==='/api/providers/login/snapshot')return {state:'failed',loginId:null};
+  assert.equal(path,'/api/providers/login/start');
+  if(++starts===1)throw new Error('引擎未连接。');
+  return {type:'chatgptDeviceCode',loginId:'two',verificationUrl:'https://chatgpt.com/device',userCode:'TEST-ONLY'};
+ },true,()=>updates++,true);
+ assert.equal(button(root,'退出共享账户'),undefined);
+ await button(root,'设备码登录').click();
+ assert.equal(button(root,'设备码登录').disabled,true);
+ await button(root,'刷新状态').click();
+ assert.equal(button(root,'设备码登录').disabled,false);
+ await button(root,'设备码登录').click();
+ assert.match(root.textContent,/TEST-ONLY/);
+ panel.update({state:'completed',loginId:'two'});
+ assert.equal(updates,1);assert.doesNotMatch(root.textContent,/TEST-ONLY/);assert.match(root.textContent,/已加入供应商列表/);
+});

@@ -5,6 +5,8 @@ retain their respective copyright, license and distribution terms.
 
 | Component | Version / scope | Use and retained notices |
 | --- | --- | --- |
+| [smol-toml](https://www.npmjs.com/package/smol-toml/v/1.9.1) | 1.9.1, vendored | Parses imported Codex and CC Switch configurations. [BSD-3-Clause license](../src/vendor/smol-toml-1.9.1/LICENSE) |
+| [OpenAI Codex generic model instructions](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/models-manager/prompt.md) | 0.169.0 and 0.173.0, unmodified | Fallback instructions for third-party models without a bundled engine entry. Both versions use the same prompt, [Apache-2.0 license](../licenses/codex-0.169.0/LICENSE) and [NOTICE](../licenses/codex-0.169.0/NOTICE). |
 | [xterm.js](https://github.com/xtermjs/xterm.js) | 6.0.0, vendored | Terminal renderer; [MIT license](../licenses/xterm/LICENSE) |
 | [@xterm/addon-fit](https://github.com/xtermjs/xterm.js/tree/f447274f430fd22513f6adbf9862d19524471c04/addons/addon-fit) | 0.11.0, vendored | Terminal resizing; [MIT license](../licenses/xterm/addon-fit-LICENSE) |
 | [jsdiff](https://github.com/kpdecker/jsdiff) | 9.0.0, minimal vendored ESM files | Applied DSH edit fragment statistics; [BSD license](../public/vendor/jsdiff/LICENSE), retained under `app/public/vendor/jsdiff` in the Windows payload |

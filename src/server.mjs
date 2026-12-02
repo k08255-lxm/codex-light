@@ -33,6 +33,15 @@ import {assertUpdateIdle,updateBlockReason,reconcileUpdateWork,UpdateReservation
 import {PluginActionService} from './plugin-actions.mjs';
 import {FileAttachmentStore,FILE_ATTACHMENT_REFERENCE_PREFIX} from './file-attachments.mjs';
 import {AccountLoginService} from './account-login.mjs';
+import {ProviderProfiles} from './provider-profiles.mjs';
+import {availableProviderModels,matchProviderModelIds,prepareProviderSave} from './provider-catalog.mjs';
+import {metadataFields} from './model-capabilities.mjs';
+import {parseProviderImport} from './provider-import.mjs';
+import {ProviderQuota} from './provider-quota.mjs';
+import {ConversationChildUsage} from './conversation-child-usage.mjs';
+import {ProviderRuntime,providerLaunchOptions,providerEngineId} from './provider-runtime.mjs';
+import {providerSessionDefaults} from './provider-models.mjs';
+import {ProviderLogin,openProviderAuthSession} from './provider-login.mjs';
 import {scanLocalCodexUsage,discoverLocalCodexUsageDirectories} from './local-usage-scan.mjs';
 import {defaultRolloutRoots,readInlineHistoryContext} from './inline-history.mjs';
 import {contextSnapshot} from '../public/context-usage.js';
@@ -124,11 +133,12 @@ publicFiles['/ui/update-indicator.js']='ui/update-indicator.js';
 publicFiles['/ui/optimistic-messages.js']='ui/optimistic-messages.js';
 for(const file of ['about-view.js','about-view.css','notifications.js'])publicFiles['/ui/'+file]='ui/'+file;
 publicFiles['/ui/storage-view.js']='ui/storage-view.js';
+for(const file of ['providers-view.js','providers-view.css','provider-quota.js','provider-model-editor.js'])publicFiles['/ui/'+file]='ui/'+file;
 for(const file of ['stat-popover.js','session-speed.js','session-usage.js','usage-range.js','mobile-about.js','question-ignores.js','effort-slider.js','effort-effects.js'])publicFiles['/ui/'+file]='ui/'+file;
 publicFiles['/ui/panel-resize.js']='ui/panel-resize.js';publicFiles['/ui/panel-resize.css']='ui/panel-resize.css';publicFiles['/project-name-dialog.js']='project-name-dialog.js';
 for(const file of ['history-auto-load.js','format.js','chart.js','stats-view.js','account-view.js','live-changes.js','views.css','paste.js','artifacts.js','agents.js','access.js','lan-view.js','tunnel-view.js','access-pairing-view.js','viewport.js','approvals-view.js','composer.js','dsh-view.js','preferences-view.js','remote-view.js','slash-menu.js','dsh-config-view.js','dsh-connection-view.js'])publicFiles['/ui/'+file]='ui/'+file;
 for(const file of ['app-confirm-dialog.js','lan-confirm-dialog.js','history-viewport.js','engine-onboarding.js','engine-onboarding.css','activity-feed.js','activity-feed.css','projects.js','project-navigation.js','project-navigation.css'])publicFiles['/'+file]=file;
-async function body(req){let data='';for await(const chunk of req){data+=chunk;if(data.length>512*1024)throw new Error('请求太大');}try{return JSON.parse(data||'{}');}catch{throw new Error('无效 JSON');}}
+async function body(req,limit=512*1024){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw new Error('请求太大');chunks.push(chunk);}try{return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw new Error('无效 JSON');}}
 export async function createServer({client,cwd='',command='codex',demo=false,port=0,reopen=false,desktop=false,desktopUpdateTransport='msi',onDesktopTheme,onDesktopKeepAwake,onDesktopPickFolder,onDesktopLaunchInstaller,desktopStateRoot,nativeStorage,storageMaintenance,storageRoot,projectStore,projectsRoot,openProjectFolder=openProjectDirectory,fileAttachmentRoot,token=randomBytes(32).toString('hex'),prReviewService,runtimeManager,appUpdateService,contextHistoryReader=readInlineHistoryContext,statisticsRoot,lanOptions,tunnelPreferenceStore,sshRelayService,dshConfigSourcesService,dshConnectionService,wslRuntimeService,wslSelectionStore:providedWslSelectionStore,engineNativeCandidate}={}){
  let runtimeSource='configured',wslCandidate=null,wslLaunch=null,runtimeStartupError=null;
  const wslRuntime=wslRuntimeService||new WslRuntime();
@@ -212,8 +222,29 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   };
   return output.thread?{...output,thread:apply(output.thread)}:{...output,data:output.data.map(apply)};
  }
- const rpc=client || (demo?new DemoClient():new RpcClient(wslLaunch?{...wslLaunch,mapRequest:params=>mapWslRequest(params,value=>wslRuntime.toLinux(value,wslCandidate)),mapResponse:value=>mapWslResponse(value,wslCandidate.distribution)}:{command,cwd:cwd||os.homedir()}));
- if(runtimeStartupError){rpc.connected=false;rpc.start=async()=>{throw runtimeStartupError;};}
+ const providerHome=wslCandidate?wslPathToHost(wslCandidate.codexHome,wslCandidate.distribution):process.env.CODEX_HOME||path.join(os.homedir(),'.codex');
+ const profiles=new ProviderProfiles({
+  root:demo||client?null:runtimeProfile?path.join(wslSelectionStore.root,'wsl-profiles',runtimeProfile):desktopState?.root||projectHistory.root,
+  runtimeId:!demo&&!client?()=>rpc.activeProfile?.id??null:null,
+  authPath:demo||client||(wslActive&&!wslCandidate)?null:path.join(providerHome,'auth.json'),
+  applyActive:(profile,commit)=>{
+   if(runtimeStartupError)throw new Error('当前运行环境不可用，请先在引擎设置中恢复连接。');
+   if(!rpc.switchProvider)throw new Error('切换供应商需要已连接的 Codex 引擎');
+   return rpc.switchProvider(profile,commit);
+  },
+ });
+ function createAuthSession(initialAuth){
+  if(demo||client||runtimeStartupError)throw new Error('请先连接本机 Codex 引擎，再开始授权。');
+  return openProviderAuthSession({command,wslCandidate,wslRuntime,initialAuth});
+ }
+ const providerLogin=new ProviderLogin({openSession:()=>createAuthSession(),saveAuth:data=>profiles.importData(data)});
+ const rpc=client || (demo?new DemoClient():new ProviderRuntime({store:profiles,assertIdle:assertProviderIdle,createAuthSession,
+  createClient:profile=>{
+   const base=wslLaunch?{...wslLaunch,mapRequest:params=>mapWslRequest(params,value=>wslRuntime.toLinux(value,wslCandidate)),mapResponse:value=>mapWslResponse(value,wslCandidate.distribution)}:{command,cwd:cwd||os.homedir()};
+   return new RpcClient(providerLaunchOptions(base,profile,{wsl:wslActive}));
+  }}));
+ if(runtimeStartupError){if(client)rpc.connected=false;rpc.start=async()=>{throw runtimeStartupError;};}
+ const providerQuota=new ProviderQuota({store:profiles,rpc,openSession:()=>createAuthSession()});
  const metadataRoot=statisticsRoot??(!demo&&!client?defaultStatisticsRoot():null);
  const ignoredQuestions=new IgnoredQuestions(metadataRoot,runtimeProfile||['native',process.env.CODEX_HOME||os.homedir()]);
  await ignoredQuestions.load();
@@ -223,22 +254,24 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   ? (wslCandidate?wslPathToHost(wslCandidate.codexHome,wslCandidate.distribution):null) : rpc.codexHome);
  const sessions=new ThreadSessions(rpc,{contextWindows,onEvent:message=>{desktopSleep?.update();broadcast(message);scheduleMobileTasks();},onThreadLoaded:result=>{statistics.thread(result?.thread,result);mobileNotifications.rememberThread(result?.thread);}});
  const threadReads=new ThreadReads();
+ const latestTurnParams=threadId=>({threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'});
  const mobileNotifications=new MobileNotificationFeed({
   isQuestionIgnored:(threadId,itemId)=>ignoredQuestions.has(threadId,itemId),
   readThread:async threadId=>(await rpc.call('thread/read',{threadId,includeTurns:false})).thread,
+  readLatestTurn:async threadId=>(await rpc.call('thread/turns/list',latestTurnParams(threadId))).data[0],
   changed:scheduleMobileTasks,
  });
  const mobileTaskStreams=new Map();
  const companionStreams=new Set();
  let companionFeedEnabled=false,preferenceWrites=0;
- let companionTurnScan=null,companionTurnDiagnostic=null;
+ let companionTurnScan=null,companionTurnDiagnostic=null,companionBaselineReady=false;
  let mobileTaskUpdate=null;
  function mobileSnapshot(details=false,companion=false){
   return mobileNotifications.snapshot({connected:rpc.connected===true&&!stopping,serverInstance:operations.serverInstance,details,companion,
     threads:sessions.snapshot().threads,requests:companion?null:new Map(availableRequests('lan').map(([id,request])=>[id,presentRequest(request)]))});
  }
  function resetCompanionTurnScan(){
-  companionTurnScan=null;companionTurnDiagnostic=null;mobileNotifications.cancelReconcile();
+  companionTurnScan=null;companionTurnDiagnostic=null;companionBaselineReady=false;mobileNotifications.cancelReconcile();
  }
  function refreshCompanionTurns(threadId){
   const available=()=>companionFeedEnabled&&companionStreams.size>0&&rpc.connected&&!stopping;
@@ -252,7 +285,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    return;
   }
   const requested=threadId===undefined?[]:[threadId];
-  const scan=companionTurnScan={pending:new Set(requested),announced:new Set(requested),diagnostic:null};
+  const scan=companionTurnScan={pending:new Set(requested),announced:new Set(requested),diagnostic:null,awaitingTurn:false};
   const current=()=>companionTurnScan===scan&&available();
   const absent=Symbol();
   async function read(method,params){
@@ -260,8 +293,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    catch(error){
     const code=error?.code,message=error?.message;
     if(code===-32600&&params.threadId&&[`thread not loaded: ${params.threadId}`,`thread not found: ${params.threadId}`].includes(message))return absent;
-    // Older engines can still contribute live events and any other supported metadata reads.
-    if(code!==-32601&&!(code===-32600&&/unknown (variant|method)/i.test(message)))scan.diagnostic??=method;
+    // Keep live events usable when a metadata method fails or is unsupported.
+    scan.diagnostic??=method;
     return null;
    }
   }
@@ -276,10 +309,13 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      const {thread}=result;
      if(thread?.id!==id){scan.diagnostic??='thread/read';return {};}
      if(thread.status?.type!=='active'||!current())return {thread};
-     const latest=await read('thread/turns/list',{threadId:id,limit:1,sortDirection:'desc',itemsView:'notLoaded'});
+     const latest=await read('thread/turns/list',latestTurnParams(id));
      if(latest===absent)return unloaded;
      if(latest&&!Array.isArray(latest.data))scan.diagnostic??='thread/turns/list';
-     return {thread,turn:latest?.data?.[0]};
+     const turn=latest?.data?.[0];
+     // Live status can advance before the current turn is present in history.
+     if(latest && (!validTaskId(turn?.id) || turn.status!=='inProgress'))scan.awaitingTurn=true;
+     return {thread,turn};
     },()=>current()&&visible(id));
    }catch{scan.diagnostic??='reconcile';}
   }
@@ -296,7 +332,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       if(!Array.isArray(result.data)){scan.diagnostic??='thread/loaded/list';break;}
       for(const id of result.data)if(visible(id))scan.pending.add(id);
       cursor=result.nextCursor;
-      if(typeof cursor!=='string'||!cursor||cursors.has(cursor))break;
+      if(typeof cursor!=='string'||!cursor)break;
+      if(cursors.has(cursor)||page===7){scan.diagnostic??='thread/loaded/list';break;}
       cursors.add(cursor);
      }
      // Recheck known turns which may have unloaded without a subscribed event.
@@ -310,7 +347,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    }catch{scan.diagnostic??='reconcile';}
    finally{
     if(companionTurnScan===scan){
-     if(current()&&companionTurnDiagnostic!==scan.diagnostic){companionTurnDiagnostic=scan.diagnostic;scheduleMobileTasks();}
+     if(current()){
+      if(threadId===undefined || scan.awaitingTurn)companionBaselineReady=!scan.diagnostic&&!scan.awaitingTurn;
+      companionTurnDiagnostic=scan.diagnostic;
+      scheduleMobileTasks();
+     }
      companionTurnScan=null;
     }
    }
@@ -320,7 +361,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   const {connected,running,finished,backgroundAgents}=mobileSnapshot(mode!=='basic',mode==='companion');
   if(mode==='companion'){
    const diagnostic=companionTurnDiagnostic;
-   return 'data: '+JSON.stringify({method:'bridge/companionTasks',params:{connected,running,backgroundAgents,...(connected&&diagnostic&&{diagnostic:{code:'COMPANION_ACTIVITY_READ_FAILED',stage:diagnostic}})}})+'\n\n';
+   return 'data: '+JSON.stringify({method:'bridge/companionTasks',params:{connected,running,backgroundAgents,...(connected&&!companionBaselineReady&&{syncing:true}),...(connected&&diagnostic&&{diagnostic:{code:'COMPANION_ACTIVITY_READ_FAILED',stage:diagnostic}})}})+'\n\n';
   }
   return 'data: '+JSON.stringify({method:'bridge/mobileTasks',params:{connected,running,finished,baseline}})+'\n\n';
  }
@@ -373,9 +414,49 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   return observedPermissionIdentity=accountIdentityKey(result);
  }
  const pricing=new PricingService({root:metadataRoot});await pricing.load();
- const statistics=new StatisticsService({pricing,root:metadataRoot});await statistics.load();
+ const recentModelDiscovery=new Map();
+ function providerCatalogSources(){
+  return {
+   codexHome:!demo&&!client?providerHome:null,
+   readNativePage:rpc.activeProfile?.kind==='api'||!rpc.connected?undefined:params=>rpc.call('model/list',params),
+   readCatalog:async()=>{if(!demo&&!client)await pricing.ensureFresh({metadata:true});return pricing.catalog;},
+  };
+ }
+ async function activateProvider(id){
+  const profile=id==null||demo?null:await profiles.resolve(id);
+  if(profile?.kind!=='api')return profiles.activate(id);
+  const incomplete=profile.models.some(model=>{
+   const known=profile.modelMetadata?.[model]??{},overrides=profile.modelMetadataOverrides?.[model]??[];
+   return metadataFields.some(field=>!Object.hasOwn(known,field)&&!overrides.includes(field)&&
+    !(field==='defaultReasoningEffort'&&known.reasoningEfforts?.length===0));
+  });
+  if(!incomplete||Date.now()-(recentModelDiscovery.get(id)??0)<300000)return profiles.activate(id);
+  assertProviderIdle();
+  // Older and share-link profiles may contain IDs only. An explicitly
+  // configured Responses service can work even when it has no /models route.
+  let metadata,warning;
+  const sources=providerCatalogSources();
+  try{({modelMetadata:metadata}=await availableProviderModels(profiles,{id,baseUrl:profile.baseUrl},fetch,sources));}
+  catch{
+   ({modelMetadata:metadata}=await matchProviderModelIds(profile.models,profile.baseUrl,sources));
+   warning='接口未返回模型列表，已保留原模型菜单。可在编辑中刷新或修正模型数据。';
+  }
+  const snapshot=await profiles.activate(id,{enrichment:{profile,modelMetadata:metadata??{}}});
+  recentModelDiscovery.set(id,Date.now());
+  if(warning)snapshot.warning=[snapshot.warning,warning].filter(Boolean).join(' ');
+  return snapshot;
+ }
+ const statistics=new StatisticsService({pricing,root:metadataRoot,getActiveProvider:()=>providerEngineId(rpc.activeProfile)??null});await statistics.load();
  const contextLive=new Map(),contextFiles=new Map(),contextReads=new Map(),timingCache=new Map();
  const contextRoots=wslActive?(wslCandidate?['sessions','archived_sessions'].map(dir=>wslPathToHost(wslCandidate.codexHome+'/'+dir,wslCandidate.distribution)):[]):defaultRolloutRoots();
+ const childUsage=new ConversationChildUsage({rpc,onChanged:threadId=>broadcast({method:'bridge/childUsageChanged',params:{threadId}}),
+  readUsage:async thread=>{
+   if(thread.path)rememberContext(contextFiles,thread.id,thread.path);
+   await readThreadContext(thread.id,true,true);
+   const entry=timingCache.get(thread.id);
+   const history=entry?.file===contextFiles.get(thread.id)?entry?.cost:null;
+   return statistics.childThreadUsage(thread.id,history?.groups,history?.through);
+  }});
  function rememberContext(map,id,value){map.delete(id);map.set(id,value);if(map.size>512)map.delete(map.keys().next().value);}
  async function readThreadContext(threadId,needTiming=false,includeCost=false){
   if(!contextFiles.has(threadId))return null;
@@ -430,7 +511,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    return statistics.quotaEstimate(account,limits,at);
   }catch(error){if(quotaEstimateRead===pending)quotaEstimateRead=null;throw error;}
  }
- function clearStatisticsAccount(){accountIdentityGeneration++;historyImages.clear();statistics.setAccount(null);accountIdentityPending=null;observedPermissionIdentity=undefined;sessionPermissions.resetAnonymous();contextLive.clear();contextFiles.clear();contextReads.clear();timingCache.clear();}
+ function clearStatisticsAccount(){accountIdentityGeneration++;childUsage.reset();historyImages.clear();statistics.setAccount(null);accountIdentityPending=null;observedPermissionIdentity=undefined;sessionPermissions.resetAnonymous();contextLive.clear();contextFiles.clear();contextReads.clear();timingCache.clear();}
  async function readStatisticsAccount(){
   if(demo||!rpc.connected)return;
   if(accountIdentityPending)return accountIdentityPending;
@@ -519,6 +600,13 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const dsh=new DshReadService(rpc);const uploads=new UploadStore();const streams=new Map();const operations=new OperationStore();const runtime=runtimeManager||new RuntimeManager({currentPath:runtimeStartupError?'':command,currentSource:runtimeSource,operations,rpc,...(process.platform==='win32'&&!client?{occupancy:windowsRuntimeOccupied}:{})});let origin;let stopping=false;let closing;let serviceShutdown;let shutdownError=null;let engineStopped=false;let reopener;let reopenError=null;let remoteEnvironment=null;const remoteClients=new Set();let remotePairing=null;let pairingTimer;let stopAutomaticUpdates;
  const desktopSleep=desktop&&onDesktopKeepAwake?new DesktopSleep({apply:onDesktopKeepAwake,sessions,streams,readDsh:(threadId,agentId)=>dsh.read({threadId,agentId,kind:'status'})}):null;
  const updateWork={rpc,sessions,terminal,dsh,operations,runtime};
+ function assertProviderIdle(){
+  const reason=rpc.connected?updateBlockReason(updateWork):null;
+  if(reason)throw Object.assign(new Error(reason),{status:409,code:'PROVIDER_BUSY'});
+  if(stopping||runtime.upgrading||storage.running||updateReservation.reserved||['starting','waiting','canceling','loggingOut'].includes(accountLogin.state)
+     ||[...sessions.entries.values()].some(entry=>entry.unpersisted))
+   throw Object.assign(new Error('请等待当前操作结束后再切换供应商。'),{status:409,code:'PROVIDER_BUSY'});
+ }
  let checkingUpdateWork=null;
  function recheckUpdateWork(requestId){
   if(!checkingUpdateWork)checkingUpdateWork=reconcileUpdateWork({...updateWork,requestId}).finally(()=>{checkingUpdateWork=null;});
@@ -555,6 +643,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    const auth=req.headers.authorization||'';const expected=`Bearer ${requestToken}`;
    if(Buffer.byteLength(auth)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(auth),Buffer.from(expected))){json(res,401,{error:'访问凭据已失效，请重新启动 GUI'});return;}
    try{
+    if(url.pathname.startsWith('/api/providers/'))requireLocalManagement(requestAccess);
     if(wslActive&&(url.pathname.startsWith('/api/dsh/config-sources/')||url.pathname.startsWith('/api/git/')&&url.pathname!=='/api/git/read')){json(res,409,{error:url.pathname.startsWith('/api/git/')?'WSL 模式暂不提供 Git 写操作；可读取状态和差异，暂存、提交和推送请在 WSL 终端操作。':'WSL 模式暂不支持编辑 Windows DSH 配置来源；可在 DSH 连接中选择 Windows DSH。',code:'WSL_UNSUPPORTED',outcome:'notExecuted'});return;}
     if(wslActive&&!wslCandidate&&url.pathname==='/api/git/read')throw Object.assign(new Error('所选 WSL 运行环境不可用，请恢复连接后读取 Git。'),{code:'WSL_RUNTIME_UNAVAILABLE',status:409,outcome:'notExecuted'});
     if(['/api/dsh/config-sources/','/api/dsh/connection/'].some(prefix=>url.pathname.startsWith(prefix))&&requestAccess!=='local'){json(res,403,{error:'DSH 配置和连接管理仅限本机',code:'LOCAL_ONLY',outcome:'notExecuted'});return;}
@@ -572,7 +661,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       if(companionFeedEnabled){subscribeTasks(res,'companion');refreshCompanionTurns();}
      }else if(url.searchParams.get('mobileTasks')==='1')subscribeTasks(res,url.searchParams.get('details')==='1'?'details':'basic');
      const heartbeat=setInterval(()=>{if(res.writableLength>4*1024*1024)res.destroy();else res.write(': keepalive\n\n');if(mobileTaskStreams.has(res))scheduleMobileTasks();if(companionStreams.has(res))refreshCompanionTurns();},15000);
-     res.once('close',()=>{streams.delete(res);mobileTaskStreams.delete(res);companionStreams.delete(res);clearInterval(heartbeat);if(requestAccess==='lan')desktopSleep?.update();});return;
+     res.once('close',()=>{streams.delete(res);mobileTaskStreams.delete(res);if(companionStreams.delete(res)&&!companionStreams.size)resetCompanionTurnScan();clearInterval(heartbeat);if(requestAccess==='lan')desktopSleep?.update();});return;
     }
     if(url.pathname==='/api/mobile/notification-state'){
      if(requestAccess!=='lan'){json(res,403,{error:'仅配对设备可读取手机通知状态',code:'LAN_ONLY'});return;}
@@ -657,7 +746,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(Number(req.headers['content-length'])>uploads.maxFile)throw new Error('单张图片不能超过 6 MiB');
      json(res,200,await uploads.add(req,{filename}));return;
     }
-    const input=await body(req);
+    const input=await body(req,url.pathname==='/api/providers/import'?9*1024*1024:undefined);
     if(url.pathname==='/api/mobile/task-target'){
      if(!validTaskId(input?.threadId)||Object.keys(input).length!==1)throw new Error('通知对话标识无效');
      json(res,200,{threadId:await mobileNotifications.routes.target(input.threadId)});return;
@@ -795,7 +884,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      json(res,200,projectListSnapshot(await projects[action](input[field],input.recent,input.select),cwd));return;
     }
     if(url.pathname==='/api/session/defaults'){
-     json(res,200,await sessionDefaults.read(input));return;
+     const profile=rpc.activeProfile;
+     json(res,200,providerSessionDefaults(profile,await sessionDefaults.read(input)));return;
     }
     if(url.pathname==='/api/thread/context'){
      if(!input||Object.keys(input).join(',')!=='threadId'||typeof input.threadId!=='string'||!input.threadId||input.threadId.length>256||/[\x00-\x20\x7f]/.test(input.threadId))throw new Error('上下文用量参数无效');
@@ -912,9 +1002,40 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('插件参数无效');if(demo)throw new Error('演示模式不修改真实插件');
      const {requestId,...params}=input;json(res,200,await operations.execute(requestId,'plugin/apply',params,()=>pluginActions.apply(params,{allowToggle:requestAccess==='local'})));return;
     }
+    if(url.pathname.startsWith('/api/providers/')){
+     const action=url.pathname.slice('/api/providers/'.length);
+     if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('供应商操作参数无效');
+     const fields=Object.keys(input).sort().join(',');
+     let result;
+     if(action==='list'&&!fields){
+      result=await profiles.list();
+      if(!demo&&!rpc.activeProfile&&rpc.connected&&!result.profiles.some(row=>row.currentLogin)){
+       // A keyring-backed login has no auth.json to copy. The native profile
+       // still represents that account and the engine can report its identity.
+       try{
+        const {account}=await rpc.call('account/read',{refreshToken:false});
+        if(account?.type==='chatgpt')result.defaultAccount={email:account.email??null,planType:account.planType??null};
+       }catch{result.warning??='暂时无法读取本机登录信息。';}
+      }
+     }
+     else if(action==='save')result=await profiles.save(await prepareProviderSave(profiles,input,providerCatalogSources()));
+     else if(action==='models')result=await availableProviderModels(profiles,input,fetch,providerCatalogSources());
+     else if(action==='quota'&&fields==='id')result=await providerQuota.read(input.id);
+     else if(action==='activate'&&fields==='id')result=await activateProvider(input.id);
+     else if(action==='remove'&&fields==='id')result=await profiles.remove(input.id);
+     else if(action==='import'&&fields==='data')result=await profiles.importData(parseProviderImport(input.data));
+     else if(action==='export'&&fields==='confirmed'&&input.confirmed===true)result=await profiles.exportData();
+     else if(action==='login/start')result=await providerLogin.start(input);
+     else if(action==='login/cancel')result=await providerLogin.cancel(input);
+     else if(action==='login/snapshot'&&!fields)result=providerLogin.snapshot();
+     else throw new Error('供应商操作参数无效');
+     if(['save','import','remove'].includes(action))recentModelDiscovery.clear();
+     json(res,200,result);return;
+    }
     if(url.pathname.startsWith('/api/account/')){
      requireLocalManagement(requestAccess);
      const action=url.pathname.slice('/api/account/'.length);if(!['start','cancel','logout','snapshot'].includes(action))throw new Error('未知账号操作');
+     if(action!=='snapshot'&&rpc.activeProfile)throw new Error('当前正在使用已保存的供应商。请在供应商页面管理账号，或先切换到本机配置。');
      if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('账号参数无效');if(demo)throw new Error('演示模式不更改真实账号');
      if(action==='snapshot'){if(Object.keys(input).length)throw new Error('账号参数无效');json(res,200,accountLogin.snapshot());return;}
      const {requestId,...params}=input;const result=await operations.execute(requestId,`account/${action}`,params,()=>accountLogin[action](params));
@@ -958,7 +1079,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      }
      if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请重新打开对话。');
      const entry=timingCache.get(input.threadId),cost=entry?.file===contextFiles.get(input.threadId)?entry?.cost:null;
-     json(res,200,statistics.sessionCost(input.threadId,cost?.groups,cost?.through));return;
+     const own=statistics.sessionCost(input.threadId,cost?.groups,cost?.through);
+     const children=await childUsage.read(input.threadId);
+     if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请重新打开对话。');
+     const usd=children.usd==null?own.usd:(own.usd??0)+children.usd;
+     json(res,200,{...own,usd,coveredTokens:own.coveredTokens+children.coveredTokens,partial:own.partial||children.partial||(children.usd!=null&&own.usd==null),childUsage:children});return;
     }
     if(url.pathname==='/api/statistics/turns'){
      const result=statistics.turnUsage(input);
@@ -1120,6 +1245,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       const forward=()=>input.method==='thread/summary'?titleSummary.summarizeSavedThread(currentThread):sessions.call(input.method,effective);
       const output=input.method==='thread/list'?await threadList.http(req,res,params):MUTATING_METHODS.has(input.method)?await threadList.mutate(forward):await forward();statistics.acknowledge(input.method,effective,output);if(output?.thread){artifacts.bindThread(output.thread);files.bindThread(output.thread);}
       if(identityGeneration===accountIdentityGeneration){
+       if(output?.thread)childUsage.remember(output.thread);
+       if(input.method==='account/rateLimitResetCredit/consume')providerQuota.invalidate();
        if(input.method==='thread/list'&&!params.archived)for(const thread of output?.data||[])mobileNotifications.rememberThread(thread,true);
        else if(output?.thread)mobileNotifications.rememberThread(output.thread,['thread/start','thread/fork'].includes(input.method));
       }
@@ -1239,10 +1366,12 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }
  function broadcast(message,{localOnly=false}={}){localOnly=localOnly||localManagement(message.method);const exposed=message.id!==undefined&&typeof message.method==='string'?presentRequest(message):message;const event=`data: ${JSON.stringify(exposed)}\n\n`;for(const [res,access] of streams){if(res.destroyed){streams.delete(res);continue;}if(localOnly&&access!=='local')continue;if(res.writableLength>4*1024*1024){streams.delete(res);res.destroy();}else res.write(event);}}
  function resetThreadReads(){threadReads.reset();resetCompanionTurnScan();mobileNotifications.reset();broadcast({method:'bridge/threadReads',params:threadReads.snapshot()});refreshCompanionTurns();}
+ providerLogin.on('event',event=>broadcast(event,{localOnly:true}));
  accountLogin.on('event',event=>{if(['starting','loggingOut','completed','loggedOut','unknown','closed'].includes(event.params.state))clearStatisticsAccount();if(['completed','failed','canceled','loggedOut','unknown','closed'].includes(event.params.state)){for(const entry of operations.entries.values())if(entry.method==='account/start'&&entry.result){delete entry.result.authUrl;delete entry.result.verificationUrl;delete entry.result.userCode;entry.result.redacted=true;}}broadcast(event);if(event.params.state==='loggedOut')resetThreadReads();});
  terminal.on('event',broadcast);
  function clearDsh(){desktopSleep?.clearChildren();dsh.clear().then(()=>{dshResetError=null;},error=>{dshResetError=error?.message||'子代理读取会话清理失败';});}
  rpc.on('event',message=>{
+  if(message.method==='bridge/providerChanged'){resetThreadReads();quotaEstimateRead=null;}
   if(titleSummary.observe(message))return;
   if(message.method==='account/updated'||(message.method==='bridge/status'&&message.params?.connected===false))clearStatisticsAccount();
   const threadId=message.params?.threadId||message.params?.thread?.id;
@@ -1253,6 +1382,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    contextReads.delete(threadId);
   }
   if(threadId&&dsh.isReaderThread(threadId))return;
+  childUsage.observe(message);
+  if(['account/updated','account/rateLimits/updated','bridge/providerChanged'].includes(message.method))providerQuota.invalidate();
   if(message.method==='account/login/completed'&&message.params?.success===true){resetThreadReads();pluginActions.clear();}
   threadReads.observe(message);
   mobileNotifications.observe(message);
@@ -1321,7 +1452,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   for(const timer of loginTimers)clearTimeout(timer);loginTimers.clear();usageScan?.abort();clearPairing();
   const stopEngine=(async()=>{try{await Promise.all([sessions.close(),dsh.close(),titleSummary.close()]);}finally{await rpc.close();engineStopped=true;}})();
   const closeTunnel=async()=>{await tunnel.close();await tunnelQueue;await sshRelay?.close();};
-  serviceShutdown=Promise.all([lan.close(),closeTunnel(),terminal.close(),accountLogin.close(),Promise.resolve(runtime.close?.()),Promise.resolve(appUpdates.close?.()),stopEngine]).then(async()=>{
+  serviceShutdown=Promise.all([lan.close(),closeTunnel(),terminal.close(),accountLogin.close(),providerLogin.close(),providerQuota.close(),Promise.resolve(runtime.close?.()),Promise.resolve(appUpdates.close?.()),stopEngine]).then(async()=>{
    await automaticStartup;await runtimeAutomation?.queue;await usageScanPromise?.catch(()=>{});
    await Promise.all([uploads.close(),fileUploads.close(),statistics.close(),pricing.close(),artifacts.close(),files.close()]);
    await desktopState?.queue;await projects.queue;

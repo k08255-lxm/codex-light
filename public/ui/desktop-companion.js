@@ -1,9 +1,12 @@
 /** Only confirmed root thread IDs, short titles and aggregate activity reach the desktop. */
 export function createDesktopCompanion(post) {
   const state = { character: 'off', size: 100, alwaysOnTop:true, dark: false, reducedMotion: false, connected: false,
-    running: 0, agents: 0, tasks: [], phase: 'work', questions: 0, approvals: 0, quota: [], stale: false };
+    running: 0, agents: 0, tasks: [], phase: 'work', activityStatus: 'checking', questions: 0, approvals: 0, quota: [], stale: false };
   let names = new Map(), activities = [], backgroundAgents = 0;
   let queued = false, previous = '';
+  function resetActivity() {
+    activities=[]; backgroundAgents=0; state.activityStatus='checking';
+  }
   function update(change) {
     Object.assign(state, change);
     if (!post || queued || (state.character === 'off' && !previous)) return;
@@ -37,18 +40,23 @@ export function createDesktopCompanion(post) {
   }
   return {
     appearance(character, {theme, reducedMotion}, size, alwaysOnTop=true) {
+      if (character==='off' && state.character!=='off') {
+        resetActivity();
+        syncTasks(state.connected);
+      }
       update({character, size, alwaysOnTop, dark: theme === 'dark', reducedMotion});
     },
     tasks(connected, titles) {
       if (!post) return;
       names = titles;
-      if (!connected && state.connected) {activities = []; backgroundAgents=0;}
+      if (!connected && state.connected) resetActivity();
       syncTasks(connected);
     },
     activity(snapshot) {
       // SSE can deliver its initial snapshot before the main UI marks the engine connected.
       activities = snapshot?.connected && Array.isArray(snapshot.running) ? snapshot.running : [];
       backgroundAgents = snapshot?.connected && Number.isSafeInteger(snapshot.backgroundAgents) && snapshot.backgroundAgents>0 ? snapshot.backgroundAgents : 0;
+      state.activityStatus = !snapshot?.connected ? 'checking' : snapshot.diagnostic ? 'unavailable' : snapshot.syncing ? 'checking' : 'ready';
       syncTasks(state.connected);
     },
     pending(questions, approvals) {

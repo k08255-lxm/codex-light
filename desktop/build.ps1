@@ -130,6 +130,7 @@ if ($SelfContained) {
 }
 $licenses = Join-Path $out 'licenses'
 New-Item -ItemType Directory -Path $licenses | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'licenses/codex-0.169.0') -Destination $licenses -Recurse -ErrorAction Stop
 $bridgeLicenses=Join-Path $licenses 'dsh-bridge'
 New-Item -ItemType Directory -Path $bridgeLicenses | Out-Null
 Copy-Item -LiteralPath (Join-Path $bridge 'LICENSE') -Destination (Join-Path $bridgeLicenses 'Bridge-MIT-LICENSE.txt')

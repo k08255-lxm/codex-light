@@ -313,7 +313,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     kpis.replaceChildren(
       kpi('tokens', 'Tokens', compact(t.totalTokens), io, `总计 ${integer(t.totalTokens)} tokens · 输入 ${integer(t.inputTokens)}（含缓存）· 输出 ${integer(t.outputTokens)}`),
       kpi('turns', '回合', integer(t.turnCount), `${integer(t.requestCount)} 次已计量请求 · ${integer(t.submissionCount)} 次提交`, '每次模型请求返回用量后计入；同一回合可以有多次请求。'),
-      kpi('cost', '费用', usd(t.estimatedCost?.usd), t.estimatedCost?.usd!=null&&!t.estimatedCost.complete?'部分记录小计':'USD', '按模型单价计算，展开明细可查看用量与小计'),
+      kpi('cost', '费用', usd(t.estimatedCost?.usd), t.estimatedCost?.usd!=null&&!t.estimatedCost.complete?'部分记录小计':'USD', '按模型和记录的速度档位估算，可在费用明细查看参考单价。'),
       kpi('cache', '缓存命中', percent(t.cacheHitRate,1), `缓存 ${compact(t.cachedInputTokens)} / 输入 ${compact(t.inputTokens)}`, '缓存输入 ÷ 输入'),
     );
   }
@@ -415,10 +415,16 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     if(!detail){
       nodes.push(el(document,'p','',costCoverage(cost)));
     }else{
+      if(cost?.tierPricingNote){
+        const factor=Number.isFinite(cost.speedMultiplier)?' 相当于标准档的 '+cost.speedMultiplier.toLocaleString('zh-CN',{maximumFractionDigits:3})+' 倍。':'';
+        nodes.push(el(document,'p','',cost.tierPricingNote+factor));
+        if(row.account?.type==='chatgpt'&&cost.speedMultiplier)nodes.push(el(document,'p','','此处显示 API 参考金额。订阅额度的实际用量可在账号页查看。'));
+      }
       const parts=el(document,'dl','cost-parts');
       for(const part of cost?.components||[]){
         if(part.tokens==null&&part.usd==null)continue;
-        const label=el(document,'dt','',COST_PARTS[part.kind]||part.kind);
+        const tier={fast:'Fast',priority:'Fast',ultrafast:'Ultrafast',default:'标准'}[part.serviceTier];
+        const label=el(document,'dt','',(COST_PARTS[part.kind]||part.kind)+(tier?' · '+tier:''));
         label.append(el(document,'small','',`${compact(part.tokens)} tok × ${usd(part.pricePerMillion)} / M`));
         if(part.tokens!=null)label.title=integer(part.tokens)+' tokens';
         parts.append(label,el(document,'dd','',usd(part.usd)));
