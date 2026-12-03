@@ -1446,11 +1446,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  void tunnel.restore();
  if(reopen){try{reopener=await createReopener({url:`${origin}/#token=${token}`,serverInstance:operations.serverInstance});}catch{reopenError='安全重开通道不可用；关闭窗口后请恢复原窗口，不会通过不安全方式返回访问令牌';}}
  function reportShutdownFailure(error){shutdownError={code:error.code||'SHUTDOWN_FAILED',message:'本地服务关闭失败，不能确认所有资源已释放'};broadcast({method:'bridge/shutdown',params:{state:'failed',...shutdownError,engineStopped}});}
- function shutdownServices(){
+ function shutdownServices(options){
   if(serviceShutdown)return serviceShutdown;
   stopping=true;desktopSleep?.close();stopAutomaticUpdates?.();stopNodeUpdates?.();runtimeAutomation?.close();dshWakeup?.close();configSettings.clear();gitActions.plans.clear();pluginActions.clear();
   for(const timer of loginTimers)clearTimeout(timer);loginTimers.clear();usageScan?.abort();clearPairing();
-  const stopEngine=(async()=>{try{await Promise.all([sessions.close(),dsh.close(),titleSummary.close()]);}finally{await rpc.close();engineStopped=true;}})();
+  const stopEngine=(async()=>{try{await Promise.all([sessions.close(),dsh.close(),titleSummary.close()]);}finally{await rpc.close(options);engineStopped=true;}})();
   const closeTunnel=async()=>{await tunnel.close();await tunnelQueue;await sshRelay?.close();};
   serviceShutdown=Promise.all([lan.close(),closeTunnel(),terminal.close(),accountLogin.close(),providerLogin.close(),providerQuota.close(),Promise.resolve(runtime.close?.()),Promise.resolve(appUpdates.close?.()),stopEngine]).then(async()=>{
    await automaticStartup;await runtimeAutomation?.queue;await usageScanPromise?.catch(()=>{});
@@ -1461,9 +1461,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   }).catch(error=>{reportShutdownFailure(error);throw error;});
   return serviceShutdown;
  }
- function close(){
+ function close(options){
   if(closing)return closing;
-  const stopped=shutdownServices();
+  const stopped=shutdownServices(options);
   for(const res of streams.keys())res.end();streams.clear();server.closeAllConnections();
   closing=Promise.all([stopped,new Promise(resolve=>server.close(resolve)),Promise.resolve(reopener?.close())]);return closing;
  }

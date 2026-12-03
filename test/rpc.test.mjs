@@ -1,6 +1,17 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {RpcClient} from '../src/rpc.mjs';import {fileURLToPath} from 'node:url';
 import {EventEmitter} from 'node:events';
 const make=opts=>new RpcClient({command:process.execPath,args:[fileURLToPath(new URL('./fake-app-server.mjs',import.meta.url))],...opts});
+test('update shutdown waits for engine cleanup after EOF and rejects an abnormal exit',async()=>{
+ for(const exitCode of [0,7]){
+  const client=make({closeTimeout:5,args:[fileURLToPath(new URL('./fake-app-server.mjs',import.meta.url)),'--slow-exit',String(exitCode)]});
+  await client.start();
+  const closing=client.close({forUpdate:true});
+  if(exitCode===0)await closing;
+  else await assert.rejects(closing,{code:'CHILD_CLOSE_FAILED'});
+  assert.equal(client.child.exitCode,exitCode);
+  assert.equal(client.child.killed,false);
+ }
+});
 test('an oversized history reply releases only its request and the next protocol line remains readable',()=>{
  const client=make();let rejected,delivered;
  client.pending.set(11,{method:'thread/items/list',reject:error=>{rejected=error;client.pending.delete(11);}});

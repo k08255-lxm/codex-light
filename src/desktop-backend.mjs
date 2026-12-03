@@ -32,18 +32,19 @@ function pickFolder(){
   process.stdout.write(JSON.stringify({type:'pickFolder',requestId})+'\n');
  });
 }
-async function shutdown(){
+async function shutdown(forUpdate=false){
  if(stopping)return;stopping=true;clearTimeout(timer);
  installers.close();storageBridge.close();
  if(pendingFolder){const pending=pendingFolder;pendingFolder=undefined;clearTimeout(pending.timeout);pending.reject(new Error('桌面宿主已关闭文件夹选择'));}
  let exitCode=0;
- try{if(app)await app.close();}catch(error){exitCode=1;process.stderr.write(JSON.stringify({type:'shutdownError',code:/^[A-Z0-9_]+$/.test(error?.code)?error.code:'SHUTDOWN_FAILED'})+'\n');}finally{lines.close();process.exit(exitCode);}
+ try{if(app)await app.close({forUpdate});}catch(error){exitCode=1;process.stderr.write(JSON.stringify({type:'shutdownError',code:/^[A-Z0-9_]+$/.test(error?.code)?error.code:'SHUTDOWN_FAILED'})+'\n');}finally{lines.close();process.exit(exitCode);}
 }
 lines.on('line',async line=>{
  // JSON escaping can expand a 4096-character native path to six bytes per character.
  if(line.length>32768)return shutdown();
  let message;try{message=JSON.parse(line);}catch{return shutdown();}
  if(exact(message,['action'])&&message.action==='shutdown')return shutdown();
+ if(exact(message,['action'])&&message.action==='shutdownForUpdate')return shutdown(true);
  try{if(installers.receive(message)||storageBridge.receive(message))return;}catch{return shutdown();}
  if(message?.action==='referenceFile'){
   if(!app||!exact(message,['action','requestId','path','mime'])||!uuid(message.requestId)||typeof message.path!=='string'||message.path.length>4096||!isAbsolute(message.path)||typeof message.mime!=='string')return shutdown();

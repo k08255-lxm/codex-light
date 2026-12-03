@@ -234,9 +234,9 @@ export class ProviderRuntime extends EventEmitter {
       if (candidate) await this.retire(candidate);
     }
   }
-  async retire(entry) {
+  async retire(entry,options) {
     entry.rpc.off('event',entry.observe);
-    try {await entry.rpc.close();} finally {await entry.closeCatalog?.();}
+    try {await entry.rpc.close(options);} finally {await entry.closeCatalog?.();}
   }
   async refresh(entry,previousAccountId) {
     const profile=entry.profile;
@@ -456,12 +456,12 @@ export class ProviderRuntime extends EventEmitter {
     return this.current.rpc.respond(...args);
   }
   supportsTurnFork(...args) { return this.current?.rpc.supportsTurnFork?.(...args); }
-  async close() {
+  async close(options) {
     this.closed=true;
     try {await this.transition;} catch{/* A failed transition keeps its prior client. */}
     const entry=this.current;
     this.current=null;
     if(entry?.refresh) await entry.refresh.catch(()=>{});
-    if (entry) await this.retire(entry);
+    if (entry) await this.retire(entry,options);
   }
 }

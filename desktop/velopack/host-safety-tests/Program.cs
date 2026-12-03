@@ -21,7 +21,7 @@ using(var stage=new VelopackApplyLauncher.StagedApply(path,Process.GetCurrentPro
 }
 var source=File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../MainWindow.cs")));
 var start=source.IndexOf(" async Task QuitForVerifiedUpdateAsync",StringComparison.Ordinal);var end=source.IndexOf(" async Task WriteHostAsync",start,StringComparison.Ordinal);var quit=source[start..end];
-Check(quit.Contains("while(job!=null&&!job.IsEmpty"),"descendant drain required");Check(quit.IndexOf("job=null",StringComparison.Ordinal)<quit.IndexOf("staged.Commit()",StringComparison.Ordinal),"empty job disposed before commit");Check(quit.Contains("staged.Cancel()"),"failed shutdown cancels worker");Check(source.Contains("!updateShutdownAttempted&&stopTask==null"),"Exited auto-kill disarmed during update");Check(source.Contains("!IsDisposed&&!updateShutdownAttempted"),"EOF auto-kill disarmed during update");
+Check(quit.Contains("if(!job.IsEmpty)throw"),"descendant drain required");Check(quit.IndexOf("job=null",StringComparison.Ordinal)<quit.IndexOf("staged.Commit()",StringComparison.Ordinal),"empty job disposed before commit");Check(quit.Contains("staged?.Cancel(reason)"),"failed handoff records its cause and cancels worker");Check(source.Contains("!updateShutdownAttempted&&stopTask==null"),"Exited auto-kill disarmed during update");Check(source.Contains("!IsDisposed&&!updateShutdownAttempted"),"EOF auto-kill disarmed during update");
 Console.WriteLine($"PASS {checks} host safety checks; no app/backend/task process started. Fixtures: {root}");
 namespace CodexLight.Desktop {
  internal sealed class AppUpdateLaunchUnknownException:Exception{}

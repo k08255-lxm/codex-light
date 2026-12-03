@@ -165,24 +165,36 @@ export class RpcClient extends EventEmitter {
     for(const request of this.requests.values())this.emit('event',{method:'serverRequest/resolved',params:{requestId:request.id,threadId:serverRequestThread(request)}});this.requests.clear();
     this.emit('event',{method:'bridge/status',params:{connected:false,error:error.message}});
   }
-  terminate() {
+  terminate({forUpdate=false}={}) {
     if(this.termination)return this.termination;
     const child=this.child;
-    if(!child?.pid || child.exitCode!==null || child.signalCode) return Promise.resolve();
+    if(!child?.pid) return Promise.resolve();
+    const exitResult=(code,signal)=>forUpdate&&(code!==0||signal)
+      ?Promise.reject(failure('Codex 引擎未正常退出，已停止更新','CHILD_CLOSE_FAILED'))
+      :Promise.resolve();
+    if(child.exitCode!==null || child.signalCode)return exitResult(child.exitCode,child.signalCode);
     this.termination=new Promise((resolve,reject)=>{
       let escalation,deadline;
-      const done=()=>{clearTimeout(grace);clearTimeout(escalation);clearTimeout(deadline);resolve();};
+      const done=(code,signal)=>{
+        clearTimeout(grace);clearTimeout(escalation);clearTimeout(deadline);
+        resolve(exitResult(code,signal));
+      };
       child.once('exit',done);
-      const grace=setTimeout(()=>{
+      // During update the desktop owns the deadline. Let the engine reap its
+      // tools after EOF instead of killing their parent mid-cleanup on Windows.
+      const grace=forUpdate?null:setTimeout(()=>{
         child.kill();
         escalation=setTimeout(()=>{
           child.kill('SIGKILL');
           deadline=setTimeout(()=>{child.removeListener('exit',done);reject(failure('本应用的 Codex 进程尚未退出，无法确认会话已释放','CHILD_CLOSE_FAILED'));},this.closeTimeout);
         },this.closeTimeout);
       },this.closeTimeout);
-      try { child.stdin.end(); } catch { child.kill(); }
+      try { child.stdin.end(); } catch (error) {
+        if(forUpdate){child.removeListener('exit',done);reject(error);}
+        else child.kill();
+      }
     });
     return this.termination;
   }
-  async close(){this.fail(failure('GUI 已关闭 Codex 连接','CLIENT_CLOSED'));await this.terminate();}
+  async close(options){this.fail(failure('GUI 已关闭 Codex 连接','CLIENT_CLOSED'));await this.terminate(options);}
 }

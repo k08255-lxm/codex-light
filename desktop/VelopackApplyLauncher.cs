@@ -25,7 +25,7 @@ internal static class VelopackApplyLauncher {
  }
  internal sealed class StagedApply : IDisposable {
   readonly string receipt,hash;readonly int parentPid;readonly DateTime parentStartUtc;readonly Process worker;
-  bool committed,disposed;
+  bool committed,cancelRequested,disposed;
   internal StagedApply(string receipt,Process worker,string hash,int parentPid,DateTime parentStartUtc){this.receipt=receipt;this.worker=worker;this.hash=hash;this.parentPid=parentPid;this.parentStartUtc=parentStartUtc;}
   static void Plain(string path){for(string? p=path;p!=null;p=Path.GetDirectoryName(p))if((File.Exists(p)||Directory.Exists(p))&&(File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new IOException("Unsafe worker handshake.");}
   internal async Task WaitForReadyAsync(){
@@ -45,10 +45,24 @@ internal static class VelopackApplyLauncher {
    }
    throw new TimeoutException("Update worker readiness timed out.");
   }
-  internal void Commit(){if(disposed||committed||worker.HasExited||File.Exists(receipt+".cancel")||File.Exists(receipt+".result.json"))throw new IOException("Update worker is no longer ready.");WriteMarker(receipt+".commit");committed=true;}
-  internal void Cancel(){if(disposed)return;WriteMarker(receipt+".cancel");committed=false;}
-  static void WriteMarker(string path){Plain(path);try{using var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read);stream.WriteByte(1);stream.Flush(true);}catch(IOException)when(File.Exists(path)){Plain(path);}}
-  public void Dispose(){if(disposed)return;try{if(!committed)Cancel();}finally{disposed=true;worker.Dispose();}}
+  internal void Commit(){
+   if(disposed||committed||cancelRequested||worker.HasExited||File.Exists(receipt+".cancel")||File.Exists(receipt+".result.json"))throw new IOException("Update worker is no longer ready.");
+   WriteMarker(receipt+".commit");committed=true;
+  }
+  internal void Cancel(string? reason=null){
+   if(disposed||cancelRequested)return;
+   cancelRequested=true;
+   WriteMarker(receipt+".cancel",reason);
+  }
+  static void WriteMarker(string path,string? reason=null){
+   Plain(path);string temporary=path+".tmp";
+   using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+    if(reason==null)stream.WriteByte(1);else stream.Write(System.Text.Encoding.UTF8.GetBytes(reason));
+    stream.Flush(true);
+   }
+   File.Move(temporary,path);
+  }
+  public void Dispose(){if(disposed)return;try{if(!committed&&!cancelRequested)Cancel();}finally{disposed=true;worker.Dispose();}}
 
  }
 }

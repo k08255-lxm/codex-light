@@ -27,6 +27,7 @@ internal sealed class MainWindow : CaptionWindow {
  Task? stopTask;
  string startupStage="检测运行环境";
  readonly WindowPlacementController placement;
+ internal bool ReopenRequested {get;private set;}
  public MainWindow(bool demo){this.demo=demo;taskbarBadge=new(this);companion=new(this,OpenFromCompanion,RequestCompanionSize);Text="码舱 CodeCang";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Size=new Size(1257,945);MinimumSize=new Size(800,600);Controls.Add(view);Controls.Add(loading);placement=new WindowPlacementController(this,WindowPlacementStore.ForCurrentUser());Shown+=async(_,_)=>await StartAsync();FormClosing+=OnClosing;}
  protected override void OnLoad(EventArgs e){base.OnLoad(e);placement.Restore();try{ShowTray();}catch{DisposeTray();ShowTrayFailure();}}
  protected override void OnMove(EventArgs e){base.OnMove(e);placement?.Capture();}
@@ -356,38 +357,72 @@ internal sealed class MainWindow : CaptionWindow {
   string? error=null;
   bool velo=installerPath.EndsWith(".nupkg",StringComparison.OrdinalIgnoreCase);
   VelopackApplyLauncher.StagedApply? staged=null;
-  try{if(velo)staged=await Task.Run(()=>VelopackApplyLauncher.StageAsync(installerPath,sha256));else await Task.Run(()=>AppUpdateLauncher.Launch(installerPath,sha256));}
+  Task<VelopackApplyLauncher.StagedApply> StagePackage()=>Task.Run(()=>VelopackApplyLauncher.StageAsync(installerPath,sha256));
+  try{if(velo)staged=await StagePackage();else await Task.Run(()=>AppUpdateLauncher.Launch(installerPath,sha256));}
   catch(AppUpdateLaunchUnknownException){error="APP_UPDATE_LAUNCH_UNKNOWN";}
   catch{error="APP_UPDATE_NOT_EXECUTED";}
   // Success here means worker validated and acknowledged readiness, not that an update applied.
   try{
    await WriteHostAsync(JsonSerializer.Serialize(new{action="installerLaunched",requestId,error}));
-   if(staged!=null){var apply=staged;BeginInvoke((Action)(async()=>await QuitForVerifiedUpdateAsync(apply)));}
+   if(staged!=null){var apply=staged;BeginInvoke((Action)(async()=>await QuitForVerifiedUpdateAsync(apply,StagePackage)));}
   }catch{staged?.Dispose();throw;}
  }
- async Task QuitForVerifiedUpdateAsync(VelopackApplyLauncher.StagedApply staged){
-  using(staged){
-   if(closing)return;
-   closing=true;updateShutdownAttempted=true;Enabled=false;
+ async Task QuitForVerifiedUpdateAsync(VelopackApplyLauncher.StagedApply? staged,Func<Task<VelopackApplyLauncher.StagedApply>> stagePackage){
+  if(closing){staged?.Dispose();return;}
+  closing=true;updateShutdownAttempted=true;
+  placement.Capture();placement.Save();Hide();companion.Dispose();
+  // Send EOF once. Choosing to wait keeps the same graceful shutdown in flight.
+  Task shutdown=GracefulShutdownAsync(forUpdate:true);
+  bool endRemaining=false,drained=false;
+  while(true){
+   string phase="准备更新程序";
    try{
-    // Do not use normal StopBackendAsync/ReleaseBackend: they intentionally force-stop jobs.
-    await GracefulShutdownAsync().WaitAsync(TimeSpan.FromSeconds(30));
-    if(backend!=null&&!backend.HasExited)throw new IOException("Backend still running.");
-    var deadline=DateTime.UtcNow.AddSeconds(30);
-    while(job!=null&&!job.IsEmpty&&DateTime.UtcNow<deadline)await Task.Delay(100);
-    if(job!=null&&!job.IsEmpty)throw new IOException("Backend descendant job did not drain.");
-    // Only a proven-empty job may be closed. Dispose can no longer terminate descendants.
-    job?.Dispose();job=null;backend?.Dispose();backend=null;
-    staged.Commit(); // Worker still requires this exact GUI process to exit; cancellation wins.
-    allowClose=true;Close();
-   }catch{
-    try{staged.Cancel();}catch{}
-    closing=false;Enabled=true;
-    // Shutdown may have closed stdin; keep automatic EOF/Exited cleanup disarmed.
-    // There is no Close/Dispose/force-stop fallback on update failure.
-    MessageBox.Show(this,"后台或其子任务未能安全退出，更新已取消，未强制结束任务。请检查任务后手动重新启动应用。","码舱 CodeCang",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+    // Each retry revalidates the same cached bytes and obtains a new readiness
+    // receipt. A user can leave the decision open longer than the worker lease.
+    staged??=await stagePackage();
+    if(!drained){
+     phase="本地后台退出";
+     if(job==null)throw new IOException("无法确认后台进程状态。");
+     if(endRemaining){
+      if(!job.IsEmpty)job.EndRemainingProcesses();
+     }else{
+      await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
+      if(backend?.ExitCode!=0)throw new IOException("后台未确认正常退出。");
+     }
+     phase="后台子进程退出";
+     var drain=Stopwatch.StartNew();
+     while(!job.IsEmpty&&drain.Elapsed<TimeSpan.FromSeconds(30))await Task.Delay(100);
+     if(!job.IsEmpty)throw new TimeoutException();
+     if(endRemaining){
+      // The job is proven empty. Observe any pipe error caused by the requested exit.
+      try{await shutdown.WaitAsync(TimeSpan.FromSeconds(5));}catch(IOException){}catch(InvalidOperationException){}
+     }
+     job.Dispose();job=null;backend?.Dispose();backend=null;drained=true;
+    }
+    phase="交接安装程序";
+    staged.Commit();
+    break;
+   }catch(Exception error){
+    bool shutdownBlocked=phase is "本地后台退出" or "后台子进程退出";
+    string reason=error is TimeoutException?$"等待{phase}超时。":$"{phase}失败（{error.GetType().Name}，0x{error.HResult:X8}）。";
+    if(shutdownBlocked&&backend is {HasExited:true} stopped&&stopped.ExitCode!=0)reason=$"本地后台退出时报告错误，退出码 {stopped.ExitCode}。";
+    try{staged?.Cancel(reason);}
+    catch(Exception e)when(e is IOException or UnauthorizedAccessException){reason+=" 更新程序未收到取消回执。";}
+    staged?.Dispose();staged=null;
+    bool remaining=shutdownBlocked&&job is {IsEmpty:false};
+    var install=new TaskDialogButton(remaining?"结束剩余进程并安装":"继续安装");
+    var wait=new TaskDialogButton("继续等待");
+    var cancel=new TaskDialogButton("取消更新并重新打开码舱");
+    var page=new TaskDialogPage{Caption="码舱 CodeCang",Heading="更新尚未安装",Icon=TaskDialogIcon.Warning,
+     Text=reason+"\n\n"+(remaining?"继续等待会在后台退出后自动安装。结束进程或重启码舱会停止本次码舱的剩余工作。":"继续安装会重新校验已下载的更新包。")};
+    page.Buttons.Add(install);if(remaining)page.Buttons.Add(wait);page.Buttons.Add(cancel);
+    page.DefaultButton=remaining?wait:install;
+    var choice=TaskDialog.ShowDialog(page);
+    if(choice==cancel){ReopenRequested=true;closing=false;exitRequested=true;Close();return;}
+    endRemaining=shutdownBlocked&&choice==install;
    }
   }
+  staged.Dispose();allowClose=true;Close();
  }
  async Task WriteHostAsync(string message){
   await hostWrites.WaitAsync();
@@ -490,9 +525,10 @@ internal sealed class MainWindow : CaptionWindow {
   try{await GracefulShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5));}catch{}
   ReleaseBackend();
  }
- async Task GracefulShutdownAsync(){
+ async Task GracefulShutdownAsync(bool forUpdate=false){
   var process=backend;if(process==null||process.HasExited)return;
-  await WriteHostAsync("{\"action\":\"shutdown\"}");process.StandardInput.Close();await process.WaitForExitAsync();
+  await WriteHostAsync(forUpdate?"{\"action\":\"shutdownForUpdate\"}":"{\"action\":\"shutdown\"}");
+  process.StandardInput.Close();await process.WaitForExitAsync();
  }
  void ReleaseBackend(){
   systemSleep.Set(false);

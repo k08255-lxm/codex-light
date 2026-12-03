@@ -23,12 +23,18 @@ internal static class Program {
 #if VELOPACK_PROTOTYPE
    foreach(var result in ShortcutBrandMigration.RunInstalled(AppContext.BaseDirectory))System.Diagnostics.Trace.WriteLine(result);
 #endif
-   using var window=new MainWindow(args.Contains("--demo"));
-   RegisteredWaitHandle? registration=null;
-   window.HandleCreated+=(_,_)=>registration??=ThreadPool.RegisterWaitForSingleObject(wake,(_,_)=>{
-    try{if(!window.IsDisposed&&window.IsHandleCreated)window.BeginInvoke((Action)window.RestoreFromTray);}catch(InvalidOperationException){}
-   },null,Timeout.Infinite,false);
-   try{Application.Run(window);}finally{registration?.Unregister(null);}
+   // A canceled update can reopen the installed version while we still own
+   // the single-instance mutex. A second executable would only signal wake.
+   bool reopen;
+   do{
+    using var window=new MainWindow(args.Contains("--demo"));
+    RegisteredWaitHandle? registration=null;
+    window.HandleCreated+=(_,_)=>registration??=ThreadPool.RegisterWaitForSingleObject(wake,(_,_)=>{
+     try{if(!window.IsDisposed&&window.IsHandleCreated)window.BeginInvoke((Action)window.RestoreFromTray);}catch(InvalidOperationException){}
+    },null,Timeout.Infinite,false);
+    try{Application.Run(window);}finally{registration?.Unregister(null);}
+    reopen=window.ReopenRequested;
+   }while(reopen);
   }
   finally { mutex.ReleaseMutex(); }
  }

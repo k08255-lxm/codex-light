@@ -1,5 +1,6 @@
 import readline from 'node:readline';
 const send = msg => process.stdout.write(JSON.stringify(msg)+'\n');
+if(process.argv[2]==='--slow-exit')process.stdin.once('end',()=>setTimeout(()=>{process.exitCode=Number(process.argv[3]);},80));
 readline.createInterface({input:process.stdin}).on('line',line=>{
  const msg=JSON.parse(line);
  if(msg.method==='initialize'){if(process.argv.includes('--hang-initialize'))return;if(msg.params.capabilities?.requestAttestation!==false||msg.params.capabilities?.experimentalApi!==true){send({id:msg.id,error:{code:-32602,message:'Required capability flags missing'}});return;}send({id:msg.id,result:{userAgent:'fake-codex-test'}});return;}

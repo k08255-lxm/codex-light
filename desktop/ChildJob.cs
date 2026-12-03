@@ -13,6 +13,8 @@ internal sealed class ChildJob : IDisposable {
   catch{handle.Dispose();throw;}finally{Marshal.FreeHGlobal(pointer);}
  }
  public void Assign(System.Diagnostics.Process process){if(!AssignProcessToJobObject(handle,process.Handle))throw new Win32Exception();}
+ // Called only after the user explicitly chooses to end remaining processes and install.
+ public void EndRemainingProcesses(){if(!TerminateJobObject(handle,1))throw new Win32Exception();}
  // A backend exit does not prove its descendants have left this kill-on-close job.
  // Query failure is deliberately not an empty job.
  public bool IsEmpty {
@@ -22,6 +24,7 @@ internal sealed class ChildJob : IDisposable {
   }
  }
  public void Dispose()=>handle.Dispose();
+ [DllImport("kernel32.dll",SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)]static extern bool TerminateJobObject(SafeFileHandle job,uint exitCode);
  [StructLayout(LayoutKind.Sequential)] struct Accounting {public long TotalUserTime,TotalKernelTime,ThisPeriodTotalUserTime,ThisPeriodTotalKernelTime;public uint TotalPageFaultCount,TotalProcesses,ActiveProcesses,TotalTerminatedProcesses;}
  [DllImport("kernel32.dll",SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)]static extern bool QueryInformationJobObject(SafeFileHandle job,int infoClass,out Accounting info,uint size,IntPtr returnedLength);
  [StructLayout(LayoutKind.Sequential)] struct BasicLimit { public long PerProcessUserTimeLimit,PerJobUserTimeLimit;public uint LimitFlags;public UIntPtr MinimumWorkingSetSize,MaximumWorkingSetSize;public uint ActiveProcessLimit;public UIntPtr Affinity;public uint PriorityClass,SchedulingClass; }
