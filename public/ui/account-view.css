@@ -2,8 +2,7 @@
 .account :is(.acct-identity, .acct-quota, .acct-usage) { opacity: 1; transition: opacity 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .account :is(.acct-identity, .acct-quota).acct-loading { min-height: 200px; opacity: .6; }
 .account .acct-usage.acct-loading { min-height: 220px; opacity: .6; }
-.acct-refresh svg { opacity: 1; transform: rotate(0deg); transition: transform 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), opacity 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
-.acct-refreshing .acct-refresh svg { opacity: .6; transform: rotate(90deg); }
+.acct-refreshing .acct-refresh svg { opacity: .7; }
 .acct-refresh-error { margin-bottom: 0; }
 .account .acct-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
 .account .acct-reset-credits { container: reset-credits / inline-size; margin-top: 12px; padding: 4px 16px 14px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }

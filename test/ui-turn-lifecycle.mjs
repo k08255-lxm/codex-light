@@ -48,7 +48,7 @@ try {
     const row = page.locator('.project-group-thread.running').filter({hasText:thread.name});
     const spinner = row.locator('.thread-running-indicator');
     await spinner.waitFor();
-    assert.equal(await spinner.evaluate(node => getComputedStyle(node).animationName), 'thread-running-spin');
+    assert.equal(await spinner.evaluate(node => getComputedStyle(node).animationName), 'loading-turn');
     await page.emulateMedia({reducedMotion:'reduce'});
     await page.waitForFunction(()=>document.documentElement.dataset.reducedMotion==='true');
     assert.equal(await spinner.evaluate(node => getComputedStyle(node).animationName), 'none');

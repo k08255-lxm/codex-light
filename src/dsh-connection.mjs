@@ -148,21 +148,27 @@ export class DshConnectionService {
   if(this.bundles&&input.mode===undefined)return {selectionRequired:true,modes:Object.keys(this.bundles),canConnect:false};
   const bundle=this.selectBundle(input.mode);
   if(this.demo)return {bundled:{available:false,version:null,dependenciesReady:false},dsh:{installed:false,executablePath:null},registration:{state:'none',serverName:SERVER},runtime:{state:null},canConnect:false,error:{code:'DSH_DEMO_DISABLED',message:'演示模式不读取或修改真实 DSH 连接'}};
-  const bundled=await bundle.bundled(),capabilities=await bundle.capabilities?.()??null;
-  let dsh;
-  try{dsh=await bundle.detect();}catch{dsh={installed:false,executablePath:null,diagnostic:{code:'DSH_DETECTION_UNAVAILABLE',message:'无法检查所选环境中的 DSH 程序，请确认环境可访问后重新检查。'}};}
-  const base={mode:input.mode,capabilities,callbackStatus:this.callbackStatus(),bundled,dsh};
+  // Start the engine RPC before local verification or WSL process discovery.
+  const [connection,bundled,dsh,capabilities]=await Promise.all([
+   this.registrationStatus(bundle,input.mode),
+   bundle.bundled(),
+   Promise.resolve().then(()=>bundle.detect()).catch(()=>({installed:false,executablePath:null,diagnostic:{code:'DSH_DETECTION_UNAVAILABLE',message:'无法检查所选环境中的 DSH 程序，请确认环境可访问后重新检查。'}})),
+   bundle.capabilities?.(),
+  ]);
+  return {...connection,mode:input.mode,capabilities:capabilities??null,callbackStatus:this.callbackStatus(),bundled,dsh,checkedAt:this.clock(),canConnect:connection.canConnect&&bundled.available&&bundled.dependenciesReady};
+ }
+ async registrationStatus(bundle,selectedMode){
   try{
    const config=await this.read();
    let state='none',configuredMode;
    if(config.exists){
     if(await bundle.owns(config.value)){
      state='bundled';
-     configuredMode=input.mode??'desktop';
+     configuredMode=selectedMode??'desktop';
     }else{
      state='external';
      for(const [mode,other] of Object.entries(this.bundles??{})){
-      if(mode!==input.mode&&await other.owns(config.value)){
+      if(mode!==selectedMode&&await other.owns(config.value)){
        state='otherMode';
        configuredMode=mode;
        break;
@@ -175,9 +181,9 @@ export class DshConnectionService {
     runtime=await this.runtime();
     if(runtime.state!=='connected'&&config.value?.enabled===false)runtime={state:'disabled'};
    }
-   return {...base,checkedAt:this.clock(),registration:{state,serverName:SERVER,...(configuredMode?{mode:configuredMode}:{})},runtime,canConnect:bundled.available&&bundled.dependenciesReady&&config.writable&&!config.exists,error:null};
+   return {registration:{state,serverName:SERVER,...(configuredMode?{mode:configuredMode}:{})},runtime,canConnect:config.writable&&!config.exists,error:null};
   }catch{
-   return {...base,checkedAt:this.clock(),registration:{state:'unknown',serverName:SERVER},runtime:{state:null},canConnect:false,error:{code:'CODEX_CONFIG_UNAVAILABLE',message:'无法读取 Codex MCP 配置'}};
+   return {registration:{state:'unknown',serverName:SERVER},runtime:{state:null},canConnect:false,error:{code:'CODEX_CONFIG_UNAVAILABLE',message:'无法读取 Codex MCP 配置'}};
   }
  }
  // Page entry and manual rechecks share one in-flight read-only probe per environment.

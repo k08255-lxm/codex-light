@@ -16,6 +16,30 @@ function credentials(user, generation = 1) {
   }};
 }
 const api = name => ({kind:'api', name, models:['example/model','example/model'], baseUrl:'https://api.example.test/v1/', apiKey:'synthetic-secret'});
+test('account imports and backup restores keep their scope and round-trip explicit review model choices',async()=>{
+ const applied=[];
+ const store=new ProviderProfiles({applyActive:async(profile,commit)=>{applied.push(profile);await commit();}});
+ const {profiles:[row]}=await store.save({...api('Review'),models:['main','review']});
+ const original=await store.exportData();
+ assert.ok(!Object.hasOwn(original.profiles[0],'autoReviewModel'));
+ await assert.rejects(store.importData(credentials('one'),'backup'),/备份/);
+ await assert.rejects(store.importData([credentials('one'),original],'official'),/认证/);
+ assert.deepEqual(await store.exportData(),original);
+ await store.activate(row.id);
+ await store.save({id:row.id,autoReviewModel:'review'});
+ assert.equal(applied.at(-1).autoReviewModel,'review');
+ const backup=await store.exportData();
+ const second=new ProviderProfiles();
+ await second.importData(credentials('one'),'official');
+ const {profiles}=await second.importData(backup,'backup');
+ assert.equal(profiles.length,2);
+ assert.equal(profiles.find(p=>p.id===row.id).autoReviewModel,'review');
+ await assert.rejects(store.save({id:row.id,models:['main']}),/自动审批模型/);
+ await store.save({id:row.id,autoReviewModel:null});
+ assert.equal(applied.at(-1).autoReviewModel,null);
+ await second.importData(original,'backup');
+ assert.equal((await second.resolve(row.id)).autoReviewModel,undefined);
+});
 test('official cards expose subscription dates from the account record independently of token expiration',async()=>{
  const auth=credentials('member');
  const payload=JSON.parse(Buffer.from(auth.tokens.id_token.split('.')[1],'base64url'));

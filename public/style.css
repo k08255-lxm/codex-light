@@ -187,33 +187,17 @@ main.stage { display: flex; flex: 1; flex-direction: column; min-width: 0; min-h
 .crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; font-size: .8125rem; color: var(--tertiary); }
 .crumbs strong { color: var(--text); font-size: .875rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #thread-load-indicator {
-  flex: none;
-  width: 12px;
-  height: 12px;
   visibility: hidden;
-  box-sizing: border-box;
-  border: 1.5px solid var(--border);
-  border-top-color: var(--secondary);
-  border-radius: 50%;
 }
-#thread-load-indicator[data-visible] { visibility: visible; animation: thread-loading-spin 800ms linear infinite; }
+#thread-load-indicator[data-visible] { visibility: visible; }
 #conversation[aria-busy="true"]:has(#messages:empty)::after { content:"正在加载对话…"; display:block; padding:24px 0; text-align:center; color:var(--secondary); font-size:.875rem; }
-#refresh[aria-busy="true"] .ui-icon { animation: thread-loading-spin 900ms linear infinite; }
 :is(#earlier, #more-threads, .agent-history-older)[aria-busy="true"] { position: relative; cursor: progress; }
 :is(#earlier, #more-threads, .agent-history-older)[aria-busy="true"]::after {
   content: '';
   position: absolute;
   inset-inline-end: 0;
   top: calc(50% - 4px);
-  width: 8px;
-  height: 8px;
-  box-sizing: border-box;
-  border: 1.5px solid var(--border);
-  border-top-color: currentColor;
-  border-radius: 50%;
-  animation: thread-loading-spin 800ms linear infinite;
 }
-@keyframes thread-loading-spin { to { transform: rotate(360deg); } }
 .crumb-project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Give the project its natural width before allocating space to the conversation. */
 #thread-title { min-width: 0; flex: 1 1 0; }

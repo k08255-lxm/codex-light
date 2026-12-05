@@ -137,6 +137,7 @@ publicFiles['/async-answer.js']='async-answer.js';
 publicFiles['/ui/async-input.js']='ui/async-input.js';
 publicFiles['/ui/browser-activity.js']='ui/browser-activity.js';
 publicFiles['/ui/settings-cards.css']='ui/settings-cards.css';
+publicFiles['/ui/loading.css']='ui/loading.css';
 publicFiles['/ui/agent-avatar.js']='ui/agent-avatar.js';
 publicFiles['/account-identity.js']='account-identity.js';
 publicFiles['/ui/title-settings.js']='ui/title-settings.js';
@@ -1124,6 +1125,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      else if(action==='activate'&&fields==='id')result=await activateProvider(input.id);
      else if(action==='remove'&&fields==='id')result=await profiles.remove(input.id);
      else if(action==='import'&&fields==='data')result=await profiles.importData(parseProviderImport(input.data));
+     else if(action==='import'&&fields==='data,type'&&['backup','official'].includes(input.type))result=await profiles.importData(input.data,input.type);
      else if(action==='export'&&fields==='confirmed'&&input.confirmed===true)result=await profiles.exportData();
      else if(action==='login/start')result=await providerLogin.start(input);
      else if(action==='login/cancel')result=await providerLogin.cancel(input);

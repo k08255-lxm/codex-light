@@ -71,7 +71,7 @@ export function mountProviderQuotas({ make, read }) {
       row.next = Infinity;
       row.host.replaceChildren(make('span', error.message || '额度暂不可用'));
       row.host.title = error.message;
-    } finally { running--; row.loading = false; row.refresh.disabled=false; row.host.setAttribute('aria-busy','false'); tick(); }
+    } finally { running--; row.loading = false; row.refresh.disabled=false; row.host.classList.remove('loading-label'); row.host.setAttribute('aria-busy','false'); tick(); }
   }
 
   function tick(updateCountdowns=false) {
@@ -89,7 +89,7 @@ export function mountProviderQuotas({ make, read }) {
       workspace.hidden = true;
       const title = make('div', '', 'provider-account-title');
       name.replaceWith(title); title.append(name, plan, workspace);
-      const host = make('div', '正在读取额度…', 'provider-quota');
+      const host = make('div', '正在读取额度…', 'provider-quota loading-label');
       host.setAttribute('role','status');
       rows.set(host, { id, email, host, plan, workspace, refresh, next: 0, visible: false });
       observer.observe(host);

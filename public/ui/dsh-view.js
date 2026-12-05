@@ -20,7 +20,9 @@ export function createDshView({ document, state, $, dshLive, dshTasks, api, rpc,
     const c = state.dshConnection;
     const label = state.dshRefreshing ? '正在读取 MCP 状态…' : c ? `${!state.connected ? '上次检查：' : ''}${c.label}` : '尚未检查 DSH 连接';
     const detail = c ? `${c.scope} · ${c.checkedAt || ''}\n${(c.servers || []).map(server => `${server.name} · 会话：${!c.sessionScoped && !server.runtimeStatus ? '尚未检查' : dshRuntimeStatusLabel(server.runtimeStatus)} · 身份验证：${server.authStatus || '未提供'} · 工具目录：${server.toolCount} 项（可能来自缓存）`).join('\n')}\n以上仅是工具目录及已提供的会话状态，不代表 DeepSeek 推理已成功。${c.partial ? '\n列表尚有后续页，这不是完整服务器清单。' : ''}` : '只读取 MCP 连接状态，不发起任务或模型请求。';
-    for (const id of ['dsh-status-label','dsh-settings-label']) $(id).textContent = label;
+    for (const id of ['dsh-status-label','dsh-settings-label']) {
+      const node=$(id);node.textContent=label;node.classList.toggle('loading-label',state.dshRefreshing);
+    }
     for (const id of ['dsh-status-details','dsh-settings-details']) $(id).textContent = detail;
     for (const id of ['refresh-dsh','refresh-dsh-settings']) $(id).disabled = state.dshRefreshing || !state.connected;
   }

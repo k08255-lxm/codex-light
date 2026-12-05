@@ -217,6 +217,7 @@ export function mountSkillsView(host, { read, write, pending, onCatalogChanged, 
     status.hidden = !message;
     if (status.textContent !== message) status.textContent = message;
     status.classList.toggle('skills-error', !!loadError);
+    status.classList.toggle('loading-label',context.connected&&!loadError&&!!(loading||restored));
 
     const nodes = visible.map(skill => {
       let view = rendered.get(skill.path);

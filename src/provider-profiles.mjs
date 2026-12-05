@@ -122,6 +122,10 @@ export function apiConfig(input,pruneMetadata=false,pruneOverrides=false) {
   const models=modelList(input.models,true);
   if(models.some(model=>!safeName(model)))throw fail('模型 ID 不能使用保留的对象属性名');
   const config={...apiEndpoint(input),name:label(input.name),models};
+  if (has(input,'autoReviewModel')) {
+    if (input.autoReviewModel !== null && !models.includes(input.autoReviewModel)) throw fail('请从此供应商的模型菜单中选择自动审批模型。');
+    config.autoReviewModel=input.autoReviewModel;
+  }
   if(has(input,'modelMetadata'))config.modelMetadata=modelMetadata(input.modelMetadata,models,pruneMetadata);
   if(has(input,'modelMetadataOverrides'))config.modelMetadataOverrides=metadataOverrides(input.modelMetadataOverrides,models,pruneOverrides);
   else if(config.modelMetadata){
@@ -197,7 +201,7 @@ function privateProfile(row) {
 function runtimeSignature(row){
   if(!row)return null;
   if(row.kind==='official')return JSON.stringify([row.id,row.auth]);
-  return JSON.stringify([row.id,row.baseUrl,row.apiKey,row.models,row.modelMetadata]);
+  return JSON.stringify([row.id,row.baseUrl,row.apiKey,row.models,row.modelMetadata,row.autoReviewModel]);
 }
 function backupProfile(entry) {
   if (!object(entry) || !validId(entry.id)) throw fail('供应商备份记录无效');
@@ -224,7 +228,8 @@ function snapshot(state, current) {
   return {activeId:state.activeId, profiles:state.profiles.map(row => {
     const {id, name, kind, models} = row;
     return {id, name, kind, models:[...models], ...(kind === 'api'
-      ? {baseUrl:row.baseUrl, hasApiKey:!!row.apiKey,...(row.modelMetadata?{modelMetadata:structuredClone(row.modelMetadata)}:{}),
+      ? {baseUrl:row.baseUrl, hasApiKey:!!row.apiKey,...(row.autoReviewModel?{autoReviewModel:row.autoReviewModel}:{}),
+        ...(row.modelMetadata?{modelMetadata:structuredClone(row.modelMetadata)}:{}),
         ...(row.modelMetadataOverrides?{modelMetadataOverrides:structuredClone(row.modelMetadataOverrides)}:{})}
       : {email:row.email, currentLogin:id === current.id, ...subscriptionInfo(row.auth)})};
   }), ...(current.warning ? {warning:current.warning} : {})};
@@ -498,7 +503,7 @@ export class ProviderProfiles {
       const old = input.id === undefined ? null : state.profiles.find(p => p.id === input.id);
       if (input.id !== undefined && !old) throw fail('供应商不存在', 404);
       const kind = input.kind ?? old?.kind;
-      const keys = ['id','name','kind','models', ...(kind === 'api' ? ['baseUrl','apiKey','modelMetadata','modelMetadataOverrides'] : [])];
+      const keys = ['id','name','kind','models', ...(kind === 'api' ? ['baseUrl','apiKey','modelMetadata','modelMetadataOverrides','autoReviewModel'] : [])];
       if ((old && kind !== old.kind) || Object.keys(input).some(k => !keys.includes(k))) throw fail('供应商设置字段无效');
       if (kind === 'api') {
         const merged={...old,...input};
@@ -573,13 +578,15 @@ export class ProviderProfiles {
       return privateProfile(row);
     });
   }
-  importData(data) {
+  importData(data, type) {
     return this.transaction((state, current) => {
+      if (type==='backup' && data?.format!==FORMAT) throw fail('请选择码舱导出的供应商备份 JSON。');
       const inputs=Array.isArray(data)?data:[data];
       if(!inputs.length || inputs.length>MAX_PROFILES) throw fail('导入的供应商数量无效');
       const rows=[];
       for(const entry of inputs){
-        if(entry?.format===FORMAT){
+        if(type==='official') rows.push({row:official(entry),backup:false});
+        else if(entry?.format===FORMAT){
           if(entry.version!==1 || !Array.isArray(entry.profiles) || entry.profiles.length+rows.length>MAX_PROFILES) throw fail('供应商备份版本或内容无效');
           for(const profile of entry.profiles) rows.push({row:backupProfile(profile),backup:true});
         }else if(entry?.kind==='api'){
@@ -595,6 +602,7 @@ export class ProviderProfiles {
         if (row.kind === 'api') {
           const existing = state.profiles.find(p => p.id === row.id);
           if (existing) {
+            if (!has(row,'autoReviewModel') && (backup || !row.models.includes(existing.autoReviewModel))) delete existing.autoReviewModel;
             if(!has(row,'modelMetadata') && existing.modelMetadata) {
               if(backup)delete existing.modelMetadata;
               else row.modelMetadata=modelMetadata(existing.modelMetadata,row.models,true);

@@ -56,7 +56,7 @@ for (const transport of ['velopack','msi']) {
     click(inPlace?'安装更新':'打开安装程序');
     assert.match(host.querySelector('.about-confirm').textContent,inPlace?/自动退出/:/完全退出/);
     click(inPlace?'退出并更新':'确认打开');
-    assert.ok(host.querySelector('.about-download-progress'));
+    assert.ok(host.querySelector('.loading-label'));
     assert.match(host.querySelector('.about-update-status').textContent,inPlace?/等待安装窗口/:/正在打开/);
     assert.ok(host.querySelectorAll('button').every(button=>button.disabled));
     delayRead=true;

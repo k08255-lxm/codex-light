@@ -39,9 +39,9 @@ export function createFilePreview({document, fetchPreview, downloadFile, openIma
   dialog.addEventListener('close', () => {if (!dialog.open) clear();});
   dialog.addEventListener('click', event => {if (event.target === dialog) {const bounds = dialog.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();}});
 
-  function status(message, error = false) {
+  function status(message, error = false, loading = false) {
     const wrap = el('div', 'file-preview-state' + (error ? ' is-error' : ''));
-    const text = el('p', '', message); text.setAttribute('role', error ? 'alert' : 'status'); wrap.append(text);
+    const text = el('p', loading ? 'loading-label' : '', message); text.setAttribute('role', error ? 'alert' : 'status'); wrap.append(text);
     if (error) {const retry = el('button', 'btn ghost', '重试'); retry.type = 'button'; retry.addEventListener('click', () => load(currentRef)); wrap.append(retry);}
     stage.replaceChildren(wrap);
   }
@@ -129,7 +129,7 @@ export function createFilePreview({document, fetchPreview, downloadFile, openIma
     title.textContent = ref.name || ref.fullPath?.split(/[\\/]/).at(-1) || '文件预览';
     pathname.textContent = ref.fullPath || ref.path || ''; pathname.title = pathname.textContent;
     stage.setAttribute('aria-busy', 'true'); paging.hidden = true; detail.textContent = '';
-    status('正在读取电脑上的文件…');
+    status('正在读取电脑上的文件…', false, true);
     const input = {...scope, path: ref.fullPath || ref.path};
     if (Number.isInteger(ref.line) && ref.line > 0) input.line = ref.line;
     if (input.line && Number.isInteger(ref.endLine) && ref.endLine >= input.line) input.endLine = ref.endLine;

@@ -23,6 +23,7 @@ export function engineModelCatalog(profile,bundled,instructions) {
     const row={...(trusted.get(id) || genericModel(id,instructions)),visibility:'list',priority,
       additional_speed_tiers:[],service_tiers:[]};
     delete row.default_service_tier;
+    if (profile.autoReviewModel) row.auto_review_model_override=profile.autoReviewModel;
     const meta=Object.hasOwn(profile.modelMetadata || {},id)?profile.modelMetadata[id]:{};
     if(meta.displayName) row.display_name=meta.displayName;
     if(meta.inputModalities) row.input_modalities=meta.inputModalities;
@@ -48,7 +49,7 @@ export function engineModelCatalog(profile,bundled,instructions) {
 }
 
 export async function installProviderCatalog(rpc,profile) {
-  if(profile?.kind!=='api' || !Object.keys(profile.modelMetadata || {}).length) return;
+  if(profile?.kind!=='api' || (!profile.autoReviewModel && !Object.keys(profile.modelMetadata || {}).length)) return;
   // Reuse the active executable's trusted model instructions and tool presets.
   // --bundled returns only the catalog shipped in the executable.
   const index=rpc.args.lastIndexOf('app-server');

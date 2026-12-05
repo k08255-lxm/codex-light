@@ -287,7 +287,7 @@ export function mountAccount(host, { rpc, loginPanelHost, pendingHost, demo = ()
     if (loadTask) return loadTask;
     const mine = ++generation; setRefreshing(true);
     for (const [node, title] of [[identity, '身份'], [quota, '额度'], [usage, '官方账户用量']]) {
-      if (!node.childNodes.length) { node.classList.add('acct-loading'); section(node, title, el(document, 'p', 'empty-line', '正在读取…')); }
+      if (!node.childNodes.length) { node.classList.add('acct-loading'); section(node, title, el(document, 'p', 'empty-line loading-label', '正在读取…')); }
     }
     const settle = async (promise, node, render, signatureFor = result => result) => {
       try {

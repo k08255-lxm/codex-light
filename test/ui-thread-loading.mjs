@@ -32,6 +32,7 @@ try {
   const errors = [];
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(app.url);
+  await page.locator('#first-theme-form button[type=submit]').click();
   const select = thread => page.locator('.project-group-thread').filter({hasText:thread.name}).click();
   const settled = name => page.waitForFunction(name =>
     document.querySelector('#thread-title').textContent === name &&

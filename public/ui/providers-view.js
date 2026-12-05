@@ -4,6 +4,22 @@ import { confirmApp } from '../app-confirm-dialog.js';
 import { mountProviderQuotas } from './provider-quota.js';
 import { mountProviderModelEditor } from './provider-model-editor.js';
 
+const avatarHues = [209, 165, 263, 25, 344, 188, 229, 102];
+
+function providerAvatar(doc, profile) {
+  const seed = profile.id || profile.email || profile.name;
+  let hash = 2166136261;
+  for (const char of seed) hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0;
+  const mark = doc.createElement('span');
+  mark.className = 'provider-mark';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.style.setProperty('--avatar-hue', avatarHues[hash % avatarHues.length]);
+  const initial = profile.name.normalize('NFC').match(/[\p{L}\p{N}]\p{M}*/u)?.[0];
+  if (initial) mark.textContent = initial.toUpperCase();
+  else mark.append(icon(doc, profile.kind === 'official' ? 'user' : 'terminal', {size:16}));
+  return mark;
+}
+
 export function mountProvidersView(root, { api, paired }) {
   const doc = root.ownerDocument;
   const $ = id => root.querySelector('#' + id);
@@ -12,7 +28,7 @@ export function mountProvidersView(root, { api, paired }) {
   if (paired) return { activate() {}, deactivate() {}, updateLogin() {}, refresh() {} };
 
   const editor = $('provider-editor'), form = $('provider-form'), fields = form.elements;
-  const loginDialog = $('provider-login-dialog'), file = $('provider-file');
+  const loginDialog = $('provider-login-dialog');
   const pasteDialog = $('provider-paste-dialog'), paste = $('provider-paste-data');
   const local = $('providers-local'), feedback = $('provider-status');
   const backupName = 'codecang-providers.json';
@@ -95,6 +111,7 @@ export function mountProvidersView(root, { api, paired }) {
   function status(text = '', error = false) {
     feedback.textContent = text;
     feedback.classList.toggle('error', error);
+    feedback.classList.remove('loading-label');
   }
   function errorTarget() {
     if (pasteDialog.open) return $('provider-paste-error');
@@ -131,8 +148,7 @@ export function mountProvidersView(root, { api, paired }) {
     const item = make('div', '', 'provider-row');
     item.dataset.kind=profile.kind;
     item.dataset.current=String(current);
-    const mark = make('span', '', 'provider-mark');
-    mark.append(icon(doc, profile.kind === 'official' ? 'user' : profile.kind === 'api' ? 'terminal' : 'computer'));
+    const mark = providerAvatar(doc, profile);
     const copy = make('div', '', 'provider-copy');
     const name = make('strong', profile.name);
     copy.append(name);
@@ -212,6 +228,8 @@ export function mountProvidersView(root, { api, paired }) {
   async function refresh() {
     if (!active || busy) return;
     const sequence = ++readSequence;
+    status(snapshot ? '正在刷新供应商…' : '正在读取供应商…');
+    feedback.classList.add('loading-label');
     try {
       const result = await call('list');
       if (active && sequence === readSequence) { render(result); status(); }
@@ -326,60 +344,56 @@ export function mountProvidersView(root, { api, paired }) {
   }
   for (const dialog of [editor, loginDialog, pasteDialog]) dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   $('providers-refresh').addEventListener('click', refresh);
-  function closeImport(){
-    if(pasteDialog.open)pasteDialog.close();
-    if(loginDialog.open)loginDialog.close();
+  async function importProfiles(type, data, here) {
+    if (!here()) return;
+    if (type === 'backup') {
+      if (data?.format !== 'codecang-provider-profiles') throw new Error('请选择码舱导出的供应商备份 JSON。');
+      if (!await confirmApp(doc, '将合并备份中的供应商，同一供应商的设置可能被更新。', {
+        titleText:'导入码舱备份', acceptText:'导入', signal:confirmation.signal,
+      })) return;
+    }
+    const result = await call('import', {type, data});
+    if (!here()) return;
+    render(result);
+    if (pasteDialog.open) pasteDialog.close();
+    if (loginDialog.open) loginDialog.close();
+    status(type === 'backup' ? '已导入码舱供应商备份。' : '已导入账号认证。');
   }
-  async function importProfiles(data,here){
-    const rows=Array.isArray(data)?data:[data];
-    if(rows.some(row=>row?.format==='codecang-provider-profiles')&&!await confirmApp(doc,'将合并备份中的供应商，同一供应商的设置可能被更新。',{
-      titleText:'导入供应商备份',acceptText:'导入',signal:confirmation.signal,
-    }))return;
-    const result=await call('import',{data});
-    if(here()){render(result);closeImport();status('导入完成。');}
+  function readImportJson(value, type) {
+    try { return JSON.parse(value.trim()); }
+    catch { throw new Error(type === 'backup' ? '请选择码舱导出的供应商备份 JSON。' : '请提供有效的账号认证 JSON。'); }
   }
-  for(const id of ['providers-paste','provider-paste-auth'])$(id).addEventListener('click',()=>{
+  $('provider-paste-auth').addEventListener('click',()=>{
     $('provider-paste-error').textContent='';paste.value='';pasteDialog.showModal();paste.focus();
   });
   pasteDialog.addEventListener('close',()=>{paste.value='';});
   $('provider-paste-form').addEventListener('submit',event=>{
     event.preventDefault();
     void mutate(async here=>{
-      const value=paste.value.trim();if(!value)throw new Error('请粘贴认证 JSON 或分享链接。');
+      const value=paste.value.trim();
       if(new Blob([value]).size>8*1024*1024)throw new Error('导入内容超过 8 MB。');
-      let data=value;
-      if(value.startsWith('{')||value.startsWith('[')){
-        try{data=JSON.parse(value);}catch{/* TOML can also begin with a table header. */}
-      }
-      await importProfiles(data,here);
+      await importProfiles('official',readImportJson(value,'official'),here);
     });
   });
-  for (const id of ['providers-import', 'provider-import-auth']) $(id).addEventListener('click', () => file.click());
-  file.addEventListener('change', () => {
-    const selected = Array.from(file.files); file.value = '';
-    if (!selected.length) return;
-    void mutate(async here => {
-      if (selected.reduce((sum,f)=>sum+f.size,0) > 8 * 1024 * 1024) throw new Error('文件总大小超过 8 MB。');
-      const rows=[];
-      for(const f of selected){
-        const source=(await f.text()).replace(/^\uFEFF/,'');
-        if(/\.toml$/i.test(f.name)){rows.push(source);continue;}
-        try{rows.push(JSON.parse(source));}
-        catch{throw new Error(f.name+' 不是有效的 JSON。');}
-      }
-      let data=rows.length===1?rows[0]:rows;
-      const configs=rows.filter(row=>typeof row==='string');
-      const apiKeys=rows.filter(row=>typeof row?.OPENAI_API_KEY==='string');
-      if(rows.length===2&&configs.length===1&&apiKeys.length===1){
-        data={settingsConfig:{config:configs[0],auth:apiKeys[0]}};
-      }
-      if (!here()) return;
-      await importProfiles(data,here);
+  for (const [type, buttonId, fileId] of [
+    ['backup', 'providers-import', 'provider-backup-file'],
+    ['official', 'provider-import-auth', 'provider-auth-files'],
+  ]) {
+    const file = $(fileId);
+    $(buttonId).addEventListener('click', () => file.click());
+    file.addEventListener('change', () => {
+      const selected = Array.from(file.files); file.value = '';
+      if (!selected.length) return;
+      void mutate(async here => {
+        if (selected.reduce((sum,f)=>sum+f.size,0) > 8 * 1024 * 1024) throw new Error('文件总大小超过 8 MB。');
+        const rows = await Promise.all(selected.map(async f => readImportJson(await f.text(), type)));
+        await importProfiles(type, type === 'backup' ? rows[0] : rows.flat(), here);
+      });
     });
-  });
+  }
   $('providers-export').addEventListener('click', async () => {
     if (busy || !await confirmApp(doc, '此 JSON 文件包含可直接使用的登录凭据和 API 密钥。请保存到仅自己可访问的位置。', {
-      titleText: '导出供应商备份', acceptText: '导出', signal: confirmation.signal,
+      titleText: '导出码舱备份', acceptText: '导出', signal: confirmation.signal,
     })) return;
     await mutate(async here => {
       const data = await call('export', { confirmed: true });
@@ -396,7 +410,6 @@ export function mountProvidersView(root, { api, paired }) {
     activate() {
       active = true;
       confirmation ??= new AbortController();
-      if (!snapshot) status('正在读取供应商…');
       return refresh();
     },
     deactivate() {

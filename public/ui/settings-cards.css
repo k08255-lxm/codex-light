@@ -116,8 +116,12 @@
 #settings-archived .archive-row { gap:12px; }
 #settings-archived .archive-info { flex:1; }
 #settings-archived .archive-info small { margin-top:3px; }
-#settings-engines .engine-active { color:var(--success); background:var(--success-bg); border-color:transparent; }
-#node-runtime-panel { margin-top:var(--card-gap); }
+#settings-engines .engine-active {
+  display:inline-flex; align-items:center; gap:5px; padding:1px 7px; border-radius:999px;
+  color:var(--success); background:var(--success-bg); border:1px solid var(--success-border);
+}
+.engine-active::before { content:""; width:5px; height:5px; border-radius:50%; background:currentColor; }
+#settings-engines > .settings-card { margin-top:var(--card-gap); }
 #node-runtime-panel .settings-card-head { flex-wrap:wrap; }
 #node-runtime-panel p { margin:10px 0 0; }
 #node-runtime-download { margin-top:12px; }
@@ -178,6 +182,8 @@
 .storage-card-heading { justify-content:space-between; }
 .storage-card .card-facts { border-block:1px solid var(--border); padding-block:12px; }
 .storage-card .card-facts dd { font-size:1rem; }
+.storage-card .loading-placeholder { display:block; width:min(5rem,80%); height:1em; margin-top:5px; }
+.storage-settings > [role="status"]:empty { display:none; }
 #settings-dialog .storage-card > p { margin:8px 0 0; }
 
 #settings-dialog .settings-section:not(#settings-providers) .btn { border-radius:8px; }

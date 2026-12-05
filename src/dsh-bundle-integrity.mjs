@@ -12,10 +12,12 @@ const hex=/^[a-f0-9]{64}$/;
 const plain=x=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.getPrototypeOf(x)===Object.prototype;
 export function safeBundlePath(name){return typeof name==='string'&&name.length<1024&&!name.includes('\\')&&!name.includes(':')&&!/[\x00-\x1f]/.test(name)&&!name.startsWith('/')&&name.split('/').every(p=>p&&p!=='.'&&p!=='..');}
 export function bundleFiles(root){
- const files={};const real=fs.realpathSync(root);if(fs.lstatSync(root).isSymbolicLink())throw Error('Bundle root is a link');
+ // Windows can resolve the final path in one native call per entry.
+ const resolveRealPath=process.platform==='win32'?fs.realpathSync.native:fs.realpathSync;
+ const files={};const real=resolveRealPath(root);if(fs.lstatSync(root).isSymbolicLink())throw Error('Bundle root is a link');
  function walk(dir){for(const item of fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
   const file=path.join(dir,item.name),info=fs.lstatSync(file),rel=path.relative(root,file).split(path.sep).join('/');
-  if(!safeBundlePath(rel)||info.isSymbolicLink()||!fs.realpathSync(file).startsWith(real+path.sep))throw Error('Unsafe bundle entry: '+rel);
+  if(!safeBundlePath(rel)||info.isSymbolicLink()||!resolveRealPath(file).startsWith(real+path.sep))throw Error('Unsafe bundle entry: '+rel);
   if(info.isDirectory())walk(file);else if(info.isFile())files[rel]=hashBytes(fs.readFileSync(file));else throw Error('Nonregular bundle entry: '+rel);
  }}walk(root);return ordered(files);
 }

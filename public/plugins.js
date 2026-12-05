@@ -153,7 +153,7 @@ export function mountPluginsPanel(container,{rpc,getContext=()=>({connected:fals
  async function checkStatus(row,trigger){
   const g=generation,key=contextKey(getContext()),itemKey=actionKey(row),handle=row.actionHandle;
   if(!canRefreshStatus(row)||!valid(g,key)||!rows.includes(row)||statusRequests.has(itemKey)||statusRequests.size>=4)return;
-  statusRequests.add(itemKey);trigger.disabled=true;trigger.textContent='检查中…';
+  statusRequests.add(itemKey);trigger.disabled=true;trigger.setAttribute('aria-busy','true');trigger.textContent='检查中…';
   try{
    const fresh=await api('/api/plugins/status',{handle});
    if(!valid(g,key)||!rows.includes(row)||row.actionHandle!==handle)return;
@@ -164,7 +164,7 @@ export function mountPluginsPanel(container,{rpc,getContext=()=>({connected:fals
     else if(doc.activeElement===doc.body)refresh.focus();
    }else setNotice(row.title+'：当前 Codex 没返回明确的启停状态，不能在此切换。','attention');
   }catch{if(valid(g,key)&&rows.includes(row))setNotice(row.title+'：暂时无法核查启停状态，请稍后重试。','attention');}
-  finally{statusRequests.delete(itemKey);trigger.disabled=false;trigger.textContent='检查状态';}
+  finally{statusRequests.delete(itemKey);trigger.disabled=false;trigger.setAttribute('aria-busy','false');trigger.textContent='检查状态';}
  }
  async function refreshList(){
   if(disposed||busy||!active)return false;
@@ -186,7 +186,7 @@ export function mountPluginsPanel(container,{rpc,getContext=()=>({connected:fals
  function showDetail(...nodes){disposeAction();const close=button('关闭详情','subtle plugins-detail-close');close.addEventListener('click',closeDetail);detail.replaceChildren(close,...nodes);}
  async function read(row,requestedAction=null){
   const g=generation,key=contextKey(getContext()),d=++detailGeneration;if(!valid(g,key)||!rows.includes(row)||!row.readParams)return;
-  detail.hidden=false;detailRow=row;showDetail(make('p','','正在读取详情…'));detail.focus();
+  detail.hidden=false;detailRow=row;showDetail(make('p','loading-label','正在读取详情…'));detail.focus();
   try{
    const data=pluginDetailRows(await rpc('plugin/read',{...row.readParams}));if(!valid(g,key)||d!==detailGeneration||!rows.includes(row))return;
    showDetail(make('h2','',data.title));if(data.description)detail.append(make('p','plugins-description',data.description));

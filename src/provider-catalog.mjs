@@ -74,7 +74,7 @@ export async function prepareProviderSave(store,input,options={}) {
  if(input.kind==='official'||!['models','modelMetadata','modelMetadataOverrides'].some(has))return input;
  const old=input.id===undefined?null:await store.resolve(input.id);
  if((input.kind??old?.kind)!=='api')return input;
- const allowed=['id','kind','name','models','modelMetadata','modelMetadataOverrides','baseUrl','apiKey'];
+ const allowed=['id','kind','name','models','modelMetadata','modelMetadataOverrides','autoReviewModel','baseUrl','apiKey'];
  if(Object.keys(input).some(k=>!allowed.includes(k)))throw new Error('供应商设置字段无效');
  const merged={...old,...input};
  if(has('modelMetadata')&&!has('modelMetadataOverrides'))delete merged.modelMetadataOverrides;

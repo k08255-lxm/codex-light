@@ -76,7 +76,12 @@ test('native catalog accepts model capabilities only and keeps instructions and 
   }};
   const trusted={slug:'known',display_name:'Known',base_instructions:'engine instructions',shell_type:'unified_exec',
     supported_reasoning_levels:[{effort:'high',description:'engine level'}],max_context_window:98000};
+  trusted.auto_review_model_override='engine-selected';
   const [known,custom]=engineModelCatalog(profile,{models:[trusted]},'engine generic instructions').models;
+  assert.equal(known.auto_review_model_override,'engine-selected');
+  assert.ok(!Object.hasOwn(custom,'auto_review_model_override'));
+  const selected=engineModelCatalog({...profile,autoReviewModel:custom.slug},{models:[trusted]},'engine generic instructions').models;
+  assert.ok(selected.every(model=>model.auto_review_model_override===custom.slug));
   assert.equal(known.base_instructions,trusted.base_instructions);assert.equal(known.shell_type,trusted.shell_type);
   assert.equal(known.context_window,200000);assert.equal(known.max_context_window,undefined);
   assert.deepEqual(known.supported_reasoning_levels,trusted.supported_reasoning_levels);

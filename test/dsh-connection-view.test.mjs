@@ -259,7 +259,8 @@ test('health is visible while the separate optional model directory request is p
  await h.view.activate();
  assert.match(h.host.textContent,/已连接/);
  assert.match(h.host.textContent,/检查于/);
- assert.equal(h.host.querySelector('.dsh-default-model'),null);
+ const modelPanel=h.host.querySelector('.dsh-default-model');
+ assert.ok(modelPanel.querySelector('.loading-label'));assert.equal(modelPanel.querySelector('select'),null);
  assert.deepEqual(h.paths(),['/api/dsh/connection/status','/api/dsh/connection/modelStatus','/api/dsh/connection/testConnection']);
  finish({available:true,models:[]}); await settle();
  assert.ok(h.host.querySelector('.dsh-default-model'));

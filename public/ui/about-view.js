@@ -33,7 +33,9 @@ export function mountAbout(host,{api,mutate,onStatus=()=>{}}){
   if(downloading)label=PHASE.downloading;
   if(starting)label=inPlace?'正在准备更新，等待安装窗口…':'正在打开安装程序…';
   if(phase==='launched'&&inPlace)label='已交给更新程序，码舱即将退出';
-  const line=el(document,'p','about-update-status',label);line.setAttribute('role','status');info.append(line);
+  const measured=downloading&&phase==='downloading'&&status.totalBytes>0;
+  const waiting=!status&&!readError||busy==='check'||phase==='checking'||starting||downloading&&!measured;
+  const line=el(document,'p',waiting?'about-update-status loading-label':'about-update-status',label);line.setAttribute('role','status');info.append(line);
   if(status?.latest?.available&&status.latest.version){
    const download=bytes(status.latest.downloadBytes);
    info.append(el(document,'p','about-next-version',`新版本 v${status.latest.version}${download?' · '+(inPlace?'桌面更新包':'Windows 安装包')+' '+download:''}`));
@@ -47,12 +49,10 @@ export function mountAbout(host,{api,mutate,onStatus=()=>{}}){
    else controls.append(button(phase==='downloading'?'正在下载…':'下载更新',()=>run('download'),{primary:true,disabled:locked||uncertainInstall}));
   }
   updateHead.append(controls);update.append(updateHead);
-  if(downloading||starting){
-   const progress=el(document,'progress','about-download-progress');progress.setAttribute('aria-label',starting?label:'安装包下载进度');update.append(progress);
-   if(phase==='downloading'&&status.totalBytes>0){
-    progress.max=status.totalBytes;progress.value=Math.max(0,status.receivedBytes||0);
-    update.append(el(document,'p','about-download-size',`${bytes(progress.value)} / ${bytes(progress.max)}`));
-   }
+  if(measured){
+   const progress=el(document,'progress','about-download-progress');progress.setAttribute('aria-label','安装包下载进度');
+   progress.max=status.totalBytes;progress.value=Math.max(0,status.receivedBytes||0);
+   update.append(progress,el(document,'p','about-download-size',`${bytes(progress.value)} / ${bytes(progress.max)}`));
   }
   if(error||readError||status?.error){const failure=el(document,'p','inline-error',error||readError||status.error);failure.setAttribute('role','alert');update.append(failure);}
   if(uncertainInstall||phase==='launchUnknown')update.append(el(document,'p','about-update-message','未收到安装程序的启动回执。如果已看到更新窗口，请在该窗口继续。'));

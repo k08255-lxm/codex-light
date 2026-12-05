@@ -25,6 +25,7 @@
 <link rel="stylesheet" href="/ui/selection-side-chat.css">
 <link rel="stylesheet" href="/ui/dsh-theme.css">
 <link rel="stylesheet" href="/ui/select.css">
+<link rel="stylesheet" href="/ui/loading.css">
 </head>
 <body>
 <header class="app-titlebar" aria-label="窗口导航">
@@ -240,7 +241,7 @@
       <section id="settings-engines" class="settings-section hidden">
         <div id="runtime-panel"></div>
         <section id="node-runtime-panel" class="settings-card" aria-labelledby="node-runtime-title" hidden>
-          <div class="settings-card-head"><h2 id="node-runtime-title" class="card-title"><span data-icon="computer"></span>Node.js 运行环境</h2><button id="node-runtime-check" type="button" class="btn">检查 Node.js 更新</button></div>
+          <div class="settings-card-head"><h2 id="node-runtime-title" class="card-title"><span data-icon="nodeRuntime"></span>Node.js 运行环境</h2><button id="node-runtime-check" type="button" class="btn">检查 Node.js 更新</button></div>
           <p id="node-runtime-status" class="fine" role="status"></p>
           <div id="node-runtime-download" hidden><a class="btn" target="_blank" rel="noopener noreferrer">下载官方 Windows 安装包</a><p class="fine">使用版本管理器安装的 Node.js 请通过原工具更新。更新后重新打开码舱。</p></div>
         </section>
@@ -341,12 +342,12 @@
           <div id="provider-official-list" class="panel provider-list"></div>
           <div class="provider-heading"><h2 class="section-title">自定义API</h2><button type="button" id="provider-add-api" class="btn small"><span data-icon="plus"></span>添加 API</button></div>
           <div id="provider-api-list" class="panel provider-list"></div>
-          <h2 class="section-title">导入与导出</h2>
+          <h2 class="section-title">码舱供应商备份</h2>
           <div class="panel provider-backup">
-            <p class="fine">支持 Codex 和 CLIProxyAPI 认证 JSON、码舱备份及 CC Switch 的 Codex 供应商配置。导出的备份包含凭据。</p>
-            <div class="provider-actions"><button type="button" id="providers-import" class="btn small ghost"><span data-icon="folder"></span>选择文件</button><button type="button" id="providers-paste" class="btn small ghost"><span data-icon="copy"></span>粘贴导入</button><button type="button" id="providers-export" class="btn small ghost"><span data-icon="download"></span>导出备份</button></div>
+            <p class="fine">备份包含账号登录凭据和 API 密钥，请妥善保存。</p>
+            <div class="provider-actions"><button type="button" id="providers-import" class="btn small ghost"><span data-icon="folder"></span>导入码舱备份</button><button type="button" id="providers-export" class="btn small ghost"><span data-icon="download"></span>导出码舱备份</button></div>
           </div>
-          <input type="file" id="provider-file" accept="application/json,.json,.toml" multiple hidden>
+          <input type="file" id="provider-backup-file" accept=".json,application/json" hidden>
         </div>
         <div id="provider-paired" class="panel provider-backup" hidden><span data-icon="computer"></span><p>请在运行码舱的电脑上打开「设置 → 供应商」，管理账号、API 密钥和模型菜单。</p></div>
         <dialog id="provider-editor" class="provider-dialog" aria-labelledby="provider-editor-title">
@@ -360,6 +361,7 @@
             <label class="provider-field"><span>API 基础地址</span><small class="fine" id="provider-address-hint">例如 https://api.example.com/v1。填好地址和密钥后会从此服务获取模型。</small><input name="baseUrl" type="url" inputmode="url" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="provider-address-hint"></label>
             <label class="provider-field"><span>API 密钥</span><small class="fine" id="provider-key-hint"></small><input name="apiKey" type="password" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="provider-key-hint"></label>
             <button type="button" id="provider-editor-test" class="btn ghost small"><span data-icon="activity"></span>测试连接</button>
+            <label class="provider-field provider-review-field"><span>自动审批模型</span><select id="provider-review-model" aria-describedby="provider-review-hint"></select><small class="fine" id="provider-review-hint">「帮我批准」使用的模型。可在「模型菜单」中添加选项。</small></label>
             </div></div>
             <div id="provider-model-panel" hidden>
               <div class="provider-model-bar"><h3>当前模型</h3><button id="provider-read-models" type="button" class="btn small"><span data-icon="refresh"></span>获取模型</button></div>
@@ -400,12 +402,13 @@
           <div class="provider-dialog-head"><h2 id="provider-login-title">添加官方账号</h2><button type="button" class="btn ghost icon-only" data-provider-close aria-label="关闭登录"><span data-icon="close"></span></button></div>
           <div id="provider-login"></div>
           <div class="provider-login-import"><span class="fine">已有账号认证？</span><button type="button" id="provider-import-auth" class="btn small">选择认证文件</button><button type="button" id="provider-paste-auth" class="btn small">粘贴认证 JSON</button></div>
+          <input type="file" id="provider-auth-files" accept=".json,application/json" multiple hidden>
           <p id="provider-login-error" class="provider-feedback" role="alert"></p>
         </dialog>
         <dialog id="provider-paste-dialog" class="provider-dialog" aria-labelledby="provider-paste-title">
-          <div class="provider-dialog-head"><h2 id="provider-paste-title">粘贴导入</h2><button type="button" class="btn ghost icon-only" data-provider-close aria-label="关闭导入"><span data-icon="close"></span></button></div>
+          <div class="provider-dialog-head"><h2 id="provider-paste-title">粘贴账号认证</h2><button type="button" class="btn ghost icon-only" data-provider-close aria-label="关闭导入"><span data-icon="close"></span></button></div>
           <form id="provider-paste-form">
-            <label class="provider-field"><span>认证 JSON、供应商配置或 CC Switch 分享链接</span><textarea id="provider-paste-data" rows="5" autocomplete="off" spellcheck="false" autocapitalize="none" required></textarea></label>
+            <label class="provider-field"><span>Codex 或 CLIProxyAPI 账号认证 JSON</span><textarea id="provider-paste-data" rows="5" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="provider-paste-error" required></textarea></label>
             <p id="provider-paste-error" class="provider-feedback" role="alert"></p>
             <div class="provider-dialog-actions"><button type="button" class="btn" data-provider-close>取消</button><button type="submit" class="btn primary">导入</button></div>
           </form>

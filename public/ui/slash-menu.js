@@ -67,7 +67,7 @@ export function createSlashMenu({ document, prompt, menu, el, readSkills, contex
       option.addEventListener('pointerdown', event => { event.preventDefault(); slash.index = i; choose(); });
       fragment.append(option);
     });
-    if (skills.loading) fragment.append(el('div', 'slash-empty', '正在读取技能…'));
+    if (skills.loading) fragment.append(el('div', 'slash-empty loading-label', '正在读取技能…'));
     else if (skills.error) fragment.append(el('div', 'slash-empty', '技能列表读取失败：' + skills.error));
     if (!slash.entries.length && !skills.loading) fragment.append(el('div', 'slash-empty', '没有匹配的命令或技能'));
     menu.replaceChildren(fragment); menu.classList.remove('hidden');

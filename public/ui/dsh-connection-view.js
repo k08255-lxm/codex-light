@@ -252,6 +252,10 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     heading.append(icon(document,'branch'),document.createTextNode('子代理默认模型'));
     panel.append(heading);
     const defaults = status.modelDefaults;
+    if (!defaults) {
+      const note=el(document,'p','fine loading-label','正在读取可用模型…');
+      note.setAttribute('role','status');panel.append(note);return panel;
+    }
     if (!defaults.available) {
       panel.append(el(document, 'p', 'inline-error', defaults.error || '暂时无法读取模型设置。'));
       return panel;
@@ -357,13 +361,20 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     connection.append(header());
     if(context==='wsl'||status?.selectionRequired||mode)connection.append(modePicker());
     if(mode==='windows'&&(context==='wsl'||status?.mode==='windows'))connection.append(el(document,'p','runtime-blocked','WSL 调用 Windows DSH 仅支持 Windows 盘项目（例如 /mnt/c/...）。Linux /home 等原生目录不可用；请改用 WSL 原生 DSH，或选择 Windows 盘项目。'));
-    if (!status) { if(busy || !message.error) connection.append(el(document, 'p', 'empty-line', busy ? '正在检查…' : '尚未检查')); appendMessage(connection); return connection; }
+    if (!status) {
+      if(busy || !message.error) {
+        const note=el(document,'p',busy?'empty-line loading-label':'empty-line',busy?'正在读取连接状态…':'尚未检查');
+        note.setAttribute('role','status');connection.append(note);
+      }
+      appendMessage(connection);return connection;
+    }
     if(status.selectionRequired){connection.append(el(document,'p','fine',describeConnection(status).detail));appendMessage(connection);return connection;}
     const view = describeConnection(status, result);
     const checked=testResult&&describeConnectionTest(testResult);
     const box = el(document, 'div', 'dshcfg-activation'); box.dataset.tone = checked?({passed:'ok',failed:'fail',inconclusive:'warn'}[testResult.outcome]):view.tone; box.setAttribute('role', 'status');
     const label = busy ? '正在读取连接状态…' : testing ? '正在测试 DSH 连接…' : checked?.title || view.label;
-    const line = el(document, 'div', 'dshcfg-activation-line'); line.append(el(document, 'span', 'agent-state', label));
+    const line = el(document, 'div', 'dshcfg-activation-line');
+    line.append(el(document,'span',busy||testing?'loading-label':'agent-state',label));
     const meta=el(document,'div','dsh-status-meta fine');
     if(status.runtime?.tools)meta.append(el(document,'span','',status.runtime.tools.count+' 项工具'));
     const time=testResult?.checkedAt??status.checkedAt;
@@ -386,7 +397,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
   }
   function render() {
     root.replaceChildren(connectionCard());
-    if (status?.modelDefaults) root.append(modelSettings());
+    if (status?.modelDefaults || status?.modelStatusAvailable) root.append(modelSettings());
   }
   function renderConnection() { root.firstElementChild.replaceWith(connectionCard()); }
   function appendMessage(connection) { if (!message.text) return; const p = el(document, 'p', message.error ? 'inline-error' : 'fine', message.text); p.setAttribute('role', 'status'); connection.append(p); }

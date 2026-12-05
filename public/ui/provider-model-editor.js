@@ -13,8 +13,11 @@ export function mountProviderModelEditor(form,{readModels,connection,showModels,
   const picker=$('provider-selected-model'),available=$('provider-available-models'),manual=form.elements.models;
   const effortBox=$('provider-efforts'),defaultLevel=$('provider-default-effort'),images=$('provider-images');
   const title=$('provider-model-name'),windowSize=$('provider-model-window');
+  const reviewer=$('provider-review-model');
+  let savedReviewer='', reviewModel='';
   let menu=[],selected='',remote=[],entries=new Map(),v=0,pending=null,replaceMenu=false,dirtyAddress=false;
   const option=(value,text)=>{const o=doc.createElement('option');o.value=value;o.textContent=text;return o;};
+  reviewer.addEventListener('change',()=>{reviewModel=reviewer.value;});
   function entry(id){
     if(!entries.has(id))entries.set(id,{auto:{},custom:{},sources:{}});
     return entries.get(id);
@@ -58,6 +61,10 @@ export function mountProviderModelEditor(form,{readModels,connection,showModels,
     origins();
   }
   function draw(keepText=false){
+    reviewer.replaceChildren(option('','Codex 默认'),...menu.map(id=>option(id,id)));
+    if(reviewModel&&!menu.includes(reviewModel)) reviewer.append(option(reviewModel,reviewModel+'（已移出菜单）'));
+    reviewer.value=reviewModel;
+    reviewer.disabled=!menu.length&&!reviewModel;
     if(!menu.includes(selected))selected=menu[0]||'';
     if(!keepText)manual.value=menu.join('\n');
     $('provider-model-tab').textContent='模型菜单'+(menu.length?' · '+menu.length:'');
@@ -102,6 +109,7 @@ export function mountProviderModelEditor(form,{readModels,connection,showModels,
   });
   for(const button of form.querySelectorAll('[data-auto]'))button.addEventListener('click',()=>edit(button.dataset.auto,undefined,true));
   function reset(profile){
+    savedReviewer=reviewModel=profile.autoReviewModel || '';
     v++;pending=null;dirtyAddress=false;remote=[];menu=[...(profile.models||[])];selected=menu[0]||'';replaceMenu=!menu.length;entries=new Map();
     for(const [id,info] of Object.entries(profile.modelMetadata||{})){
       const draft=entry(id);
@@ -142,6 +150,7 @@ export function mountProviderModelEditor(form,{readModels,connection,showModels,
   }
   $('provider-read-models').addEventListener('click',()=>{discover().catch(()=>{});});
   function payload(){
+    if(reviewModel&&!menu.includes(reviewModel))throw new Error('自动审批模型已移出模型菜单，请在「连接」中重新选择，或将模型加回菜单。');
     if(menu.length>menuLimit){showModels();$('provider-manual-ids').open=true;manual.focus();throw new Error('菜单最多支持 500 个模型，请缩短清单后保存。');}
     const metadata=[],overrides=[];
     for(const id of menu){
@@ -157,7 +166,8 @@ export function mountProviderModelEditor(form,{readModels,connection,showModels,
       const keys=Object.keys(draft.custom).filter(key=>own(info,key));
       if(keys.length)overrides.push([id,keys]);
     }
-    return {models:[...menu],modelMetadata:Object.fromEntries(metadata),modelMetadataOverrides:Object.fromEntries(overrides)};
+    return {models:[...menu],modelMetadata:Object.fromEntries(metadata),modelMetadataOverrides:Object.fromEntries(overrides),
+      ...(reviewModel!==savedReviewer?{autoReviewModel:reviewModel || null}:{})};
   }
   return {reset,connectionChanged,discover,payload,get length(){return menu.length;},get discovered(){return remote.length;},get pending(){return pending;},
     get testModelIds(){return unique([...menu,...remote]);},

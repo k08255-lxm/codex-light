@@ -1,0 +1,31 @@
+/* One indeterminate indicator for pages, inline labels and compact controls. */
+:root { --loading-motion: loading-turn 900ms linear infinite; }
+@keyframes loading-turn { to { transform:rotate(1turn); } }
+
+.loading-label::before,
+.plugins-state-check[aria-busy="true"]::before,
+.plugins-status:has(~ .plugins-list[aria-busy="true"]):not(:empty)::before,
+.stats-loading > .page-status::before,
+#provider-test-form:has(#provider-test-run:disabled) #provider-test-result::before,
+:is(#earlier,#more-threads,.agent-history-older)[aria-busy="true"]::after,
+.artifact-spinner, .thread-running-indicator, #thread-load-indicator,
+.project-navigation-status[data-busy="true"] .project-navigation-spinner {
+  display:inline-block; box-sizing:border-box; flex:none;
+  width:var(--loading-size, 12px); height:var(--loading-size, 12px);
+  border:1.5px solid color-mix(in srgb,currentColor 24%,transparent);
+  border-block-start-color:currentColor; border-inline-end-color:currentColor;
+  border-radius:50%; animation:var(--loading-motion);
+}
+.loading-label::before, .stats-loading > .page-status::before,
+.plugins-state-check[aria-busy="true"]::before,
+.plugins-status:has(~ .plugins-list[aria-busy="true"]):not(:empty)::before,
+#provider-test-form:has(#provider-test-run:disabled) #provider-test-result::before {
+  content:""; vertical-align:-.08em; margin-inline-end:7px;
+}
+.artifact-spinner { --loading-size:16px; color:var(--secondary); }
+.thread-running-indicator[hidden], .loading-label[hidden] { display:none; }
+#thread-load-indicator:not([data-visible]) { animation:none; }
+.project-navigation-status[data-busy="true"] .project-navigation-spinner { margin-inline-end:6px; }
+:is(#earlier,#more-threads,.agent-history-older)[aria-busy="true"]::after { --loading-size:8px; }
+#refresh[aria-busy="true"] .ui-icon, .acct-refresh[aria-busy="true"] svg { animation:var(--loading-motion); }
+.loading-placeholder { background:var(--raised); border-radius:var(--r-sm); }
