@@ -59,3 +59,23 @@ test('partial fields preserve only paired cache counters and distinguish an unfi
   assert.equal(text('session-output'),'≥ 15 tok');
   assert.equal(text('session-child-status'),'子代理历史尚未查全。');
 });
+
+test('a pending live refresh keeps the last priced snapshot including compaction until the next result',async()=>{
+  const doc=createDocument(),nodes=new Map(),reads=[];
+  doc.getElementById=id=>{if(!nodes.has(id))nodes.set(id,doc.createElement('div'));return nodes.get(id);};
+  const view=mountSessionUsage(doc,()=>new Promise(resolve=>reads.push(resolve)));
+  const counters=n=>({totalTokens:n,inputTokens:n,cachedInputTokens:n,outputTokens:0});
+  const snapshot=n=>({mainTotal:counters(n),coveredTokens:n,usd:1,childUsage:{count:0,measuredCount:0}});
+  const text=id=>nodes.get(id).textContent,settle=()=>new Promise(r=>setImmediate(r));
+  view.update('root',counters(90));
+  reads.shift()(snapshot(100));await settle();
+  view.update('root',counters(120));view.update('root',counters(130));
+  assert.equal(text('session-main-tokens'),'100 tok');
+  assert.doesNotMatch(text('session-cost'),/已知部分/);
+  reads.shift()(snapshot(130));await settle();
+  assert.equal(text('session-token-total'),'130 tok');
+  assert.doesNotMatch(text('session-cost'),/已知部分/);
+  reads.shift()({...snapshot(140),partial:true,coveredTokens:130,reason:'model-a · 缺少参考单价（1 条记录）'});await settle();
+  assert.match(text('session-cost'),/已知部分/);
+  assert.match(text('session-cost-status'),/model-a.*10 个 token/);
+});

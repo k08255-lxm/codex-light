@@ -1,5 +1,23 @@
 // Per-conversation overrides; never written to config.toml or browser storage.
 import { icon } from './icons.js';
+import {approvalMode} from './permission-mode.js';
+export const permissionChoices=[['request','请求批准','需要额外权限时由你决定','lock'],['auto','帮我批准','由自动审查代理评估批准请求','shield'],['full','完全访问权限','无需批准，可访问沙箱外文件和网络','globe'],['custom','自定义 (config.toml)','沿用 config.toml 中定义的权限','settings']];
+export function permissionForMode(mode,config){
+ if(mode==='request'||mode==='auto'){
+  const constrained=['workspace-write','read-only'].includes(config?.sandbox);
+  const sandbox=constrained?config.sandbox:'workspace-write';
+  if(constrained&&!config.sandboxPolicy)throw new Error('配置中的沙箱策略无法安全还原，草稿已保留。');
+  const policy=config?.approvalPolicy;
+  const approvalPolicy=policy==='untrusted'||(policy&&typeof policy==='object')?policy:'on-request';
+  return {approvalPolicy,approvalsReviewer:mode==='auto'?'auto_review':'user',sandbox,sandboxPolicy:constrained?config.sandboxPolicy:{type:'workspaceWrite'}};
+ }
+ if(mode==='full')return {approvalPolicy:'never',approvalsReviewer:'user',sandbox:'danger-full-access',sandboxPolicy:{type:'dangerFullAccess'}};
+ if(mode==='custom'){
+  if(!config?.approvalPolicy||!config.sandbox||!config.sandboxPolicy)throw new Error('配置权限尚未完整读取，无法安全还原沙箱策略，草稿已保留。');
+  return {approvalPolicy:config.approvalPolicy,approvalsReviewer:config.approvalsReviewer||'user',sandbox:config.sandbox,sandboxPolicy:config.sandboxPolicy};
+ }
+ return null;
+}
 const normalizeTier=tier=>tier==='priority'?'fast':tier;
 const speedNames={default:'标准',fast:'快速',ultrafast:'超快'};
 function supportsTier(model,tier){
@@ -10,10 +28,11 @@ function supportsTier(model,tier){
 }
 export function createSessionControls({document, defaults, threadId, model=()=>null, onFastChange, notice, permissionStore}) {
  const sessions=new Map();
- // New drafts start with automatic review; existing threads retain configuration inheritance.
+ // A draft with no choice inherits the engine configuration, using automatic
+ // review only when no approval settings were specified.
  const draftKey=Symbol('draft');
  function session(id=threadId()||draftKey){
-  if(!sessions.has(id))sessions.set(id,{permission:id===draftKey?'auto':null,tier:null,restore:false,scope:null,pending:null,revision:0,read:0,selection:0,stale:false});
+  if(!sessions.has(id))sessions.set(id,{permission:null,observed:null,observations:0,tier:null,scope:null,pending:null,revision:0,read:0,selection:0,stale:false});
   return sessions.get(id);
  }
  const current=()=>session();
@@ -34,15 +53,12 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
  }
  const menu=document.createElement('div');menu.className='permission-menu hidden';menu.id='permission-menu';menu.setAttribute('role','menu');
  chip.parentElement.append(menu);chip.setAttribute('aria-haspopup','menu');chip.setAttribute('aria-controls',menu.id);chip.setAttribute('aria-expanded','false');
- const choices=[['request','请求批准','需要额外权限时由你决定','lock'],['auto','帮我批准','由自动审查代理评估批准请求','shield'],['full','完全访问权限','无需批准，可访问沙箱外文件和网络','globe'],['custom','自定义 (config.toml)','沿用 config.toml 中定义的权限','settings']];
+ const choices=permissionChoices;
  const heading=document.createElement('div');heading.className='permission-menu-heading';heading.id='permission-menu-heading';heading.textContent='操作权限';menu.setAttribute('aria-labelledby',heading.id);menu.append(heading);
  const chipIcon=document.createElement('span');chipIcon.className='permission-chip-icon';chipIcon.setAttribute('aria-hidden','true');const oldChipIcon=chip.querySelector(':scope > .ui-icon, :scope > [data-icon]');if(oldChipIcon)oldChipIcon.replaceWith(chipIcon);else chip.prepend(chipIcon);
  // Display-only inference: reading a configuration never creates a turn override.
- function configuredMode(config){
-  if(config?.approvalPolicy==='never'&&config?.sandbox==='danger-full-access'&&config?.approvalsReviewer==='user')return 'full';
-  if(config?.approvalPolicy==='on-request'&&config?.sandbox==='workspace-write'&&(!config.sandboxPolicy||Object.keys(config.sandboxPolicy).every(key=>key==='type'))){if(config.approvalsReviewer==='user')return 'request';if(config.approvalsReviewer==='auto_review')return 'auto';}
-  return 'custom';
- }
+ function defaultAuto(config){return !!config&&!config.approvalPolicy&&!config.approvalsReviewer;}
+ function configuredMode(config){return defaultAuto(config)?'auto':config?approvalMode(config.approvalPolicy??'on-request',config.approvalsReviewer??'user',config.sandbox==='danger-full-access'):null;}
  function positionMenu(){
   const window=document.defaultView,rect=chip.getBoundingClientRect(),viewport=window.visualViewport;
   const left=viewport?.offsetLeft||0,top=viewport?.offsetTop||0,width=viewport?.width||document.documentElement.clientWidth,height=viewport?.height||window.innerHeight;
@@ -53,11 +69,13 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
  function close(focus=false){menu.classList.add('hidden');chip.setAttribute('aria-expanded','false');if(focus)chip.focus();}
  function render(){
   const value=current(), config=defaults(), unavailable=threadId()&&permissionStore&&(!value.scope||value.stale);
-  const displayMode=value.permission||configuredMode(config), choice=choices.find(([id])=>id===displayMode);
-  const label=value.pending?'正在保存':unavailable?'读取批准方式':displayMode==='custom'?'自定义':choice[1];
+  const followsConfig=value.permission==='custom';
+  const displayMode=followsConfig?approvalMode(config?.approvalPolicy,config?.approvalsReviewer??'user',config?.sandbox==='danger-full-access'):value.permission||(threadId()?value.observed:configuredMode(config));
+  const choice=choices.find(([id])=>id===displayMode);
+  const label=value.pending?'正在保存':unavailable?'读取批准方式':displayMode==='custom'?'自定义':choice?.[1]||(followsConfig||!threadId()?'跟随配置':'跟随会话');
   chip.querySelector('.label').textContent=label;
-  chipIcon.replaceChildren(icon(document,unavailable?'shield':choice[3],{size:15}));
-  chip.title=unavailable?'正在确认此对话保存的批准方式':value.permission?label+' · 下一条消息生效':label+' · 继承 config.toml · '+(config?.approvalPolicy||'配置尚未完整读取');
+  chipIcon.replaceChildren(icon(document,unavailable?'shield':choice?.[3]||'shield',{size:15}));
+  chip.title=unavailable?'正在确认此对话保存的批准方式':followsConfig?label+' · 继承 config.toml':value.permission?label+' · 下一条消息生效':threadId()?(displayMode?label+' · 此对话的引擎设置':'沿用此对话的引擎设置，尚无可确认的审批记录'):label+' · 新对话默认值';
   chip.dataset.warning=String(!unavailable&&displayMode==='full');
   const speed=speedState(value,config);
   const track=document.getElementById('reasoning-track');
@@ -93,7 +111,7 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
    trigger.setAttribute('aria-label',['模型与思考强度',name,document.getElementById('reasoning-label').textContent,speedLabel].filter(Boolean).join('，'));
    trigger.title=[document.getElementById('reasoning-model-name').title||name,speedLabel].filter(Boolean).join(' · ');
   }
-  for(const button of menu.querySelectorAll('button'))button.setAttribute('aria-checked',String(!unavailable&&button.dataset.value===displayMode));
+  for(const button of menu.querySelectorAll('button'))button.setAttribute('aria-checked',String(!unavailable&&button.dataset.value===(value.permission||displayMode)));
   if(!menu.classList.contains('hidden'))positionMenu();
  }
  function choose(mode){
@@ -105,10 +123,8 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
    }).catch(error=>notice('未能读取对话批准方式：'+error.message,true));
    return;
   }
-  if(mode==='custom' && (!defaults()?.approvalPolicy||!defaults()?.sandbox)){
-   notice('配置权限尚未完整读取，暂不能恢复自定义。请重新读取配置后再试。',true);return;
-  }
-  value.permission=mode;value.restore=mode==='custom';value.revision++;
+  try{permissionForMode(mode,defaults());}catch(error){notice(error.message,true);return;}
+  value.permission=mode;value.revision++;
   if(id && permissionStore){
    const scope=value.scope,revision=value.revision;
    const task=Promise.resolve(value.pending).then(async()=>{
@@ -117,7 +133,7 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
     if(saved?.scope!==scope||saved?.mode!==mode)throw new Error('保存回执与所选批准方式不符。');
    }).catch(error=>{
     if(sessions.get(id)!==value||value.revision!==revision)return;
-    value.scope=null;value.permission=null;value.restore=false;
+    value.scope=null;value.permission=null;
     notice('未能保存对话批准方式：'+error.message,true);
    });
    value.pending=task;task.finally(()=>{
@@ -145,13 +161,17 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
  for(const button of document.getElementById('speed-options')?.querySelectorAll('button')??[]){
   button.addEventListener('click',()=>chooseTier(button.dataset.tier));
  }
- function snapshot(id=threadId(),config=defaults()){const value=id?session(id):session(draftKey);if(id&&permissionStore&&!value.scope)throw new Error('正在读取对话批准方式，请稍后再试。');let permission=null;if(value.permission==='request'||value.permission==='auto')permission={approvalPolicy:'on-request',approvalsReviewer:value.permission==='auto'?'auto_review':'user',sandbox:'workspace-write',sandboxPolicy:{type:'workspaceWrite'}};if(value.permission==='full')permission={approvalPolicy:'never',approvalsReviewer:'user',sandbox:'danger-full-access',sandboxPolicy:{type:'dangerFullAccess'}};if(value.permission==='custom'&&value.restore){if(!config?.approvalPolicy||!config?.sandbox)throw new Error('无法还原配置权限；配置尚未完整读取。');permission={approvalPolicy:config.approvalPolicy,approvalsReviewer:config.approvalsReviewer||'user',sandbox:config.sandbox,sandboxPolicy:config.sandboxPolicy};}return structuredClone({permission,serviceTier:speedState(value,config).override});}
+ function snapshot(id=threadId(),config=defaults()){
+  const value=id?session(id):session(draftKey);
+  if(id&&permissionStore&&!value.scope)throw new Error('正在读取对话批准方式，请稍后再试。');
+  const permission=permissionForMode(value.permission,config)??(!id&&defaultAuto(config)?{approvalsReviewer:'auto_review'}:null);
+  return structuredClone({permission,serviceTier:speedState(value,config).override});
+ }
  function params(snapshot,kind){
   const result={};
   if(snapshot?.permission){
    const {approvalPolicy,approvalsReviewer,sandbox,sandboxPolicy}=snapshot.permission;
-   if(!sandboxPolicy)throw new Error('配置中的沙箱策略无法安全还原，草稿已保留。');
-   Object.assign(result,{approvalPolicy,approvalsReviewer},kind==='thread'?{sandbox}:{sandboxPolicy});
+   Object.assign(result,{approvalsReviewer},approvalPolicy&&{approvalPolicy},sandboxPolicy&&(kind==='thread'?{sandbox}:{sandboxPolicy}));
   }
   if(snapshot?.serviceTier)result.serviceTier=snapshot.serviceTier;
   return result;
@@ -159,28 +179,44 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
  function hydrate(value,stored){
   if(typeof stored?.scope!=='string'||(stored.mode!==null&&!choices.some(([mode])=>mode===stored.mode)))throw new Error('无法读取对话批准方式。');
   if(stored.warning){
-   value.scope=null;value.permission=null;value.restore=false;
+   value.scope=null;value.permission=null;
    notice(stored.warning,true);return;
   }
-  value.scope=stored.scope;value.permission=stored.mode;value.restore=stored.mode==='custom';
+  value.scope=stored.scope;value.permission=stored.mode;
  }
  async function load(id){
   if(!permissionStore)return;
-  const value=session(id), revision=value.revision, read=++value.read;
+  const value=session(id), revision=value.revision, observations=value.observations, read=++value.read;
   value.stale=true;
   if(id===threadId())render();
   await value.pending;
   const latest=()=>sessions.get(id)===value&&value.revision===revision&&value.read===read;
   try{
    const stored=await permissionStore({threadId:id});
-   if(latest())hydrate(value,stored);
+   if(latest()){
+    hydrate(value,stored);
+    if(value.observations===observations&&stored.observedMode)value.observed=stored.observedMode;
+   }
   }catch(error){
-   if(latest()){value.scope=null;value.permission=null;value.restore=false;}
+   if(latest()){value.scope=null;value.permission=null;}
    throw error;
   }finally{if(latest()){value.stale=false;if(id===threadId())render();}}
  }
- function adopt(id){const draft=sessions.get(draftKey);if(draft)sessions.set(id,{...draft});sessions.delete(draftKey);render();}
+ function adopt(id){
+  const draft=sessions.get(draftKey);if(draft)sessions.set(id,{...draft});
+  sessions.delete(draftKey);
+  // Explicit choices receive their account scope in thread/start. Inherited
+  // drafts have no stored override but still need that scope for later sends.
+  if(!draft?.permission&&permissionStore)void load(id).catch(error=>notice('未能读取对话批准方式：'+error.message,true));
+  render();
+ }
  function restore(stored,serviceTier){if(stored)hydrate(current(),stored);if(serviceTier!==undefined)current().inheritedTier=serviceTier;close();render();}
+ function observe(id,settings){
+  if(!id||!settings?.approvalPolicy||(id!==threadId()&&!sessions.has(id)))return;
+  const value=session(id);value.observations++;
+  value.observed=approvalMode(settings.approvalPolicy,settings.approvalsReviewer,(settings.sandboxPolicy??settings.sandbox)?.type==='dangerFullAccess');
+  if(id===threadId())render();
+ }
  function reset(){sessions.clear();close();render();}
  function invalidate(){
   for(const [id,value] of sessions)if(id!==draftKey){value.stale=true;value.read++;}
@@ -195,5 +231,5 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
   if(id&&session(id).stale)throw new Error('正在同步此对话的批准方式，请稍后再发送。');
   return snapshot(id,config);
  }
- render();return {snapshot:confirmedSnapshot,params,adopt,restore,render,load,changed,invalidate,reset,modelChangeTier,mode:(id)=>session(id).permission};
+ render();return {snapshot:confirmedSnapshot,params,adopt,restore,observe,render,load,changed,invalidate,reset,modelChangeTier,mode:(id)=>session(id).permission};
 }

@@ -20,6 +20,7 @@ public class ServerConfigManager {
     private static final String KEY_SECURE_HISTORY = "history_encrypted_v1";
     private static final String KEY_AUTO_CONNECT = "auto_connect";
     private final SharedPreferences prefs;
+    private static final Object HISTORY_LOCK = new Object();
     private boolean storageError;
     public String getNetworkBinding() { return prefs.getString("connection_network_v1", ""); }
     public void saveNetworkBinding(String fingerprint) {
@@ -49,29 +50,45 @@ public class ServerConfigManager {
 
     public void saveCurrent(ServerConfig config, String networkBinding) {
         if (config == null) return;
-        try {
-        String encrypted = CredentialCipher.seal(config.getToken());
-        if (!prefs.edit()
-            .putString(KEY_CURRENT_HOST_ID, config.getRemoteHostId())
-            .putString(KEY_CURRENT_SCHEME, config.getScheme())
-            .putString(KEY_CURRENT_HOST, config.getHost())
-            .putInt(KEY_CURRENT_PORT, config.getPort())
-            .putString(KEY_SECURE_TOKEN, encrypted).remove(KEY_CURRENT_TOKEN)
-            .putString("connection_network_v1", networkBinding)
-            .commit()) throw new IllegalStateException("Cannot save connection");
-        addToHistory(config);
-        } catch (Exception failure) { storageError = true; }
+        synchronized (HISTORY_LOCK) {
+            try {
+                List<ServerConfig> history = readHistory();
+                if (storageError) return;
+                SharedPreferences.Editor editor = prefs.edit()
+                    .putString(KEY_CURRENT_HOST_ID, config.getRemoteHostId())
+                    .putString(KEY_CURRENT_SCHEME, config.getScheme())
+                    .putString(KEY_CURRENT_HOST, config.getHost())
+                    .putInt(KEY_CURRENT_PORT, config.getPort())
+                    .putString(KEY_SECURE_TOKEN, CredentialCipher.seal(config.getToken())).remove(KEY_CURRENT_TOKEN)
+                    .putString("connection_network_v1", networkBinding);
+                writeHistory(editor, ConnectionHistory.record(config, history));
+            } catch (Exception failure) { storageError = true; }
+        }
     }
 
     public ServerConfig getCurrent() {
-        String host = prefs.getString(KEY_CURRENT_HOST, "");
-        int port = prefs.getInt(KEY_CURRENT_PORT, 0);
-        String token = readSecret(KEY_SECURE_TOKEN, KEY_CURRENT_TOKEN, "");
-        if (host.isEmpty()) return null;
-        return new ServerConfig(prefs.getString(KEY_CURRENT_SCHEME, "http"), host, port, token, prefs.getString(KEY_CURRENT_HOST_ID, ""));
+        synchronized (HISTORY_LOCK) {
+            String host = prefs.getString(KEY_CURRENT_HOST, "");
+            if (host.isEmpty()) return null;
+            return new ServerConfig(prefs.getString(KEY_CURRENT_SCHEME, "http"), host,
+                    prefs.getInt(KEY_CURRENT_PORT, 0), readSecret(KEY_SECURE_TOKEN, KEY_CURRENT_TOKEN, ""),
+                    prefs.getString(KEY_CURRENT_HOST_ID, ""));
+        }
     }
 
     public List<ServerConfig> getHistory() {
+        synchronized (HISTORY_LOCK) {
+            List<ServerConfig> previous = readHistory();
+            List<ServerConfig> compact = ConnectionHistory.compact(previous);
+            if (!storageError && compact.size() < previous.size()) {
+                try { writeHistory(prefs.edit(), compact); }
+                catch (Exception failure) { storageError = true; }
+            }
+            return compact;
+        }
+    }
+
+    private List<ServerConfig> readHistory() {
         List<ServerConfig> list = new ArrayList<>();
         String jsonStr = readSecret(KEY_SECURE_HISTORY, KEY_HISTORY_JSON, "[]");
         try {
@@ -90,30 +107,26 @@ public class ServerConfigManager {
         return list;
     }
 
-    public void addToHistory(ServerConfig newCfg) {
-        if (newCfg == null || newCfg.getHost().isEmpty()) return;
-        List<ServerConfig> current = getHistory();
-        if (storageError) return; // Do not overwrite unreadable history.
-        List<ServerConfig> updated = ConnectionHistory.record(newCfg, current);
-        try {
-            JSONArray arr = new JSONArray();
-            for (ServerConfig c : updated) {
-                JSONObject obj = new JSONObject();
-                obj.put("remoteHostId", c.getRemoteHostId());
-                obj.put("scheme", c.getScheme());
-                obj.put("host", c.getHost());
-                obj.put("port", c.getPort());
-                obj.put("token", c.getToken());
-                obj.put("time", c.getLastConnectedAt());
-                arr.put(obj);
-            }
-            String encrypted = CredentialCipher.seal(arr.toString());
-            if (!prefs.edit().putString(KEY_SECURE_HISTORY, encrypted).remove(KEY_HISTORY_JSON).commit())
-                throw new IllegalStateException("Cannot save connection history");
-        } catch (Exception failure) { storageError = true; }
+    private void writeHistory(SharedPreferences.Editor editor, List<ServerConfig> updated) throws Exception {
+        JSONArray arr = new JSONArray();
+        for (ServerConfig c : updated) {
+            JSONObject obj = new JSONObject();
+            obj.put("remoteHostId", c.getRemoteHostId());
+            obj.put("scheme", c.getScheme());
+            obj.put("host", c.getHost());
+            obj.put("port", c.getPort());
+            obj.put("token", c.getToken());
+            obj.put("time", c.getLastConnectedAt());
+            arr.put(obj);
+        }
+        String encrypted = CredentialCipher.seal(arr.toString());
+        if (!editor.putString(KEY_SECURE_HISTORY, encrypted).remove(KEY_HISTORY_JSON).commit())
+            throw new IllegalStateException("Cannot save connection history");
     }
 
     public void clearHistory() {
-        prefs.edit().remove(KEY_HISTORY_JSON).remove(KEY_SECURE_HISTORY).apply();
+        synchronized (HISTORY_LOCK) {
+            prefs.edit().remove(KEY_HISTORY_JSON).remove(KEY_SECURE_HISTORY).apply();
+        }
     }
 }

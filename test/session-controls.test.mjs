@@ -4,7 +4,6 @@ import {createSessionControls} from '../public/session-controls.js';
 import {createDocument} from './mini-dom.mjs';
 
 const configured={model:'configured-model',approvalPolicy:'never',approvalsReviewer:'user',sandbox:'danger-full-access',sandboxPolicy:{type:'dangerFullAccess'},serviceTier:'fast'};
-const autoPermission={approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write',sandboxPolicy:{type:'workspaceWrite'}};
 function fixture({id=null,config=structuredClone(configured),model,onFastChange,permissionStore}={}){
  const document=createDocument(),host=document.createElement('div');document.body.append(host);
  const chip=document.createElement('button');chip.id='permissions-info';const oldIcon=document.createElement('span');oldIcon.className='ui-icon';
@@ -17,11 +16,11 @@ function fixture({id=null,config=structuredClone(configured),model,onFastChange,
 }
 
 test('a new draft defaults to auto review and sends its real approval fields without overriding model or Fast',()=>{
- const h=fixture(),before=structuredClone(h.config);
+ const h=fixture({config:{sandbox:'read-only',serviceTier:'fast'}}),before=structuredClone(h.config);
  assert.equal(h.label.textContent,'帮我批准');
- const snapshot=h.controller.snapshot();assert.deepEqual(snapshot,{permission:autoPermission,serviceTier:null});
- assert.deepEqual(h.controller.params(snapshot,'thread'),{approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write'});
- assert.deepEqual(h.controller.params(snapshot,'turn'),{approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandboxPolicy:{type:'workspaceWrite'}});
+ const snapshot=h.controller.snapshot();assert.deepEqual(snapshot,{permission:{approvalsReviewer:'auto_review'},serviceTier:null});
+ assert.deepEqual(h.controller.params(snapshot,'thread'),{approvalsReviewer:'auto_review'});
+ assert.deepEqual(h.controller.params(snapshot,'turn'),{approvalsReviewer:'auto_review'});
  assert.equal(h.fast.checked,true,'Fast still follows its configured value');
  assert.deepEqual(h.config,before,'configuration is read-only');
 });
@@ -44,35 +43,38 @@ test('Fast follows the thread override and advertised model tiers, including leg
  assert.equal(h.fast.checked,true);assert.equal(h.controller.snapshot().serviceTier,null);assert.equal(h.controller.modelChangeTier(),'fast');
 });
 
-test('an existing thread inherits configuration instead of gaining the new-draft permission override',()=>{
+test('an existing thread shows its native reviewer, independent of new-draft defaults',()=>{
  const h=fixture({id:'existing'});
- assert.equal(h.label.textContent,'完全访问权限');
+ assert.equal(h.label.textContent,'跟随会话');
+ h.controller.observe('existing',{approvalPolicy:'on-request',approvalsReviewer:'guardian_subagent',sandboxPolicy:{type:'workspaceWrite',networkAccess:true}});
+ assert.equal(h.label.textContent,'帮我批准');
  assert.deepEqual(h.controller.snapshot(),{permission:null,serviceTier:null});
  assert.deepEqual(h.controller.params(h.controller.snapshot(),'thread'),{});
  assert.deepEqual(h.controller.params(h.controller.snapshot(),'turn'),{});
- h.setId(null);assert.deepEqual(h.controller.snapshot().permission,autoPermission);
+ h.setId(null);assert.equal(h.label.textContent,'完全访问权限');assert.equal(h.controller.snapshot().permission,null);
  h.setId('existing');assert.equal(h.controller.snapshot().permission,null);
 });
 
-test('explicit choices survive draft adoption while the next new draft returns to auto review',()=>{
+test('explicit choices survive draft adoption while the next new draft uses the configured default',()=>{
  for(const mode of ['request','full','custom']){
   const h=fixture();h.choose(mode);const selected=h.controller.snapshot();
-  assert.equal(h.label.textContent,mode==='request'?'请求批准':mode==='full'?'完全访问权限':'自定义');
+  assert.equal(h.label.textContent,mode==='request'?'请求批准':'完全访问权限');
   assert.equal(selected.permission.approvalsReviewer,'user');
   // Composer adopts the created id before replacing its current draft thread.
   h.controller.adopt('created');h.setId('created');
   assert.deepEqual(h.controller.snapshot(),selected,mode);
-  h.setId(null);assert.equal(h.label.textContent,'帮我批准');assert.deepEqual(h.controller.snapshot().permission,autoPermission);
+  h.setId(null);assert.equal(h.label.textContent,'完全访问权限');assert.equal(h.controller.snapshot().permission,null);
   h.setId('created');assert.deepEqual(h.controller.snapshot(),selected,'revisiting preserves the explicit choice');
  }
 });
 
 test('restoring custom from the default auto mode needs complete configuration and preserves errors',()=>{
  const h=fixture({config:null});h.choose('custom');
- assert.equal(h.label.textContent,'帮我批准');assert.deepEqual(h.controller.snapshot().permission,autoPermission);
+ assert.equal(h.label.textContent,'跟随配置');assert.equal(h.controller.snapshot().permission,null);
  assert.equal(h.notices.length,1);assert.match(h.notices[0][0],/配置权限尚未完整读取/);assert.equal(h.notices[0][1],true);
  h.setConfig({approvalPolicy:'on-request',approvalsReviewer:'user',sandbox:'workspace-write',sandboxPolicy:{type:'workspaceWrite',networkAccess:true},serviceTier:'default'});
  h.choose('custom');const snapshot=h.controller.snapshot();
+ assert.equal(h.label.textContent,'请求批准');
  assert.equal(snapshot.permission.approvalsReviewer,'user');
  assert.deepEqual(h.controller.params(snapshot,'turn'),{approvalPolicy:'on-request',approvalsReviewer:'user',sandboxPolicy:{type:'workspaceWrite',networkAccess:true}});
  assert.equal(snapshot.serviceTier,null);
@@ -91,7 +93,7 @@ test('reopening a thread in a fresh client restores its own choice before issuin
  assert.equal(second.label.textContent,'请求批准');
  assert.deepEqual(second.controller.params(second.controller.snapshot(),'turn'),{approvalPolicy:'on-request',approvalsReviewer:'user',sandboxPolicy:{type:'workspaceWrite'}});
  second.setId('two');await second.controller.load('two');assert.deepEqual(second.controller.params(second.controller.snapshot(),'turn'),{});
- second.setId(null);assert.equal(second.label.textContent,'帮我批准');
+ second.setId(null);assert.equal(second.label.textContent,'完全访问权限');
 });
 
 test('a save receipt cannot unlock a pending cross-device read that saw a newer mode',async()=>{
@@ -115,6 +117,14 @@ test('a save receipt cannot unlock a pending cross-device read that saw a newer 
  readFinish({scope:'current',mode:'request'});await sync;
  assert.equal(h.label.textContent,'请求批准');
  assert.equal(h.controller.snapshot().permission.approvalsReviewer,'user');
+});
+
+test('auto review preserves explicit workspace rules and existing read-only or untrusted restrictions',()=>{
+ for(const [sandbox,sandboxPolicy] of [['workspace-write',{type:'workspaceWrite',writableRoots:['/example'],networkAccess:true,excludeSlashTmp:true}],['read-only',{type:'readOnly',networkAccess:false}]]){
+  const h=fixture({config:{sandbox,sandboxPolicy,approvalPolicy:'untrusted',approvalsReviewer:'user'}});
+  h.choose('auto');assert.equal(h.label.textContent,'帮我批准');
+  assert.deepEqual(h.controller.params(h.controller.snapshot(),'turn'),{sandboxPolicy,approvalPolicy:'untrusted',approvalsReviewer:'auto_review'});
+ }
 });
 
 test('disconnect invalidates pending reads and requires a fresh confirmed permission',async()=>{

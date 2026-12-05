@@ -1,7 +1,8 @@
 import {refreshButton} from './icons.js';
 
 const THREAD_LIMIT='agents.max_concurrent_threads_per_session';
-const labels={model:'默认模型',model_reasoning_effort:'思考强度',web_search:'网页搜索',approval_policy:'批准策略',sandbox_mode:'沙盒模式',[THREAD_LIMIT]:'并发线程上限'};
+const labels={model:'默认模型',model_reasoning_effort:'思考强度',web_search:'网页搜索',approvals_reviewer:'默认审批方式',approval_policy:'批准策略',sandbox_mode:'沙盒模式',[THREAD_LIMIT]:'并发线程上限'};
+const reviewerLabels={user:'请求批准',auto_review:'帮我批准',guardian_subagent:'帮我批准'};
 const text=value=>value==null?'引擎默认':String(value).slice(0,2000);
 
 export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWindow,readWindowCatalog,clock=()=>Date.now()}={}){
@@ -33,7 +34,7 @@ export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWi
   for(const label of [modelLabel,sizeLabel]){const row=node('div',undefined,'config-settings-field');row.append(label);fields.append(row);}
   const windowHead=node('div',undefined,'settings-card-head');windowHead.append(node('h2','模型上下文窗口','section-title'));
   if(readWindowCatalog)windowHead.append(catalogRefresh);
-  windowPanel.append(windowHead,node('p','按模型设置，下轮生效。','fine'),fields,windowMode,catalogInfo,controls,windowStatus);
+  windowPanel.append(windowHead,node('p','为本引擎的同名模型设置会话窗口，优先于供应商模型默认值，下轮生效。','fine'),fields,windowMode,catalogInfo,controls,windowStatus);
   container.append(windowPanel);
  }
  function showWindowInfo(){
@@ -113,26 +114,30 @@ export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWi
   windowClear.disabled=busy||unknown||!Object.hasOwn(snapshot?.contextWindows||{},windowModel.value);
  }
  function clearPlan(){prepared=null;diff.replaceChildren();}
- function options(control,values,selected,label){
+ function options(control,values,selected,label,names={}){
   control.replaceChildren();
   for(const value of new Set([selected,...values])){
-   const opt=node('option',value===selected?label:text(value));opt.value=String(value??'');control.append(opt);
+   const opt=node('option',names[value]??(value===selected?label:text(value)));opt.value=String(value??'');control.append(opt);
   }
   control.value=String(selected??'');
  }
  function renderFields(){
   fields.replaceChildren();inputs.clear();
   for(const [key,label] of Object.entries(labels)){
-   const f=snapshot.fields[key];if(!f||f.readonly!==false)continue;
-   if(key!==THREAD_LIMIT&&!(f.options||[]).some(value=>value!==f.value))continue;
+   const f=snapshot.fields[key];if(!f)continue;
+   const fixed=f.readonly!==false||key!==THREAD_LIMIT&&!(f.options||[]).some(value=>value!==f.value);
+   if(fixed&&key!=='approvals_reviewer')continue;
    const wrapper=node('div',undefined,'config-settings-field'),row=node('label');
    const copy=node('span',undefined,'setting-copy');copy.append(node('strong',label));
    let control;
-   if(key===THREAD_LIMIT){
+   if(fixed){
+    copy.append(node('small',f.reason||'由当前配置控制。','fine'));row.append(copy,node('span',reviewerLabels[f.value]||f.label));wrapper.append(row);fields.append(wrapper);continue;
+   }else if(key===THREAD_LIMIT){
     control=node('input');control.type='number';control.min='1';control.step='1';control.inputMode='numeric';control.placeholder='引擎默认';control.value=String(f.value??'');
     copy.append(node('small','包含主线程，调整后在新会话生效。','fine'));
    }else{
-    control=node('select');options(control,f.options,f.value,f.label);
+    control=node('select');options(control,f.options,f.value,f.label,key==='approvals_reviewer'?reviewerLabels:{});
+    if(key==='approvals_reviewer')copy.append(node('small','选择由谁评估新对话中的批准请求。','fine'));
    }
    control.setAttribute('aria-label',label);row.append(copy,control);wrapper.append(row);fields.append(wrapper);inputs.set(key,control);
    const change=()=>{

@@ -50,12 +50,14 @@ export function tunnelEndpoint(input) {
 export class LanAccess {
  #retryTimer=null;#retryDelay=5000;
  #restoreTunnelRelay;
+ #trustedAdapters;
  #revision=0;#stopRevision=0;#handler;#publicPaths;#networkInterfaces;#serverFactory;#session=null;#queue=Promise.resolve();#closed=false;#pairing=null;#preference=null;#restoreError=null;#restoring=false;#monitor=null;#store;#networkIdentity;#networkSnapshot;#beforeListenerClose;#tunnel;
- constructor({handler,publicPaths=['/','/index.html'],networkInterfaces=os.networkInterfaces,serverFactory=listener=>http.createServer(listener),preferenceStore=null,networkIdentity=null,networkSnapshot=null,beforeListenerClose=null,restoreTunnelRelay=null,tunnel=false}={}){
+ constructor({handler,publicPaths=['/','/index.html'],networkInterfaces=os.networkInterfaces,serverFactory=listener=>http.createServer(listener),preferenceStore=null,networkIdentity=null,networkSnapshot=null,trustedAdapters=null,beforeListenerClose=null,restoreTunnelRelay=null,tunnel=false}={}){
   if(typeof handler!=='function'||typeof networkInterfaces!=='function'||typeof serverFactory!=='function')throw new TypeError('LAN handler and providers must be functions');
   if(!Array.isArray(publicPaths)||publicPaths.some(value=>typeof value!=='string'||!value.startsWith('/')||/[?#]/.test(value)||value.startsWith('/api/')))throw new TypeError('LAN public paths must contain static paths only');
   this.#store=preferenceStore;this.#networkIdentity=networkIdentity;this.#networkSnapshot=networkSnapshot;this.#beforeListenerClose=beforeListenerClose;this.#tunnel=tunnel;
   this.#restoreTunnelRelay=restoreTunnelRelay;
+  this.#trustedAdapters=trustedAdapters;
   this.#handler=handler;this.#publicPaths=new Set(publicPaths);this.#networkInterfaces=networkInterfaces;this.#serverFactory=serverFactory;
  }
  #addresses(){
@@ -77,6 +79,20 @@ export class LanAccess {
   return {...endpoint,mode:enabled?session.mode:null,endpoints,restoring:this.#restoring,retryScheduled:!!this.#retryTimer,persistent:!!this.#preference,persistenceAvailable:!!this.#store&&!!this.#networkIdentity,restoreError:this.#restoreError,addresses,transport:'http',encrypted:false};
  }
  #serial(run){const next=this.#queue.then(run,run);this.#queue=next.catch(()=>{});return next;}
+ async settingsStatus(state=this.status()){
+  if(!this.#trustedAdapters||state.enabled||state.persistent)return state;
+  const candidates=this.#addresses().filter(row=>row.adapters.size===1);
+  const names=[...new Set(candidates.map(row=>row.name))];
+  // This hint never authorizes a listener. Enabling rechecks the network identity.
+  let preferredAddress=null;
+  if(names.length){
+   try{
+    const trusted=await this.#trustedAdapters(names);
+    preferredAddress=candidates.find(row=>trusted.includes(row.name))?.address??null;
+   }catch{ /* Leave selection to the user when Windows cannot identify a trusted adapter. */ }
+  }
+  return {...this.status(),preferredAddress};
+ }
  #invalidate(session=this.#session){
   if(!session)return;
   this.#pairing=null;

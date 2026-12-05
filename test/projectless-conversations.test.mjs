@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createServer} from '../src/server.mjs';
 import {DemoClient} from '../src/demo.mjs';
+import {OngoingDemoClient} from './fixtures/ongoing-demo-client.mjs';
 
 async function post(app,pathname,input){
  const response=await fetch(app.origin+pathname,{method:'POST',headers:{Authorization:`Bearer ${app.token}`,'Content-Type':'application/json'},body:JSON.stringify(input)});
@@ -18,7 +19,7 @@ const rpc=(app,method,params,mutating=false)=>post(app,'/api/rpc',{method,params
 test('isolated projectless paths, selection and confirmed activity survive a server restart',async()=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'codex-light-projectless-'));
  const projectsRoot=path.join(root,'state');
- const client=new DemoClient();
+ const client=new OngoingDemoClient();
  const open=async client=>{const app=await createServer({demo:true,client,projectsRoot});await app.started;return app;};
  let app;
  try{

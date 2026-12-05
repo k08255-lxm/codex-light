@@ -65,6 +65,23 @@ test('validation and compatibility errors do not dispatch a turn, fork, or injec
  assert.ok(!calls.some(([method])=>method==='turn/start'));
 });
 
+test('a side turn accepts confirmed attachments without text and uses its own model and approvals',async t=>{
+ const {rpc,chats,calls,parent}=await setup(t);
+ const {child}=await chats.start({threadId:parent,model:'demo-six',effort:'high'});
+ const attachments={inputs:[{type:'image',url:'data:image/png;base64,fixture'}],descriptions:[{type:'image',name:'example.png',size:12,mime:'image/png'}]};
+ const permission={approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:'workspace-write',sandboxPolicy:{type:'workspaceWrite'}};
+ const finished=completed(rpc,child);
+ await chats.send({child,question:'',model:'second-model',effort:'medium',permission},attachments);
+ await finished;
+ const params=calls.find(([method])=>method==='turn/start')[1];
+ assert.deepEqual(params.input,attachments.inputs);
+ assert.equal(params.threadId,child);assert.equal(params.model,'second-model');assert.equal(params.effort,'medium');
+ assert.equal(params.approvalsReviewer,'auto_review');assert.deepEqual(params.sandboxPolicy,permission.sandboxPolicy);
+ const message=chats.snapshot(child).messages.find(row=>row.type==='userMessage');
+ assert.equal(message.text,'');assert.deepEqual(message.attachments,attachments.descriptions);
+ assert.equal(rpc.turns.get(parent).length,0);
+});
+
 test('native account/read summaries preserve a running and retained child; verified account and connection changes invalidate it',async t=>{
  const client=new DemoClient(),app=await createServer({client});await app.started;t.after(()=>app.close());
  const {thread:parent}=await client.call('thread/start',{cwd:process.cwd()});

@@ -1,6 +1,7 @@
 import { historyViewport } from './history-viewport.js';
 import { mountTurnTimeline } from './ui/turn-timeline.js';
 import { browserCompletionTitle, renderBrowserCompletion } from './ui/browser-activity.js';
+import {missingComputerUseHost} from './ui/computer-use.js';
 import {createTurnActions,createTurnUsageSource} from './ui/turn-actions.js';
 // Conversation view: one keyed DOM tree per turn built from state.buildTurns().
 // Messages and compaction stay visible; consecutive operations form collapsible groups.
@@ -175,6 +176,7 @@ export function describeItem(item,now=Date.now()) {
       return {icon:'edit', verb:(itemState(item)==='done'?'已':'')+verb, target:path.split(/[\\/]/).at(-1), title:change?.kind?.move_path ? path+' → '+change.kind.move_path : path};
     }
     case 'mcpToolCall':
+      if(missingComputerUseHost(item))return {icon:'computer',verb:'电脑控制未连接',target:'检查本机电脑控制组件'};
       if (item.server === 'cua_repl' && item.tool === 'js') return {icon:'computer',verb:'电脑操作',target:firstLine(item.arguments?.title)};
       return { icon: 'plug', verb: done ? '已调用' : '调用', target: [firstLine(item.server), firstLine(item.tool)].filter(Boolean).join(' / ') };
     case 'dynamicToolCall': return { icon: 'plug', verb: done ? '已调用' : '调用', target: firstLine(item.tool) || '工具' };
@@ -538,7 +540,7 @@ function longTextView(document, { render, label = '正文', onCopy, scrollContro
 
 // ---------- View ----------
 
-export function mountConversation(host, { onLocalLink, getCwd = () => '', getThreadId = () => '', onAnswerAsync, questionIgnores, onCopy, onFork, readTurnUsage, ensurePrices, costCurrency, getContext, artifacts = null, loadAgentThread, onOpenAgent, scrollController = null } = {}) {
+export function mountConversation(host, { onLocalLink, getCwd = () => '', getThreadId = () => '', computerUseRecovery, onAnswerAsync, questionIgnores, onCopy, onFork, readTurnUsage, ensurePrices, costCurrency, getContext, artifacts = null, loadAgentThread, onOpenAgent, scrollController = null } = {}) {
   const document = host.ownerDocument;
   const turns = new Map(); // turn id -> view
   const usageSource=readTurnUsage?createTurnUsageSource(readTurnUsage):null;
@@ -772,6 +774,11 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
   function renderRowDetail(view) {
     if (!view.node.open) return;
     const {text,output,images:candidates}=view.content;
+    const openComputerUse=missingComputerUseHost(view.item)&&computerUseRecovery?.();
+    if(openComputerUse&&!view.recovery){
+      view.recovery=el(document,'button','subtle','检查电脑控制连接');view.recovery.type='button';
+      view.recovery.addEventListener('click',openComputerUse);view.node.append(view.recovery);
+    }else if(view.recovery&&!openComputerUse){view.recovery.remove();view.recovery=null;}
     if(candidates.length){
       const signature=JSON.stringify(candidates);
       if(view.imageSignature!==signature){view.images?.release?.();view.images?.remove();view.images=artifacts.strip(candidates);view.imageSignature=signature;view.node.append(view.images);}

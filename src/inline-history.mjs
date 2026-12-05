@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {contextFields,contextSnapshot} from '../public/context-usage.js';
 import {parseLocalCodexUsage,MAX_RECOVERY_LOG_BYTES,replyTiming} from './local-usage.mjs';
+import {approvalMode} from '../public/permission-mode.js';
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 export const defaultRolloutRoots=()=>['sessions','archived_sessions'].map(p=>path.join(process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),p));
 const within=(root,file)=>{const r=path.relative(root,file);return r&&!path.isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+path.sep);};
@@ -29,6 +30,44 @@ async function openThreadRollout({rollout,threadId,roots=defaultRolloutRoots(),c
    !samePath(await fs.realpath(rollout),path.resolve(rollout)))throw Error('History file changed');
   return {handle,info};
  }catch(error){await handle.close();throw error;}
+}
+
+// Native thread/read exposes no approvals reviewer. Look for the latest settings
+// record belonging to this exact thread, skipping copied parent records in forks.
+export async function readRecordedPermissionMode({rollout,threadId,roots,caseSensitive=false}){
+ const opened=await openThreadRollout({rollout,threadId,roots,caseSensitive});
+ if(!opened)return null;
+ const {handle,info}=opened;
+ try{
+  const chunkSize=256*1024,limit=Math.max(0,info.size-32*1024*1024);
+  const head=Buffer.alloc(Math.min(info.size,chunkSize));
+  const first=await handle.read(head,0,head.length,0),endOfHeader=head.indexOf(10);
+  if(endOfHeader<0||endOfHeader>=first.bytesRead)return null;
+  const header=JSON.parse(head.subarray(0,endOfHeader).toString('utf8'));
+  if(header.type!=='session_meta'||header.payload?.id!==threadId)return null;
+  let carry=Buffer.alloc(0),skipSuffix=false;
+  for(let end=info.size;end>limit;){
+   const start=Math.max(limit,end-chunkSize),buf=Buffer.alloc(end-start);
+   if((await handle.read(buf,0,buf.length,start)).bytesRead!==buf.length)return null;
+   const chunk=Buffer.concat([buf,carry]);
+   let pos=chunk.length;
+   while(pos>0){
+    const newline=chunk.lastIndexOf(10,pos-1);
+    if(newline<0)break;
+    const line=chunk.subarray(newline+1,pos);pos=newline;
+    if(skipSuffix){skipSuffix=false;continue;}
+    if(!line.includes('"thread_settings_applied"'))continue;
+    let row;try{row=JSON.parse(line.toString('utf8'));}catch{continue;}
+    const event=row.payload,settings=event?.thread_settings;
+    if(row.type!=='event_msg'||event?.type!=='thread_settings_applied'||event.thread_id!==threadId)continue;
+    return approvalMode(settings?.approval_policy,settings?.approvals_reviewer,settings?.permission_profile?.type==='disabled'||settings?.sandbox_policy?.type==='danger-full-access');
+   }
+   // Discard the partial suffix of large tool messages instead of retaining megabytes.
+   skipSuffix=skipSuffix||pos>chunkSize;
+   carry=skipSuffix?Buffer.alloc(0):chunk.subarray(0,pos);end=start;
+  }
+  return null;
+ }finally{await handle.close();}
 }
 
 export async function readInlineHistoryImage({rollout,threadId,imagePath,roots,caseSensitive=false}){

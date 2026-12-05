@@ -47,6 +47,27 @@ test('native and WSL pass keys only through private RPC; saved official endpoint
   }
 });
 
+test('statistics follow the selected API and the native route actually applied to an API-pinned thread',async()=>{
+  const runtime=new ProviderRuntime({store:{active:async()=>api,apiModelIds:async()=>[]},createClient:profile=>{
+    const peer=new Peer(profile);
+    if(!profile){
+      peer.config={model:'native-model',model_provider:'local-relay',model_providers:{'local-relay':{name:'Local',wire_api:'responses',base_url:'https://example.test'}}};
+      const call=peer.call.bind(peer);
+      peer.call=(method,params)=>method==='thread/read'||method==='thread/resume'
+        ?{thread:{id:'t',model:'native-model',modelProvider:providerEngineId(api)}}:call(method,params);
+    }
+    return peer;
+  }});
+  await runtime.start();
+  assert.deepEqual(runtime.statisticsProvider('t'),{route:providerEngineId(api),name:api.name});
+  await runtime.switchProvider(null,async()=>{});
+  assert.equal(runtime.statisticsProvider('t'),null);
+  await runtime.call('thread/resume',{threadId:'t'});
+  assert.deepEqual(runtime.statisticsProvider('t'),{route:'local-relay',native:true});
+  assert.equal(runtime.statisticsProvider('other'),null);
+  await runtime.close();
+});
+
 test('native catalog accepts model capabilities only and keeps instructions and tools from trusted engine metadata',()=>{
   const injected={base_instructions:'untrusted',shell_type:'untrusted',context_window:1};
   const profile={models:['known','new'],modelMetadata:{

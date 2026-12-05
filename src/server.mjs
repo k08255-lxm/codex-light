@@ -31,6 +31,7 @@ import {AppUpdateService} from './app-update.mjs';
 import {startUpdateChecks} from '../public/ui/auto-update.js';
 import {assertUpdateIdle,updateBlockReason,reconcileUpdateWork,UpdateReservation} from './app-update-safety.mjs';
 import {PluginActionService} from './plugin-actions.mjs';
+import {openWindowsMcp,releaseWindowsMcpOnCompletion} from './windows-mcp.mjs';
 import {FileAttachmentStore,FILE_ATTACHMENT_REFERENCE_PREFIX} from './file-attachments.mjs';
 import {AccountLoginService} from './account-login.mjs';
 import {ProviderProfiles} from './provider-profiles.mjs';
@@ -43,7 +44,7 @@ import {ProviderRuntime,providerLaunchOptions,providerEngineId} from './provider
 import {providerSessionDefaults} from './provider-models.mjs';
 import {ProviderLogin,openProviderAuthSession} from './provider-login.mjs';
 import {scanLocalCodexUsage,discoverLocalCodexUsageDirectories} from './local-usage-scan.mjs';
-import {defaultRolloutRoots,readInlineHistoryContext} from './inline-history.mjs';
+import {defaultRolloutRoots,readInlineHistoryContext,readRecordedPermissionMode} from './inline-history.mjs';
 import {contextSnapshot} from '../public/context-usage.js';
 import {PricingService} from './pricing.mjs';
 import {ExchangeRates} from './exchange-rates.mjs';
@@ -55,7 +56,7 @@ import {createRelaySourceCheck} from './ssh-relay-script.mjs';
 import {FilePreviewService} from './file-preview.mjs';
 import {LanAccess} from './lan-access.mjs';
 import {TunnelSettings} from './tunnel-settings.mjs';
-import {LanPreferenceStore,windowsNetworkIdentity,windowsNetworkSnapshot} from './lan-preferences.mjs';
+import {LanPreferenceStore,windowsNetworkIdentity,windowsNetworkSnapshot,windowsTrustedAdapters} from './lan-preferences.mjs';
 import {loadRemoteHostId} from './remote-host-identity.mjs';
 import {SshRelay} from './ssh-relay.mjs';
 import {GitService} from './git.mjs';
@@ -101,6 +102,7 @@ publicFiles['/vendor/qrcode.js']='vendor/qrcode.js';publicFiles['/ui/pairing.js'
 publicFiles['/ui/update-indicator.js']='ui/update-indicator.js';
 publicFiles['/ui/desktop-close-preference.js']='ui/desktop-close-preference.js';
 publicFiles['/ui/desktop-companion.js']='ui/desktop-companion.js';
+publicFiles['/ui/computer-use.js']='ui/computer-use.js';
 for(const character of ['nailong','lulu'])publicFiles['/ui/companions/'+character+'.webp']='ui/companions/'+character+'.webp';
 publicFiles['/ui/navigation-history.js']='ui/navigation-history.js';publicFiles['/ui/shell-polish.css']='ui/shell-polish.css';
 publicFiles['/ui/thread-completion.js']='ui/thread-completion.js';publicFiles['/ui/mobile-layout.js']='ui/mobile-layout.js';
@@ -114,7 +116,7 @@ publicFiles['/ui/conversation-scroll.js']='ui/conversation-scroll.js';
 publicFiles['/ui/turn-timeline.js']='ui/turn-timeline.js';
 publicFiles['/ui/offline-snapshot.js']='ui/offline-snapshot.js';
 publicFiles['/ui/file-preview.js']='ui/file-preview.js';publicFiles['/ui/file-preview.css']='ui/file-preview.css';
-for(const file of ['selection-actions.js','selection-actions.css','message-selection.js','selection-side-chat.js','selection-side-chat.css','review-lines.js','annotation-records.js','annotation-records.css'])publicFiles['/ui/'+file]='ui/'+file;
+for(const file of ['selection-actions.js','selection-actions.css','message-selection.js','selection-side-chat.js','selection-side-chat.css','side-chat-composer.js','review-lines.js','annotation-records.js','annotation-records.css'])publicFiles['/ui/'+file]='ui/'+file;
 publicFiles['/annotation-message.js']='annotation-message.js';
 publicFiles['/vendor/primer-octicons/mark-github-16.svg']='vendor/primer-octicons/mark-github-16.svg';
 publicFiles['/ui/turn-actions.js']='ui/turn-actions.js';
@@ -122,6 +124,7 @@ publicFiles['/ui/cost-currency.js']='ui/cost-currency.js';
 publicFiles['/ui/dsh-theme.css']='ui/dsh-theme.css';
 const types={'.mjs':'text/javascript; charset=utf-8','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webp':'image/webp'};
 publicFiles['/session-controls.js']='session-controls.js';publicFiles['/session-controls.css']='session-controls.css';
+publicFiles['/permission-mode.js']='permission-mode.js';
 publicFiles['/ui/agent-inspector.js']='ui/agent-inspector.js';
 publicFiles['/account-quota.js']='account-quota.js';publicFiles['/ui/account-view.css']='ui/account-view.css';
 publicFiles['/delegated-changes.js']='delegated-changes.js';publicFiles['/agent-changes.js']='agent-changes.js';
@@ -247,10 +250,12 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   return openProviderAuthSession({command,wslCandidate,wslRuntime,initialAuth});
  }
  const providerLogin=new ProviderLogin({openSession:()=>createAuthSession(),saveAuth:data=>profiles.importData(data)});
+ const windowsMcp=desktop&&!demo&&!client&&!wslActive&&process.platform==='win32'
+  ?await openWindowsMcp(path.join(desktopState.root,'computer-use')):null;
  const rpc=client || (demo?new DemoClient():new ProviderRuntime({store:profiles,assertIdle:assertProviderIdle,createAuthSession,
   createClient:profile=>{
    const base=wslLaunch?{...wslLaunch,mapRequest:params=>mapWslRequest(params,value=>wslRuntime.toLinux(value,wslCandidate)),mapResponse:value=>mapWslResponse(value,wslCandidate.distribution)}:{command,cwd:cwd||os.homedir()};
-   return new RpcClient(providerLaunchOptions(base,profile,{wsl:wslActive}));
+   return new RpcClient(providerLaunchOptions(windowsMcp?.launch(base)??base,profile,{wsl:wslActive}));
   }}));
  if(runtimeStartupError){if(client)rpc.connected=false;rpc.start=async()=>{throw runtimeStartupError;};}
  const providerQuota=new ProviderQuota({store:profiles,rpc,openSession:()=>createAuthSession()});
@@ -481,7 +486,20 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(warning)snapshot.warning=[snapshot.warning,warning].filter(Boolean).join(' ');
   return snapshot;
  }
- const statistics=new StatisticsService({pricing,root:metadataRoot,getActiveProvider:()=>providerEngineId(rpc.activeProfile)??null});await statistics.load();
+ const statistics=new StatisticsService({pricing,root:metadataRoot,getActiveProvider:threadId=>rpc.statisticsProvider?.(threadId)});await statistics.load();
+ let statisticsNamesRead;
+ function rememberStatisticsProviders(entries){
+  let changed=false;
+  for(const profile of entries)if(profile.kind==='api'&&statistics.rememberProvider(providerEngineId(profile),profile.name))changed=true;
+  if(changed)statistics.changed();
+ }
+ async function statisticsProviderNames(){
+  if(!statisticsNamesRead&&![...statistics.rows.values(),...statistics.localRows].some(row=>
+   row.managedRoute&&row.provider!=='openai'&&!statistics.providerNames.has(row.provider)))return null;
+  statisticsNamesRead??=profiles.apiProfileNames().then(rememberStatisticsProviders);
+  try{await statisticsNamesRead;return null;}
+  catch{statisticsNamesRead=null;return '暂时无法读取已保存的供应商名称，使用记录中的名称或路由标识。';}
+ }
  const contextLive=new Map(),contextFiles=new Map(),contextReads=new Map(),timingCache=new Map();
  const contextRoots=wslActive?(wslCandidate?['sessions','archived_sessions'].map(dir=>wslPathToHost(wslCandidate.codexHome+'/'+dir,wslCandidate.distribution)):[]):defaultRolloutRoots();
  const childUsage=new ConversationChildUsage({rpc,onChanged:threadId=>broadcast({method:'bridge/childUsageChanged',params:{threadId}}),
@@ -636,6 +654,25 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }}:{})});
  const uploads=new UploadStore();const streams=new Map();const operations=new OperationStore();const runtime=runtimeManager||new RuntimeManager({currentPath:runtimeStartupError?'':command,currentSource:runtimeSource,operations,rpc,...(process.platform==='win32'&&!client?{occupancy:windowsRuntimeOccupied}:{})});let origin;let stopping=false;let closing;let serviceShutdown;let shutdownError=null;let engineStopped=false;let reopener;let reopenError=null;let remoteEnvironment=null;const remoteClients=new Set();let remotePairing=null;let pairingTimer;let stopAutomaticUpdates;
  const desktopSleep=desktop&&onDesktopKeepAwake?new DesktopSleep({apply:onDesktopKeepAwake,sessions,streams,readDsh:(threadId,agentId)=>dsh.read({threadId,agentId,kind:'status'})}):null;
+ async function resolveMessageAttachments(input){
+  const images=input.attachmentIds===undefined?[]:await uploads.resolveInline(input.attachmentIds);
+  const files=input.fileAttachmentIds===undefined?[]:await fileUploads.resolve(input.fileAttachmentIds);
+  if(files.length+images.length>5)throw new Error('每次最多五个图片和文件附件');
+  const accepted=input.confirmedFileAttachmentIds??[];
+  if(!Array.isArray(accepted)||new Set(accepted).size!==accepted.length||accepted.some(id=>!files.some(file=>file.id===id)))throw new Error('附件风险确认无效');
+  if(files.some(file=>file.riskWarning&&!accepted.includes(file.id)))throw new Error('请确认未知或压缩附件仅作为本地引用，不自动执行或解包');
+  const inputs=[...images],descriptions=[];
+  for(const id of input.attachmentIds||[]){
+   const {name,size,mime}=uploads.records.get(id);
+   descriptions.push({type:'image',name,size,mime});
+  }
+  for(const file of files){
+   const path=wslCandidate?await wslRuntime.toLinux(file.path,wslCandidate):file.path;
+   inputs.push({type:'text',text:FILE_ATTACHMENT_REFERENCE_PREFIX+JSON.stringify({name:file.name,path,category:file.category,size:file.size}),text_elements:[]});
+   descriptions.push({type:'file',name:file.name,size:file.size,mime:file.mime});
+  }
+  return {inputs,descriptions};
+ }
  const updateWork={rpc,sessions,terminal,dsh,operations,runtime};
  function assertProviderIdle(){
   const reason=rpc.connected?updateBlockReason(updateWork):null;
@@ -877,7 +914,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      const allowed=['status','disable','rotate','pairing','cancelPairing'];
      if(!isTunnel)allowed.push('restore');
      if(!allowed.includes(action)||Object.keys(input).length)throw new Error('远程访问操作参数无效');
-     json(res,200,await manager[action]());return;
+     const result=await manager[action]();
+     json(res,200,!isTunnel&&['status','disable','restore'].includes(action)?await lan.settingsStatus(result):result);return;
     }
     if(url.pathname==='/api/desktop/pick-folder'){
      if(!desktop||typeof onDesktopPickFolder!=='function'){json(res,409,{error:'当前窗口不支持原生文件夹选择'});return;}
@@ -934,6 +972,13 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      const identity=await permissionIdentity();
      const writing=keys!=='threadId';
      const saved=await sessionPermissions.access(identity,input.threadId,writing?input:null);
+     const wirePath=contextFiles.get(input.threadId);
+     if(!writing&&!saved.mode&&wirePath){
+      try{
+       const rollout=wslCandidate?wslPathToHost(hostPathToWsl(wirePath,wslCandidate.distribution),wslCandidate.distribution):wirePath;
+       saved.observedMode=await readRecordedPermissionMode({rollout,threadId:input.threadId,roots:contextRoots,caseSensitive:wslActive});
+      }catch{saved.observedMode=null;} // Missing or inaccessible history carries no permission evidence.
+     }
      if(writing)broadcast({method:'bridge/sessionPermissionChanged',params:{threadId:input.threadId,scope:saved.scope}});
      json(res,200,saved);return;
     }
@@ -1023,8 +1068,21 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(action==='window-catalog'){if(Object.keys(input).length)throw new Error('模型目录读取参数无效');json(res,200,await modelWindowCatalog());return;}
      if(action==='context-window'){json(res,200,{contextWindows:await contextWindows.update(input)});return;}
      if(action==='plan'){if(Object.keys(input).some(k=>k!=='edits'))throw new Error('配置计划参数无效');json(res,200,configSettings.plan(input.edits));return;}
-     if(action==='apply'){const {requestId,...params}=input;json(res,200,await operations.execute(requestId,'config/apply',params,()=>configSettings.apply(params)));return;}
+     if(action==='apply'){const {requestId,...params}=input;json(res,200,await operations.execute(requestId,'config/apply',params,async()=>{
+      const result=await configSettings.apply(params);
+      if(result.outcome==='succeeded')broadcast({method:'bridge/configDefaultsChanged',params:{}});
+      return result;
+     }));return;}
      throw new Error('未知配置操作');
+    }
+    if(url.pathname.startsWith('/api/computer-use/')){
+     requireLocalManagement(requestAccess);
+     const action=url.pathname.slice('/api/computer-use/'.length);
+     if(!windowsMcp||!input||Array.isArray(input)||typeof input!=='object')throw new Error('当前环境不支持此电脑控制操作。');
+     if(action==='enable'&&Object.keys(input).join(',')==='enabled')await windowsMcp.setEnabled(input.enabled);
+     else if(action==='retry'&&!Object.keys(input).length)void windowsMcp.prepare(reloadComputerTools,{retry:true});
+     else if(action!=='status'||Object.keys(input).length)throw new Error('当前环境不支持此电脑控制操作。');
+     json(res,200,await windowsMcp.status(rpc));return;
     }
     if(url.pathname==='/api/plugins/status'){
      if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==1||typeof input.handle!=='string'||!/^[a-f0-9-]{36}$/i.test(input.handle))throw new Error('插件状态查询参数无效');
@@ -1069,6 +1127,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      else if(action==='login/snapshot'&&!fields)result=providerLogin.snapshot();
      else throw new Error('供应商操作参数无效');
      if(['save','import','remove'].includes(action))recentModelDiscovery.clear();
+     if(['list','save','import','activate'].includes(action)&&Array.isArray(result.profiles))rememberStatisticsProviders(result.profiles);
      json(res,200,result);return;
     }
     if(url.pathname.startsWith('/api/account/')){
@@ -1117,8 +1176,17 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       await Promise.all([readThreadContext(input.threadId,true,true),demo?null:pricing.ensureFresh()]);
      }
      if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请重新打开对话。');
-     const entry=timingCache.get(input.threadId),cost=entry?.file===contextFiles.get(input.threadId)?entry?.cost:null;
-     const own=statistics.sessionCost(input.threadId,cost?.groups,cost?.through);
+     const currentHistory=()=>{
+      const entry=timingCache.get(input.threadId);
+      return entry?.file===contextFiles.get(input.threadId)?entry?.cost:null;
+     };
+     let cost=currentHistory(),own=statistics.sessionCost(input.threadId,cost?.groups,cost?.through);
+     if(input.preferCachedHistory && own.tokenPartial && cost && Date.now()-cost.at>=5000){
+      await readThreadContext(input.threadId,true,true);
+      if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请重新打开对话。');
+      const refreshed=currentHistory();
+      if(refreshed!==cost){cost=refreshed;own=statistics.sessionCost(input.threadId,cost?.groups,cost?.through);}
+     }
      const children=await childUsage.read(input.threadId);
      if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请重新打开对话。');
      const usd=children.usd==null?own.usd:(own.usd??0)+children.usd;
@@ -1132,7 +1200,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname==='/api/statistics/query'){
      // Account RPC must not stall local usage rendering while the engine is slow.
      await Promise.race([readStatisticsAccount(),new Promise(resolve=>{const timer=setTimeout(resolve,200);timer.unref?.();})]);
+     const nameWarning=await statisticsProviderNames();
      const result=statistics.query(input);
+     if(nameWarning)result.coverage.notes.push(nameWarning);
      if(!demo&&!stopping&&requestAccess==='local'&&!input.cursor&&input.scope!=='local'&&(input.detailLevel==='request'||result.coverage?.unknownModelRows>0||result.coverage?.completeTokenRows<result.coverage?.observedTurns)){
       // Serve committed observations immediately. A completed reconciliation notifies the visible first page.
       void recoverUsage({from:input.from,to:input.to});
@@ -1150,6 +1220,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>k!=='directory')||typeof input.directory!=='string'||input.directory.length>4096)throw new Error('扫描目录参数无效');
      if(demo)throw new Error('演示模式不读取本机历史');
      const scan=await importUsageDirectory(input.directory);
+     if(url.pathname==='/api/statistics/import')await statisticsProviderNames();
      json(res,200,url.pathname==='/api/statistics/import'?{imported:true,scan:{filesRead:scan.filesRead,bytesRead:scan.bytesRead,diskBytesRead:scan.diskBytesRead,cacheHits:scan.cacheHits,partial:scan.partial,diagnosticCounts:scan.diagnosticCounts},statistics:statistics.query({scope:'local'})}:scan);return;
     }
     if(url.pathname==='/api/pricing/exchange-rates'){
@@ -1229,7 +1300,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     }
     if(url.pathname.startsWith('/api/side-chat/')){
      const action=url.pathname.slice('/api/side-chat/'.length);
-     const allowed={start:['requestId','threadId','model','effort','serviceTier','permission'],send:['requestId','child','question','quotes'],read:['child'],close:['child']};
+     const settings=['model','effort','serviceTier','permission'];
+     const allowed={start:['requestId','threadId',...settings],send:['requestId','child','question','quotes',...settings,'attachmentIds','fileAttachmentIds','confirmedFileAttachmentIds'],read:['child'],close:['child']};
      if(!Object.hasOwn(allowed,action)||!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!allowed[action].includes(key)))throw new Error('辅助对话参数无效');
      const {requestId,...params}=input;
      if(action==='read'){await verifySideAccount();json(res,200,sideChats.snapshot(params.child));return;}
@@ -1239,7 +1311,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       if(action==='start'){await verifySideAccount();return sideChats.start(params);}
       const account=await readCurrentAccount();
       if(!demo)statistics.setAccount(account);
-      return sideChats.send(params);
+      const attachments=await resolveMessageAttachments(params);
+      return sideChats.send(params,attachments);
      });
      json(res,200,result);return;
     }
@@ -1268,12 +1341,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       if(input.method==='thread/delete'&&input.confirmed!==true)throw new Error('删除对话需要明确确认');
       if(requestAccess==='lan' && input.method==='account/rateLimitResetCredit/consume' && input.confirmed!==true)throw new Error('使用重置卡需要明确确认');
       if((input.attachmentIds!==undefined||input.fileAttachmentIds!==undefined||input.confirmedFileAttachmentIds!==undefined) && !['turn/start','turn/steer'].includes(input.method))throw new Error('此操作不接受附件');
-      const attachmentInputs=input.attachmentIds===undefined?[]:await uploads.resolveInline(input.attachmentIds);
-      const files=input.fileAttachmentIds===undefined?[]:await fileUploads.resolve(input.fileAttachmentIds);
-      if(files.length+attachmentInputs.length>5)throw new Error('每次最多五个图片和文件附件');
-      const accepted=input.confirmedFileAttachmentIds??[];if(!Array.isArray(accepted)||new Set(accepted).size!==accepted.length||accepted.some(id=>!files.some(file=>file.id===id)))throw new Error('附件风险确认无效');
-      if(files.some(file=>file.riskWarning&&!accepted.includes(file.id)))throw new Error('请确认未知或压缩附件仅作为本地引用，不自动执行或解包');
-      for(const file of files)attachmentInputs.push({type:'text',text:FILE_ATTACHMENT_REFERENCE_PREFIX+JSON.stringify({name:file.name,path:wslCandidate?await wslRuntime.toLinux(file.path,wslCandidate):file.path,category:file.category,size:file.size}),text_elements:[]});
+      const {inputs:attachmentInputs}=await resolveMessageAttachments(input);
       params=REMOTE_METHODS.has(input.method)?validateRemote(input.method,input.params||{},{confirmed:input.confirmed,activeEnvironmentId:remoteEnvironment,allowedClientIds:remoteClients}):validateRpc(input.method,input.params||{},{hasAttachments:attachmentInputs.length>0});
       if(input.method==='turn/start')titleInput=params.input.filter(item=>item.type==='text').map(item=>({type:'text',text:item.text}));
       if(input.method==='remoteControl/pairing/status'&&(!remotePairing||!Object.entries(params).some(([key,value])=>value&&remotePairing[key]===value)))throw new Error('配对码不属于本界面当前请求或已过期，请重新创建配对码');
@@ -1405,7 +1473,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   tunnelQueue=result.catch(()=>{});
   return result;
  }
- const lanPersistence=desktop&&!demo&&process.platform==='win32'?{preferenceStore:new LanPreferenceStore({root:path.join(desktopState.root,'lan')}),networkIdentity:windowsNetworkIdentity,networkSnapshot:windowsNetworkSnapshot}:{};
+ const lanPersistence=desktop&&!demo&&process.platform==='win32'?{preferenceStore:new LanPreferenceStore({root:path.join(desktopState.root,'lan')}),networkIdentity:windowsNetworkIdentity,networkSnapshot:windowsNetworkSnapshot,trustedAdapters:windowsTrustedAdapters}:{};
  const lan=new LanAccess({...lanPersistence,...lanOptions,handler:handle,publicPaths:Object.keys(publicFiles)});
  const secureTunnelStore=tunnelPreferenceStore??(desktop&&!demo&&process.platform==='win32'?new LanPreferenceStore({root:remoteDirectory,tunnel:true}):null);
  const tunnel=new LanAccess({tunnel:true,handler:handle,publicPaths:Object.keys(publicFiles),preferenceStore:secureTunnelStore,
@@ -1431,6 +1499,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  accountLogin.on('event',event=>{if(['starting','loggingOut','completed','loggedOut','unknown','closed'].includes(event.params.state))clearStatisticsAccount();if(['completed','failed','canceled','loggedOut','unknown','closed'].includes(event.params.state)){for(const entry of operations.entries.values())if(entry.method==='account/start'&&entry.result){delete entry.result.authUrl;delete entry.result.verificationUrl;delete entry.result.userCode;entry.result.redacted=true;}}broadcast(event);if(event.params.state==='loggedOut'){resetSideAccount();resetThreadReads();}});
  terminal.on('event',broadcast);
  function clearDsh(){desktopSleep?.clearChildren();dsh.clear().then(()=>{dshResetError=null;},error=>{dshResetError=error?.message||'子代理读取会话清理失败';});}
+ if(windowsMcp?.active)releaseWindowsMcpOnCompletion(rpc,
+  ()=>broadcast({method:'bridge/warning',params:{message:'未确认电脑控制已交还。如仍显示蓝色边框，请移动鼠标或按 Ctrl + Alt + Shift + Backspace 接管。'}}));
  rpc.on('event',message=>{
   if(message.method==='account/updated')sideAccountNeedsRead=true;
   if(message.method==='bridge/providerChanged'||(message.method==='account/login/completed'&&message.params?.success===true)||(message.method==='bridge/status'&&message.params?.connected===false))resetSideAccount();
@@ -1531,6 +1601,10 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   for(const res of streams.keys())res.end();streams.clear();server.closeAllConnections();
   closing=Promise.all([stopped,new Promise(resolve=>server.close(resolve)),Promise.resolve(reopener?.close())]);return closing;
  }
+ async function reloadComputerTools(){
+  await started;
+  if(!stopping&&rpc.connected)await rpc.call('config/mcpServer/reload',{});
+ }
  const started=(async()=>{
   if(runtimeAutomation&&!wslActive){
    automaticStartup=runtimeAutomation.beforeEngineStart(runtime,runtimeSource);
@@ -1541,6 +1615,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(!stopping)return rpc.start();
   return null;
  })().catch(error=>{rpc.lastError=error.message;return null;});
+ void windowsMcp?.prepare(reloadComputerTools);
  return {runtimeDescriptor,server,lan,rpc,sessions,statistics,artifacts,operations,uploads,fileUploads,dsh,terminal,runtime,appUpdates,projectStore:projects,reopenEndpoint:reopener?.endpoint,origin,token,url:`${origin}/#token=${token}`,close,started};
 }
 if(process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){

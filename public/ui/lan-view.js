@@ -148,7 +148,7 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
     retry.classList.toggle('hidden', enabled || !status?.persistent);
     retry.disabled = busy || !!status?.restoring;
     toggle.checked = desired;
-    stateSub.textContent = !status ? '读取中…' : status.restoring ? '正在安全恢复…' : enabled ? `已开启 · ${modeLabel}${status.persistent ? ' · 已记住' : ''}` : status.persistent ? `已保持开启设置 · ${status.restoreError || '等待恢复'}` : status.restoreError || '已关闭';
+    stateSub.textContent = !status ? '读取中…' : status.restoring ? '正在安全恢复…' : enabled ? `已开启 · ${modeLabel} · ${status.persistent ? '已记住' : '仅本次运行'}` : status.persistent ? `已保持开启设置 · ${status.restoreError || '等待恢复'}` : status.restoreError || '已关闭';
     if (status?.retryScheduled && !status.restoring) stateSub.textContent += ' 后台会自动重试。';
 
     if (selectedAddress !== ALL_ADDRESSES && !addresses.some(row => row.address === selectedAddress)) selectedAddress = '';
@@ -160,9 +160,15 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
       return option;
     });
     if (!enabled && supportsAuto() && addresses.length) {
-      const option = el(document, 'option', '', '全部可用局域网地址');
+      const option = el(document, 'option', '', '全部可用局域网地址（仅本次运行）');
       option.value = ALL_ADDRESSES;
-      options.unshift(option);
+      if (status.persistenceAvailable) options.push(option);
+      else options.unshift(option);
+    }
+    if (!enabled && addresses.length && status?.preferredAddress === null) {
+      const prompt = el(document, 'option', '', '请选择监听地址');
+      prompt.value = '';
+      options.unshift(prompt);
     }
     if (!options.length) options.push(el(document, 'option', '', '没有可用的私有 IPv4 地址'));
     const label = enabled ? '配对地址' : '监听地址';
@@ -170,8 +176,8 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
     addressHint.hidden = enabled;
     select.setAttribute('aria-label', label);
     select.replaceChildren(...options);
-    const fallback = rows.length ? options[0].value : '';
-    select.value = enabled ? endpoint?.address || '' : (options.some(option => option.value === selectedAddress) ? selectedAddress : fallback);
+    const fallback = rows.length ? status?.preferredAddress || options[0].value : '';
+    select.value = enabled ? endpoint?.address || '' : (selectedAddress && options.some(option => option.value === selectedAddress) ? selectedAddress : fallback);
     select.disabled = !!consent || busy || !rows.length || (enabled && endpoints.length < 2);
     toggle.disabled = !!consent || busy || !!status?.restoring || !status || (!desired && !select.value);
     linkRow.classList.toggle('hidden', !endpoint?.url);

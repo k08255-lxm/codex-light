@@ -50,9 +50,14 @@ final class LanConnectionClient {
         if (!selected.eligible()) return new Selection(Result.INVALID, selected);
         ServerConfig other = null;
         if (preferLan && !selected.getRemoteHostId().isEmpty()) {
+            boolean foundSelected = false;
             for (ServerConfig known : history) {
-                if (known.eligible() && known.getRemoteHostId().equals(selected.getRemoteHostId())
-                        && !known.getScheme().equals(selected.getScheme())) { other = known; break; }
+                if (!known.eligible() || !known.getRemoteHostId().equals(selected.getRemoteHostId())) continue;
+                if (selected.sameRoute(known)) {
+                    if (!foundSelected) selected = known;
+                    foundSelected = true;
+                } else if (other == null) other = known;
+                if (foundSelected && other != null) break;
             }
         }
         ServerConfig first = other != null && "http".equals(other.getScheme()) ? other : selected;

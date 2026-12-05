@@ -62,7 +62,7 @@
                         android:paddingTop="2dp"
                         android:paddingEnd="8dp"
                         android:paddingBottom="2dp"
-                        android:text="0.4.32"
+                        android:text="0.4.33"
                         android:textColor="@color/text_tertiary"
                         android:textSize="11sp" />
                 </LinearLayout>
@@ -76,6 +76,20 @@
                     android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
+
+        <Button
+            android:id="@+id/btnScanPairing"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/btn_primary"
+            android:stateListAnimator="@null"
+            android:text="@string/btn_scan_pairing"
+            android:textAllCaps="false"
+            android:textColor="@color/text_on_primary"
+            android:textSize="15sp"
+            android:textStyle="bold" />
 
         <!-- One-Tap Clipboard Pairing Action -->
         <LinearLayout

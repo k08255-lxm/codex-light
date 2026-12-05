@@ -152,6 +152,12 @@ export class ProviderRuntime extends EventEmitter {
     this.closed=false;
   }
   get activeProfile() { return this.current?.profile || null; }
+  statisticsProvider(threadId) {
+    const profile=this.activeProfile;
+    if(profile)return {route:providerEngineId(profile),name:profile.kind==='api'?profile.name:null};
+    const route=this.current?.nativeRoutes.get(threadId);
+    return route?{route,native:true}:null;
+  }
   get connected() { return !!this.current?.rpc.connected; }
   get version() { return this.current?.rpc.version; }
   get codexHome() { return this.current?.rpc.codexHome; }
@@ -171,7 +177,7 @@ export class ProviderRuntime extends EventEmitter {
   }
   async prepare(profile) {
     const rpc=this.createClient(profile);
-    const entry={profile,rpc,hidden:new Set(),refresh:null,settings:new Map()};
+    const entry={profile,rpc,hidden:new Set(),refresh:null,settings:new Map(),nativeRoutes:new Map()};
     entry.observe=event=>this.observe(entry,event);
     rpc.on('event',entry.observe);
     try {
@@ -289,7 +295,7 @@ export class ProviderRuntime extends EventEmitter {
     }
     if (event.method==='serverRequest/resolved' && entry.hidden.has(event.params?.requestId)) return;
     if (entry!==this.current) return;
-    if(event.method==='thread/closed') entry.settings.delete(event.params?.threadId);
+    if(event.method==='thread/closed') {entry.settings.delete(event.params?.threadId);entry.nativeRoutes.delete(event.params?.threadId);}
     if(entry.profile?.kind==='api' && event.method==='thread/settings/updated') {
       const {threadId,threadSettings}=event.params;
       const previous=entry.settings.get(threadId);
@@ -315,10 +321,13 @@ export class ProviderRuntime extends EventEmitter {
       if (method==='model/list') return await providerModelList(profile,params,p=>rpc.call(method,p,options));
       if (method==='thread/list') params={...params,modelProviders:[]};
       if (profile && ['account/login/start','account/logout','account/login/cancel'].includes(method)) throw failure('请在供应商管理中更改当前账号。','PROVIDER_MANAGED');
-      if (threadConfig.has(method) || modelSettings.has(method)) params=await this.route(entry,method,params);
+      let nativeRoute;
+      if (threadConfig.has(method) || modelSettings.has(method)) params=await this.route(entry,method,params,route=>{nativeRoute=route;});
       if(profile?.kind==='api' && (modelSettings.has(method) || method==='turn/steer'))
         params=this.applyCapabilities(entry,method,params);
       const result=await rpc.call(method,params,options);
+      if(nativeRoute&&result?.thread?.id)entry.nativeRoutes.set(result.thread.id,nativeRoute);
+      if(method==='thread/unsubscribe')entry.nativeRoutes.delete(params.threadId);
       if(profile?.kind==='api') {
         if(threadConfig.has(method) && result?.thread?.id)
           entry.settings.set(result.thread.id,{model:result.model || params.model,effort:result.reasoningEffort,
@@ -370,7 +379,7 @@ export class ProviderRuntime extends EventEmitter {
     if(previous?.model===id && previous.effort && (!data.reasoningEfforts || data.reasoningEfforts.includes(previous.effort))) return params;
     return {...params,effort:data.defaultReasoningEffort};
   }
-  async route(entry,method,params) {
+  async route(entry,method,params,recordNativeRoute) {
     const {rpc,profile}=entry;
     const thread=threadConfig.has(method);
     const models=profile?.kind==='api'?profile.models:[];
@@ -403,6 +412,7 @@ export class ProviderRuntime extends EventEmitter {
     const cwd=params.cwd || saved?.cwd;
     const config=profile?await this.checkRoute(entry,cwd):(await rpc.call('config/read',{includeLayers:false,...(cwd?{cwd}:{})})).config;
     target??=config.model_provider || 'openai';
+    if(!profile)recordNativeRoute(target);
     if(!model && pinned!==target) result={...result,model:config.model || await this.defaultModel(rpc)};
     if (pinned===target || method==='thread/fork') return {...result,modelProvider:target};
     if (!pinned || !/^[a-zA-Z0-9_-]{1,100}$/.test(pinned)) throw incompatible();

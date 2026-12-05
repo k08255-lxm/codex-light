@@ -166,6 +166,12 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
     const host=docked?(dialog?.querySelector('.file-preview-footer')||dialog||input.parentElement):(dialog||document.body);
     menu.classList.toggle('is-docked',docked);
     if(menu.parentNode!==host){if(docked)host.prepend(menu);else host.append(menu);}
+    if(docked&&!dialog){
+      menu.classList.remove('over-selection');
+      const box=menu.getBoundingClientRect(),selected=document.getSelection().getRangeAt(0).getBoundingClientRect();
+      const overlaps=selected.bottom>box.top&&selected.top<box.bottom&&selected.right>box.left&&selected.left<box.right;
+      menu.classList.toggle('over-selection',overlaps);
+    }
     if(!docked)place(menu,rect);
   }
   function schedule(){win.cancelAnimationFrame(frame);frame=win.requestAnimationFrame(()=>{update();paintMarks();});}

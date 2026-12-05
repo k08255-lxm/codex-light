@@ -145,7 +145,17 @@ public final class ReconnectTests {
         check(ConnectionHistory.record(LAN, Arrays.asList(other.identified(""))).size() == 2);
         check(ConnectionHistory.record(LAN.identified(""), Arrays.asList(other, LAN)).size() == 3);
         check(ConnectionHistory.record(LAN.identified(""), Arrays.asList(LAN.identified(""))).size() == 1);
+        ServerConfig oldLan = new ServerConfig("http", "10.12.3.4", 35612, "5".repeat(64), ID);
+        ServerConfig oldPublic = new ServerConfig("https", "old.example.org", 443, "6".repeat(64), ID);
+        List<ServerConfig> duplicates = Arrays.asList(PUBLIC, other, LAN, oldPublic, oldLan);
+        check(ConnectionHistory.compact(duplicates).equals(Arrays.asList(PUBLIC, other, LAN)));
+        check(ConnectionHistory.record(oldLan, duplicates).equals(Arrays.asList(oldLan, PUBLIC, other)));
+        check(ConnectionHistory.compact(Arrays.asList(oldLan.identified(""), LAN.identified(""))).size() == 2);
         Routes routes = new Routes();
+        routes.expect(oldLan, duplicates, true, LanConnectionClient.Result.READY, "prove", "lan");
+        routes.lanStatus = -1;
+        routes.expect(oldPublic, duplicates, true, LanConnectionClient.Result.READY, "prove", "lan", "https");
+        routes.lanStatus = 200;
         routes.expect(PUBLIC, Arrays.asList(other, LAN), true, LanConnectionClient.Result.READY, "prove", "lan");
         routes.proofKey = otherToken;
         routes.expect(PUBLIC, Arrays.asList(other, LAN), true, LanConnectionClient.Result.READY, "prove", "https");

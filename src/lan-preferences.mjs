@@ -44,7 +44,7 @@ public static class NlmIdentity {
  public static Guid Adapter(object value) { return ((IConnectionIdentity)value).GetAdapterId(); }
 }
 "@
-$names=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())))
+$request=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())))
 $adapters=[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
 $manager=[Activator]::CreateInstance([type]::GetTypeFromCLSID([guid]'DCB00C01-570F-4A9B-8D69-199FDBA5723B'))
 $profiles=@{}
@@ -57,14 +57,14 @@ foreach($network in $manager.GetNetworks(1)){
  }
 }
 $results=@()
-foreach($name in $names){
+foreach($name in $request.names){
  $matches=@($adapters | Where-Object {$_.Name -ceq $name})
  if($matches.Count -ne 1){throw 'adapter'}
  $adapter=$matches[0]
  $adapterId=([guid]$adapter.Id).ToString('D')
  $networks=@()
  if($profiles.ContainsKey($adapterId)){$networks=@($profiles[$adapterId] | Sort-Object { $_.id })}
- if($networks.Count -eq 0){
+ if($networks.Count -eq 0 -and !$request.discovery){
   # An isolated software adapter (e.g. WSL) may have no NLM profile.
   # A physical link or an unidentified adapter with a gateway must be identified.
   $virtual=@(Get-NetAdapter -IncludeHidden | Where-Object { $_.Name -ceq $name -and $_.Virtual -eq $true -and [guid]$_.InterfaceGuid -eq [guid]$adapter.Id })
@@ -74,18 +74,26 @@ foreach($name in $names){
 }
 [Console]::Write((ConvertTo-Json -InputObject $results -Depth 4 -Compress))`;
 
-async function windowsProfiles(names){
+async function windowsProfiles(names,discovery=false){
  if(process.platform!=='win32')throw failure();
- const input=Buffer.from(JSON.stringify(names),'utf8').toString('base64');
+ const input=Buffer.from(JSON.stringify({names,discovery}),'utf8').toString('base64');
  const rows=JSON.parse(await powershell(nlmScript,input));
  if(!Array.isArray(rows)||rows.length!==names.length||rows.some(row=>typeof row?.adapter!=='string'||!Array.isArray(row.networks)))throw failure();
  return rows;
 }
 const hashNetwork=value=>createHash('sha256').update(value).digest('hex');
+function trustedProfile(row){
+ const [network]=row.networks;
+ return row.networks.length===1&&[1,2].includes(network.category)&&/^[a-f0-9-]{36}$/i.test(network.id)?network:null;
+}
+export async function windowsTrustedAdapters(names){
+ const rows=await windowsProfiles(names,true);
+ return names.filter((name,index)=>trustedProfile(rows[index]));
+}
 export async function windowsNetworkIdentity(name){
  const [row]=await windowsProfiles([name]);
- const [network]=row.networks;
- if(row.networks.length!==1||![1,2].includes(network.category)||!/^[a-f0-9-]{36}$/i.test(network.id))throw failure();
+ const network=trustedProfile(row);
+ if(!network)throw failure();
  // Preserve the exact version 1 fingerprint for previously paired phones.
  return hashNetwork(network.id.toLowerCase());
 }

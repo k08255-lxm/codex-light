@@ -95,7 +95,10 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   });
   const priceSettings=el(document,'button','btn small','价格设置');priceSettings.type='button';
   priceSettings.addEventListener('click',()=>{pricePanel.open=!pricePanel.open;if(pricePanel.open)priceModel.focus();});
-  const currencySelect=el(document,'select','stats-currency');currencySelect.setAttribute('aria-label','费用显示币种');currencySelect.title='费用显示币种';
+  const currencyControl=el(document,'label','btn small stats-currency-control');
+  const currencyCode=el(document,'span','',costCurrency.selected);
+  currencyCode.setAttribute('aria-hidden','true');
+  const currencySelect=el(document,'select','stats-currency');currencySelect.setAttribute('aria-label','费用显示币种');currencyControl.title='费用显示币种';
   for(const [code,name] of Object.entries(currencies)){
     const item=el(document,'option','',name+' · '+code);item.value=code;currencySelect.append(item);
   }
@@ -103,7 +106,8 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     currencySelect.disabled=true;
     try{await saveCurrency(currencySelect.value);}finally{currencySelect.value=costCurrency.selected;currencySelect.disabled=false;}
   });
-  controls.append(scope.node, range.trigger, range.panel, currencySelect, priceImport, priceSettings, refresh);
+  currencyControl.append(currencyCode,icon(document,'down',{size:14}),currencySelect);
+  controls.append(scope.node, range.trigger, range.panel, currencyControl, priceImport, priceSettings, refresh);
   header.append(titles, controls);
 
   const importBar = el(document, 'form', 'import-bar hidden');
@@ -208,7 +212,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   const tabs = el(document, 'div', 'table-tabs'); tabs.setAttribute('role', 'tablist');
   const filters = el(document, 'div', 'table-filters');
   const modelFilter = el(document, 'select'); modelFilter.setAttribute('aria-label', '按模型筛选');
-  const accountFilter=el(document,'select');accountFilter.setAttribute('aria-label','按登录账户筛选');
+  const accountFilter=el(document,'select');accountFilter.setAttribute('aria-label','按账户或供应商筛选');
   accountFilter.addEventListener('change',()=>{ui.account=accountFilter.value;resetPaging();load();});
   modelFilter.addEventListener('change', () => { ui.model = modelFilter.value; resetPaging(); load(); });
   filters.append(icon(document, 'search', { size: 14 }), accountFilter, modelFilter);
@@ -309,6 +313,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     const totals = data?.totals || null;
     titles.querySelector('.page-sub').textContent=data?[data.currentAccount?.email,data.currentAccount?.planType,localTime(data.generatedAt)+' 更新'].filter(Boolean).join(' · '):'';
     currencySelect.value=costCurrency.selected;
+    currencyCode.textContent=costCurrency.selected;
     if(costCurrency.note)titles.querySelector('.page-sub').textContent=[titles.querySelector('.page-sub').textContent,costCurrency.note].filter(Boolean).join(' · ');
     renderKpis(totals); renderChart(); renderPerf(totals); renderTable(); renderScope();
     importBar.classList.toggle('hidden', ui.scope !== 'local');
@@ -372,7 +377,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   const IDENTITY_COLUMNS = [
     ['time', '时间', row => localTime(row.timestamp || row.completedAt || row.startedAt,{seconds:true}), row => Date.parse(row.timestamp || row.completedAt || row.startedAt || '') || 0],
     ['model', '模型', row => row.model || UNKNOWN, row => row.model || ''],
-    ['account', '登录账户', row => row.account?.email || (row.account?.type==='apiKey'?'API Key':UNKNOWN), row => row.account?.label || ''],
+    ['account', '账户 / 供应商', row => row.accountGroup?.label || row.account?.label || UNKNOWN, row => row.accountGroup?.label || row.account?.label || ''],
 
   ];
   const USAGE_COLUMNS = [
@@ -402,7 +407,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   ];
   function renderTabs() {
     const counts = { details: data?.totals?.rowCount, turns:data?.totals?.turnCount, models: data?.models?.length, accounts:data?.accounts?.length };
-    tabs.replaceChildren(...[['details', '用量明细'], ['turns','回合性能'], ['models', '模型'], ['accounts','登录账户']].map(([key, label]) => {
+    tabs.replaceChildren(...[['details', '用量明细'], ['turns','回合性能'], ['models', '模型'], ['accounts','账户与供应商']].map(([key, label]) => {
       const tab = el(document, 'button', 'tab'); tab.type = 'button'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(ui.tab === key));
       tab.append(el(document, 'span', '', label), el(document, 'span', 'count', Number.isFinite(counts[key]) ? integer(counts[key]) : ''));
       tab.addEventListener('click', () => {
@@ -422,7 +427,11 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     };
     options(modelFilter, data?.models, 'model', ui.model, '全部模型');
 
-    accountFilter.replaceChildren(option('全部账户',''),...(data?.accounts||[]).map(row=>option(row.label,row.account)));accountFilter.value=ui.account;
+    const selectedLabel=accountFilter.selectedOptions?.[0]?.textContent;
+    const accountOptions=data?.accountOptions??(data?.accounts||[]).map(row=>({id:row.account,label:row.label}));
+    accountFilter.replaceChildren(option('全部账户与供应商',''),...accountOptions.map(row=>option(row.label,row.id)));
+    if(ui.account&&!accountOptions.some(row=>row.id===ui.account))accountFilter.append(option(selectedLabel||'当前筛选',ui.account));
+    accountFilter.value=ui.account;
   }
   function showCost(button,row,detail){
     const cost=row.estimatedCost;
@@ -471,7 +480,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     renderTabs();
     const detail = ui.tab === 'details' || ui.tab==='turns';
     const groupKey=ui.tab==='models'?'model':'label';
-    const columns = detail ? ui.tab==='turns'?TURN_COLUMNS:REQUEST_COLUMNS : [[groupKey,ui.tab==='models'?'模型':'登录账户',row=>row[groupKey]||'未归类',row=>row[groupKey]||''],...GROUP_COLUMNS];
+    const columns = detail ? ui.tab==='turns'?TURN_COLUMNS:REQUEST_COLUMNS : [[groupKey,ui.tab==='models'?'模型':'账户 / 供应商',row=>row[groupKey]||'未归类',row=>row[groupKey]||''],...GROUP_COLUMNS];
     const matching=!detail||loadedLevel===detailLevel;
     let rows = detail ? matching?data?.details?.data||[]:[] : data?.[ui.tab] || [];
     if (ui.sort) { const column = columns.find(c => c[0] === ui.sort.key); if (column) rows = [...rows].sort((a, b) => { const x = column[3](a), y = column[3](b); return (x > y ? 1 : x < y ? -1 : 0) * ui.sort.dir; }); }

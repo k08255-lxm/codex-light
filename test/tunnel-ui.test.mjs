@@ -198,7 +198,7 @@ const lanEndpoints = [wifi, vpn].map(({ address }) => {
   return { address, origin, url: `${origin}/#token=${'d'.repeat(64)}` };
 });
 
-test('all adapters are the default and each active LAN address has its own link and QR', async t => {
+test('explicit all-adapter access is temporary and each active address has its own link and QR', async t => {
   const { document, host, view, calls } = fixture(t, {
     '/api/lan/status': () => modernLan,
     '/api/lan/enable': () => ({ ...modernLan, enabled: true, mode: 'auto', endpoints: lanEndpoints }),
@@ -210,13 +210,17 @@ test('all adapters are the default and each active LAN address has its own link 
   document.defaultView.navigator.clipboard = { writeText: async value => copied.push(value) };
   await view.activate();
   const panel = host.querySelector('.lan-panel'), toggle = panel.querySelector('input'), select = panel.querySelector('select');
-  assert.equal(select.value, 'auto');
-  assert.deepEqual(select.options.map(node => node.value), ['auto', wifi.address, vpn.address]);
+  assert.equal(select.value, wifi.address);
+  assert.deepEqual(select.options.map(node => node.value), [wifi.address, vpn.address, 'auto']);
+  assert.match(select.options.at(-1).textContent, /仅本次运行/);
+  select.value = 'auto';
+  select.dispatch('change');
   toggle.checked = true;
   toggle.dispatch('change');
   await settled();
   assert.deepEqual(calls.at(-1), { path: '/api/lan/enable', body: { address: 'auto', port: 0, persistent: false } });
   assert.equal(document.querySelector('dialog'), null);
+  assert.match(panel.textContent, /已开启.*仅本次运行/);
   assert.equal(select.value, wifi.address);
   assert.equal(select.disabled, false);
   for (const endpoint of lanEndpoints) {
@@ -236,24 +240,31 @@ test('all adapters are the default and each active LAN address has its own link 
   assert.equal(calls.filter(({ path }) => path === '/api/lan/cancelPairing').length, 1);
 });
 
-test('a selected single address can be remembered after confirmation', async t => {
+test('enabling the default address remembers it only after confirmation', async t => {
   const { document, host, view, calls } = fixture(t, {
-    '/api/lan/status': () => modernLan,
-    '/api/lan/enable': () => ({ ...modernLan, enabled: true, persistent: true, mode: 'single', endpoints: [lanEndpoints[1]] }),
+    '/api/lan/status': () => ({ ...modernLan, addresses: [vpn, wifi], preferredAddress: wifi.address }),
+    '/api/lan/enable': () => ({ ...modernLan, enabled: true, persistent: true, mode: 'single', endpoints: [lanEndpoints[0]] }),
   });
   await view.activate();
   const panel = host.querySelector('.lan-panel'), select = panel.querySelector('select'), toggle = panel.querySelector('input');
-  select.value = vpn.address;
-  select.dispatch('change');
+  assert.equal(select.value, wifi.address);
   toggle.checked = true;
   toggle.dispatch('change');
   assert.ok(!calls.some(call => call.path.endsWith('/enable')));
   document.querySelector('dialog').querySelector('.primary').click();
   await settled();
-  assert.deepEqual(calls.at(-1), { path: '/api/lan/enable', body: { address: vpn.address, port: 0, persistent: true, confirmed: true } });
-  assert.equal(select.value, vpn.address);
+  assert.deepEqual(calls.at(-1), { path: '/api/lan/enable', body: { address: wifi.address, port: 0, persistent: true, confirmed: true } });
+  assert.equal(select.value, wifi.address);
   assert.equal(select.disabled, true);
   assert.match(panel.textContent, /已记住/);
+});
+
+test('without a verified Windows default an address must be selected explicitly', async t => {
+  const {host,view}=fixture(t,{ '/api/lan/status': () => ({...modernLan,preferredAddress:null}) });
+  await view.activate();
+  const panel=host.querySelector('.lan-panel');
+  assert.equal(panel.querySelector('select').value,'');
+  assert.equal(panel.querySelector('input').disabled,true);
 });
 
 test('SSH setup downloads the device script, copies its verified command and connects independently', async t => {

@@ -172,7 +172,7 @@ export class ConversationChildUsage {
     for(const parent of this.dsh.values())if(parent===root||all.has(parent))dshCount++;
     if(all.size>maxChildren||dshCount)tokenPartial=true;
     let total=null,usd=null,coveredTokens=0,measuredCount=0,costPartial=false;
-    const breakdowns=[];
+    const breakdowns=[],reasons=new Set();
     for(let i=0;i<children.length;i+=3){
       const batch=await Promise.allSettled(children.slice(i,i+3).map(async id=>{
         let thread=this.descriptions.get(id);
@@ -199,12 +199,14 @@ export class ConversationChildUsage {
         coveredTokens+=value.coveredTokens??0;
         measuredPartial ||= value.tokenPartial??value.partial;
         costPartial ||= value.partial || value.usd==null || value.coveredTokens!==value.total.totalTokens;
+        if(value.reason)reasons.add(value.reason);
       }
     }
     tokenPartial ||= measuredPartial;
     // Preserve usable components of mixed records when their strict sum is unknown.
     const mixed=breakdowns.length>1&&['inputTokens','cachedInputTokens','outputTokens'].some(key=>total[key]===null);
-    return {count:all.size+dshCount,measuredCount,total,...(mixed&&{breakdowns}),usd,coveredTokens,discoveryPartial,measuredPartial,tokenPartial,partial:tokenPartial||costPartial};
+    return {count:all.size+dshCount,measuredCount,total,...(mixed&&{breakdowns}),usd,coveredTokens,
+      ...(reasons.size&&{reason:[...reasons].join('；')}),discoveryPartial,measuredPartial,tokenPartial,partial:tokenPartial||costPartial};
   }
   descendsFrom(id,root) {
     const seen=new Set();

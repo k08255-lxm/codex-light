@@ -55,6 +55,15 @@ test('LAN defaults off and lists only distinct private IPv4 interface candidates
  assert.deepEqual(state.addresses.map(row=>row.address),[ADDRESS,'10.12.0.2']);assert.deepEqual(bindings,[]);
 });
 
+test('settings prefer a verified adapter and skip ambiguous and public addresses',async t=>{
+ const networkInterfaces=()=>({...interfaces(),Public:[{address:'10.0.0.8',family:4,internal:false}]});
+ const {manager,bindings}=fixture(t,{networkInterfaces,trustedAdapters:async()=>['Fixture Wi-Fi','Fixture Ethernet']});
+ assert.equal((await manager.settingsStatus()).preferredAddress,SECOND);
+ assert.deepEqual(bindings,[]);
+ const unavailable=fixture(t,{networkInterfaces,trustedAdapters:async()=>[]});
+ assert.equal((await unavailable.manager.settingsStatus()).preferredAddress,null);
+});
+
 test('LAN candidates prefer physical adapters and keep enumeration order within each priority',t=>{
  const candidates={
   'vEthernet (WSL (Hyper-V firewall))':'172.18.128.1',

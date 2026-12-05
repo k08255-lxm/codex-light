@@ -1,5 +1,12 @@
 import {icon} from './icons.js';
 
+export async function confirmRiskyFiles(files,confirm) {
+  const risky=files.filter(file=>file.riskWarning);
+  if(!risky.length)return [];
+  const message='确认随本次消息发送以下文件引用？\n'+risky.map(file=>file.name+(file.warning?'：'+file.warning:'')).join('\n')+'\n\nCodex 可按当前权限读取文件。添加附件时不会执行文件或解压。';
+  return await confirm(message)?risky.map(file=>file.id):null;
+}
+
 export function fileSizeLabel(bytes) {
   if (bytes < 1024) return bytes+' B';
   const units = ['KiB','MiB','GiB','TiB','PiB'];

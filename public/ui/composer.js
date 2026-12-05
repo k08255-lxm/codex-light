@@ -5,7 +5,7 @@ import { steerParams } from '../state.js';
 import { outcomeFromError } from '../submissions.js';
 import { reasoningParameter } from '../reasoning.js';
 import { OptimisticMessages } from './optimistic-messages.js';
-import { fileAttachmentCard } from '../attachments.js';
+import { fileAttachmentCard, confirmRiskyFiles as confirmFileReferences } from '../attachments.js';
 import {encodeAnnotationMessage,readAnnotationMessage,replaceAnnotationPrompt,annotationChips} from './annotation-records.js';
 import {annotationSummary} from '../annotation-message.js';
 
@@ -92,12 +92,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     const owned = sessionFor(state.thread?.id)?.activeTurnId === state.turnId;
     return !!(owned && state.busy && state.thread && state.turnId && state.connected && state.serverInstance && !state.sending && !state.loadingThread && !state.uploadingImages && !pendingMutations.storageError && !scopedPending('chat',{threadId:state.thread.id}).length);
   }
-  async function confirmRiskyFiles(files) {
-    const risky = files.filter(file => file.riskWarning);
-    if (!risky.length) return [];
-    if (!await confirm('确认随本次消息发送以下文件引用？\n' + risky.map(file => file.name + (file.warning ? '：' + file.warning : '')).join('\n') + '\n\nCodex 可按当前权限读取文件。添加附件时不会执行文件或解压。')) return null;
-    return risky.map(file => file.id);
-  }
+  const confirmRiskyFiles=files=>confirmFileReferences(files,confirm);
   function imageCapabilityError(images) {
     const selectedModel = effectiveModel ? effectiveModel().model : state.models.find(model => model.model === $('model').value);
     return images.length && Array.isArray(selectedModel?.inputModalities) && !selectedModel.inputModalities.includes('image') ? '所选模型未声明图片输入能力。请选择支持图片的模型，或移除附件。' : '';

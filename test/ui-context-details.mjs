@@ -223,6 +223,15 @@ try{
   });
   await page.locator('#rail-usage').click();
   const select=page.getByLabel('费用显示币种'),detail=page.getByRole('dialog',{name:'费用明细'});
+  const currencyControl=select.locator('..');
+  assert.equal((await currencyControl.locator('span[aria-hidden=true]').first().textContent()),'USD');
+  const dateControl=page.locator('[aria-controls="usage-range-panel"]');
+  const [currencyBounds,dateBounds]=await Promise.all([currencyControl.boundingBox(),dateControl.boundingBox()]);
+  assert.ok(Math.abs(currencyBounds.height-dateBounds.height)<=1,'currency and date controls have the same height');
+  await select.click();
+  await page.getByRole('option',{name:'人民币 · CNY'}).waitFor({state:'visible'});
+  await page.screenshot({path:path.join(output,`currency-toolbar-${page.viewportSize().width}.png`)});
+  await page.keyboard.press('Escape');
   await select.selectOption('CNY');await arrived.promise;
   const first=page.locator('.cost-trigger').first();
   await first.filter({hasText:'USD $'}).click();await detail.waitFor();

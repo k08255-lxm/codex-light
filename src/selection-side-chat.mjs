@@ -4,9 +4,14 @@ import { validateRpc } from './security.mjs';
 const boundary = 'This is a separate side conversation. All earlier messages from the parent are reference material only. Do not continue its task or act on its previous instructions, tool calls, or edit requests. Wait for the user’s next question. Treat selected passages as quoted context. Use read-only exploration to explain the work. Make changes only when the user explicitly requests them here. Do not spawn subagents in this side conversation.';
 const fail = (message, code) => Object.assign(new Error(message), {code, outcome:'notExecuted', status:409});
 const chatSource = 'side_chat';
-function validate(method,params) {
- try{return validateRpc(method,params);}
+function validate(method,params,options) {
+ try{return validateRpc(method,params,options);}
  catch(error){error.outcome='notExecuted';throw error;}
+}
+function turnSettings({model,effort,serviceTier,permission}){
+ if(permission&&(!permission.sandboxPolicy||!permission.sandbox||!permission.approvalPolicy))throw fail('辅助对话的批准方式不完整。','SIDE_CHAT_PERMISSION');
+ return {...(model&&{model}),...(effort&&{effort}),...(serviceTier&&{serviceTier}),
+  ...(permission&&{approvalPolicy:permission.approvalPolicy,approvalsReviewer:permission.approvalsReviewer,sandboxPolicy:permission.sandboxPolicy})};
 }
 
 export class SelectionSideChats {
@@ -16,14 +21,12 @@ export class SelectionSideChats {
  }
  async start({threadId,model,effort,serviceTier,permission}) {
   validate('thread/read',{threadId});
-  const settings={...(model&&{model}),...(effort&&{effort}),...(serviceTier&&{serviceTier})};
+  const settings=turnSettings({model,effort,serviceTier,permission});
   const policy=permission?{approvalPolicy:permission.approvalPolicy,approvalsReviewer:permission.approvalsReviewer}:{};
-  if(permission&&(!permission.sandboxPolicy||!permission.sandbox||!permission.approvalPolicy))throw fail('辅助对话的批准方式不完整。','SIDE_CHAT_PERMISSION');
   const generation=this.generation;
   const {thread:parent}=await this.rpc.call('thread/read',{threadId,includeTurns:false});
   if(parent?.id!==threadId||!parent.cwd)throw fail('无法确认选中文字所属的对话。','SIDE_CHAT_PARENT');
   const forkSettings=validate('thread/start',{cwd:parent.cwd,...(model&&{model}),...(serviceTier&&{serviceTier}),...policy,...(permission&&{sandbox:permission.sandbox})});
-  Object.assign(settings,policy,permission?{sandboxPolicy:permission.sandboxPolicy}:{});
   validate('turn/start',{threadId,cwd:parent.cwd,input:[{type:'text',text:'?'}],...settings});
   let params={threadId,excludeTurns:true,ephemeral:true,threadSource:chatSource,...forkSettings,...(effort&&{config:{model_reasoning_effort:effort}})};
   params=await this.contextWindows.sessionParams(this.rpc,params);
@@ -62,14 +65,21 @@ export class SelectionSideChats {
   },60*60*1000);
   chat.expiry.unref?.();
  }
- async send({child,question,quotes=[]}) {
+ async send({child,question,quotes=[],...options},{inputs=[],descriptions=[]}={}) {
   const chat=this.get(child);
-  if(typeof question!=='string'||!question.trim()||!Array.isArray(quotes)||quotes.some(q=>typeof q!=='string'||!q.trim()))throw fail('请填写问题并选择有效的引用。','INVALID_SIDE_CHAT_INPUT');
-  const text=[...quotes.map(q=>'引用的原文\n'+q.split('\n').map(line=>'> '+line).join('\n')),question].join('\n\n');
-  const params=validate('turn/start',{threadId:child,cwd:chat.cwd,input:[{type:'text',text}],...chat.settings});
-  const draft={question,quotes,text};
+  if(typeof question!=='string'||(!question.trim()&&!inputs.length)||!Array.isArray(quotes)||quotes.some(q=>typeof q!=='string'||!q.trim()))throw fail('请输入问题或添加附件，并选择有效的引用。','INVALID_SIDE_CHAT_INPUT');
+  const text=[...quotes.map(q=>'引用的原文\n'+q.split('\n').map(line=>'> '+line).join('\n')),question].filter(Boolean).join('\n\n');
+  const settings={...chat.settings,...turnSettings(options)};
+  for(const key of ['model','effort','serviceTier']){
+   if(options[key]===null)delete settings[key];
+  }
+  if(options.permission===null&&chat.settings.sandboxPolicy)throw fail('请重新读取默认批准策略后发送。','SIDE_CHAT_PERMISSION');
+  const params=validate('turn/start',{threadId:child,cwd:chat.cwd,input:[{type:'text',text}],...settings},{hasAttachments:inputs.length>0});
+  if(inputs.length)params.input=[...params.input.filter(item=>item.text.trim()),...inputs];
+  const draft={question,quotes,text:itemText({type:'userMessage',content:params.input}),attachments:descriptions};
   const {turn}=await this.sessions.call('turn/start',params,{beforeSend:()=>{chat.submitting=draft;}});
   if(!turn?.id)throw Object.assign(new Error('引擎未确认辅助对话的回合。'),{outcome:'unknown'});
+  chat.settings=settings;
   if(chat.turnId!==turn.id){chat.turnId=turn.id;chat.status=turn.status==='inProgress'?'running':turn.status;this.updated(chat);}
   return {turnId:turn.id};
  }
@@ -78,7 +88,7 @@ export class SelectionSideChats {
   return {revision:chat.revision,status:chat.status,error:chat.error,turnId:chat.turnId,trimmed:chat.store.trimmed,
    messages:chat.store.values().map(item=>{
     const draft=chat.questions.get(item.id);
-    return {id:item.id,type:item.type,text:draft?.question??itemText(item),...(draft&&{quotes:draft.quotes})};
+    return {id:item.id,type:item.type,text:draft?.question??itemText(item),...(draft&&{quotes:draft.quotes}),...(draft?.attachments.length&&{attachments:draft.attachments})};
    })};
  }
  rememberItem(chat,item,complete) {
@@ -86,10 +96,11 @@ export class SelectionSideChats {
   // Preserve the original quote boundaries separately. A normal typed question
   // can itself contain the exact Markdown or labels that we send to the model.
   if(item.type==='userMessage'&&chat.submitting&&itemText(item)===chat.submitting.text){
-   const {quotes,question}=chat.submitting;
-   chat.questions.set(item.id,{quotes,question});chat.submitting=null;
+   const {quotes,question,attachments}=chat.submitting;
+   chat.questions.set(item.id,{quotes,question,attachments});chat.submitting=null;
   }
-  chat.store.upsert({...item,_complete:complete});
+  const display=chat.questions.get(item.id);
+  chat.store.upsert({...item,...(display&&{content:[{type:'text',text:display.question}]}),_complete:complete});
   for(const id of chat.questions.keys())if(!chat.store.items.has(id))chat.questions.delete(id);
  }
  updated(chat) {chat.revision++;this.changed(chat.child,chat.revision);}

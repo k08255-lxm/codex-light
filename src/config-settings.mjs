@@ -1,8 +1,8 @@
 import {randomUUID,createHash} from 'node:crypto';
 const THREAD_LIMIT='agents.max_concurrent_threads_per_session';
-const KEYS=['model','model_reasoning_effort','web_search','approval_policy','sandbox_mode',THREAD_LIMIT];
-const ENUMS={web_search:['disabled','cached','live','indexed'],approval_policy:['untrusted','on-request','never'],sandbox_mode:['read-only','workspace-write','danger-full-access']};
-const REQ={web_search:'allowedWebSearchModes',approval_policy:'allowedApprovalPolicies',sandbox_mode:'allowedSandboxModes'};
+const KEYS=['model','model_reasoning_effort','web_search','approvals_reviewer','approval_policy','sandbox_mode',THREAD_LIMIT];
+const ENUMS={web_search:['disabled','cached','live','indexed'],approvals_reviewer:['user','auto_review'],approval_policy:['untrusted','on-request','never'],sandbox_mode:['read-only','workspace-write','danger-full-access']};
+const REQ={web_search:'allowedWebSearchModes',approvals_reviewer:'allowedApprovalsReviewers',approval_policy:'allowedApprovalPolicies',sandbox_mode:'allowedSandboxModes'};
 const str=s=>typeof s==='string'&&s.length>0&&s.length<=512?s:null;
 const absolute=s=>typeof s==='string'&&s.length<=8192&&!/[\0\r\n]/.test(s)&&(/^[A-Za-z]:[\\/]/.test(s)||s.startsWith('/')||/^\\\\[^\\]+\\[^\\]+/.test(s));
 const stable=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(stable).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}';
@@ -28,7 +28,8 @@ export class ConfigSettingsService{
   const req=requirementsKnown?reqResponse.requirements:null,models=modelsResult.status==='fulfilled'?modelsResult.value:[];
   const version=userVersion(read?.layers),fields={};
   for(const key of KEYS){
-   const raw=key===THREAD_LIMIT?read?.config?.agents?.max_concurrent_threads_per_session:read?.config?.[key];
+   const wireValue=key===THREAD_LIMIT?read?.config?.agents?.max_concurrent_threads_per_session:read?.config?.[key];
+   const raw=key==='approvals_reviewer'&&wireValue==='guardian_subagent'?'auto_review':wireValue;
    const value=key===THREAD_LIMIT&&Number.isSafeInteger(raw)&&raw>0?{value:raw,label:String(raw)}:safeValue(key,raw);
    const origin=read?.origins?.[key]?.name?.type;
    let options=[],readonly=false,reason=null;
@@ -40,7 +41,8 @@ export class ConfigSettingsService{
     if(req!==null&&!Object.hasOwn(req,REQ[key])){readonly=true;reason='安全约束字段未提供';}
     if(allowed!==null&&!Array.isArray(allowed)){readonly=true;reason='安全约束格式未知';}
     options=allowed===null?[...ENUMS[key]]:Array.isArray(allowed)?ENUMS[key].filter(v=>allowed.includes(v)):[];
-    if(!ENUMS[key].includes(raw)){readonly=true;reason=raw&&typeof raw==='object'?'自定义，只读':'当前安全字段未知，只读';}
+    // A known, unset key can be configured. An unknown schema or future value stays read-only.
+    if(!ENUMS[key].includes(raw)&&!(raw===null&&Object.hasOwn(read?.config??{},key))){readonly=true;reason=raw&&typeof raw==='object'?'自定义，只读':'当前安全字段未知，只读';}
     if(!options.length){readonly=true;reason='管理策略不允许任何可编辑选项';}
    }else{
     options=key==='model'?models.map(m=>m.model):(models.find(m=>m.model===read?.config?.model)?.efforts??[]);
@@ -86,6 +88,7 @@ export class ConfigSettingsService{
    if(key==='sandbox_mode'&&ENUMS[key].indexOf(to)>ENUMS[key].indexOf(from))warnings.push(to==='danger-full-access'?'关闭文件系统沙盒会扩大命令可访问的文件和网络范围。':'允许命令写入工作区。');
    if(key==='web_search'&&to!=='disabled'&&(from==='disabled'||to==='live'))warnings.push(to==='live'?'在线搜索会向网络服务发送查询。':to==='indexed'?'将启用索引搜索。':'将启用缓存搜索。');
    if(key==='approval_policy'&&ENUMS[key].indexOf(to)>ENUMS[key].indexOf(from))warnings.push(to==='never'?'命令执行时将跳过批准询问。':'由模型决定何时请求批准。');
+   if(key==='approvals_reviewer'&&to==='auto_review')warnings.push('新对话中的批准请求将由自动审查代理评估。');
   }
   this.plans.set(planId,{snapshot:structuredClone(snapshot),diff,edits:structuredClone(edits),expiresAt,generation:this.generation});
   for(const [id,p]of this.plans)if(p.expiresAt<=this.clock())this.plans.delete(id);while(this.plans.size>100)this.plans.delete(this.plans.keys().next().value);

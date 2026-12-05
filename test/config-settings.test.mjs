@@ -1,5 +1,15 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {ConfigSettingsService} from '../src/config-settings.mjs';
 const cfg=()=>({config:{model:'m',model_reasoning_effort:'high',web_search:'disabled',approval_policy:'on-request',sandbox_mode:'read-only',instructions:'SECRET',model_providers:{secret:'SECRET'}},origins:{model:{name:{type:'user'},version:'WRONG-ORIGIN-VERSION'}},layers:[{name:{type:'user',file:'/private/config.toml',profile:null},version:'USER-V1',config:{secret:'SECRET'}}]});
+test('an unset native reviewer is editable, writes only that key, and respects managed restrictions',async()=>{
+ const x=setup(),c=cfg();c.config.approvals_reviewer=null;c.config.approval_policy=null;x.setConfig(c);
+ const view=await x.service.read();assert.deepEqual(view.fields.approvals_reviewer.options,['user','auto_review']);
+ assert.equal(view.fields.approvals_reviewer.readonly,false);assert.equal(view.fields.approval_policy.readonly,false);
+ const p=x.service.plan([{key:'approvals_reviewer',value:'auto_review'}]);assert.match(p.warnings.join(' '),/自动审查/);
+ await x.service.apply({planId:p.planId,confirmed:true});
+ assert.deepEqual(x.calls.find(([m])=>m==='config/batchWrite')[1].edits,[{keyPath:'approvals_reviewer',value:'auto_review',mergeStrategy:'replace'}]);
+ x.setReq({requirements:{allowedApprovalsReviewers:['user']}});await x.service.read();
+ assert.throws(()=>x.service.plan([{key:'approvals_reviewer',value:'auto_review'}]),/not allowed/);
+});
 test('concurrency writes a validated integer and ordinary edits need no permission warning',async()=>{
  const x=setup(),c=cfg(),key='agents.max_concurrent_threads_per_session';c.config.agents={max_concurrent_threads_per_session:5};x.setConfig(c);
  const view=await x.service.read();assert.equal(view.fields[key].value,5);

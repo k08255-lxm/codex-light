@@ -84,6 +84,7 @@ test('a reopened child extends a saved response ledger only across a proven live
  t.after(()=>rm(root,{recursive:true,force:true}));
  const before=fixture({root});before.start();before.usage(100,100);before.event('turn/completed',{turn:{id:turnId,status:'completed'}});await before.service.close();
  const {service,event}=fixture({root});await service.load();
+ service.thread({id:threadId,model,modelProvider:'openai'});
  event('turn/started',{turnId:'resumed',turn:{id:'resumed'}});
  const usage=(total,last)=>event('thread/tokenUsage/updated',{turnId:'resumed',tokenUsage:{total:counters(total),last:counters(last)}});
  const group={turnId,model,provider:'openai',serviceTier:'default',timestamp,tokens:counters(120),
@@ -91,6 +92,12 @@ test('a reopened child extends a saved response ledger only across a proven live
  usage(130,30);
  const combined=service.childThreadUsage(threadId,[group],100);
  assert.equal(combined.total.totalTokens,150);assert.equal(combined.tokenPartial,false);
+ const priced=service.sessionCost(threadId,[group],100);
+ assert.equal(priced.mainTotal.totalTokens,150);assert.equal(priced.coveredTokens,150);
+ assert.equal(priced.partial,false);assert.equal(priced.usd,combined.usd);
+ const compaction={...group,responseId:'compaction',endTokens:140,liveEndTokens:null,tokens:counters(20)};
+ const afterCompaction=service.sessionCost(threadId,[group,compaction],100);
+ assert.equal(afterCompaction.mainTotal.totalTokens,170);assert.equal(afterCompaction.partial,false);
  assert.equal(service.childThreadUsage(threadId,[{...group,liveEndTokens:null}],100).tokenPartial,true);
  usage(180,20);
  const gap=service.childThreadUsage(threadId,[group],100);

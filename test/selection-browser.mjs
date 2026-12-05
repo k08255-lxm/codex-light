@@ -334,6 +334,7 @@ try {
       await page.locator('#first-theme button[type=submit]').click();
       await openThread(page, parent);
       const initial = modelsSent().length;
+      if(await page.locator('#dismiss-notice').isVisible())await page.locator('#dismiss-notice').click();
       const prompt = page.locator('#prompt'), tray = page.locator('#selection-tray');
       await prompt.fill(original);
       await checkLinkSelection(page,mobile);
@@ -417,20 +418,56 @@ try {
       await activate(page.locator('.files-card .file-row-head'));
       await prompt.fill(original);
       menu = await selectExcerpt(page, quoted, mobile);
+      const mainSettings=()=>page.evaluate(()=>['model','effort','permissions-info'].map(id=>{
+        const el=document.getElementById(id);return el.value||el.textContent;
+      }));
+      const beforeSettings=await mainSettings();
+      const readingPosition=()=>page.locator('#conversation').evaluate(el=>[el.clientWidth,el.clientHeight,el.scrollTop]);
+      const beforeSide=await readingPosition();
+      await page.emulateMedia({reducedMotion:'no-preference'});
+      await page.evaluate(()=>{
+        window.sideMotion=[];
+        document.addEventListener('transitionrun',event=>{
+          if(event.propertyName==='transform'&&event.target.matches('.side-chat-sheet,#selection-side-panel'))
+            window.sideMotion.push(event.target.matches('[open],#selection-side-panel:not([hidden])')?'open':'close');
+        });
+      });
       await activate(menu.getByRole('button', {name:'在侧边聊天中提问'}));
       const side = page.locator('#selection-side-panel');
       await side.waitFor();
+      await page.waitForFunction(()=>window.sideMotion.includes('open'));
+      assert.equal(await page.evaluate(()=>document.activeElement.id),mobile?'side-chat-dismiss':'side-chat-question');
+      assert.deepEqual(await readingPosition(),beforeSide);
+      assert.equal(await page.locator('#side-chat-reopen .label').isVisible(),!mobile);
       assert.equal(await side.locator('.side-chat-quote').textContent(), quoted);
       assert.equal(modelsSent().length, initial);
+      await side.locator('#side-chat-model').selectOption('demo-five');
+      await side.locator('#side-chat-effort').selectOption('xhigh');
+      await side.locator('#side-chat-permission').selectOption('request');
+      await side.locator('#side-chat-image-input').setInputFiles({name:'example.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB1kAAAAASUVORK5CYII=','base64')});
+      await side.getByRole('button',{name:'取消附带 example.png'}).waitFor();
+      await side.locator('#side-chat-file-input').setInputFiles({name:'context.unknown',mimeType:'application/octet-stream',buffer:Buffer.from('side chat')});
+      await side.getByRole('button',{name:'取消附带 context.unknown'}).waitFor();
+      assert.equal(await page.locator('#attachment-tray .attachment-chip').count(),0);
       const question = '为什么要核对这一步？';
       await side.locator('#side-chat-question').fill(question);
       await activate(side.locator('#side-chat-send'));
+      const confirmation=page.getByRole('dialog',{name:'请确认操作'});
+      await activate(confirmation.getByRole('button',{name:'取消'}));
+      assert.equal(modelsSent().length,initial);
+      await activate(side.locator('#side-chat-send'));
+      await activate(confirmation.getByRole('button',{name:'确认',exact:true}));
       await side.locator('.side-chat-answer').filter({hasText:'这里'}).waitFor();
       const echoed = side.locator('.side-chat-question');
       assert.equal(await echoed.locator('blockquote').textContent(), quoted);
       assert.equal(await echoed.locator('.side-chat-question-text').textContent(), question);
       assert.ok(!/引用的原文|> /.test(await echoed.innerText()));
       const sideTurn = modelsSent().at(-1);
+      assert.equal(sideTurn.params.model,'demo-five');assert.equal(sideTurn.params.effort,'xhigh');
+      assert.equal(sideTurn.params.approvalsReviewer,'user');
+      assert.ok(sideTurn.params.input.some(part=>part.type==='localImage'||part.type==='image'));
+      assert.deepEqual(await echoed.locator('.attachment-label strong').allTextContents(),['example.png','context.unknown']);
+      assert.deepEqual(await mainSettings(),beforeSettings);
       assert.equal(modelsSent().length, initial + 1);
       assert.notEqual(sideTurn.params.threadId, parent.id);
       const fork = calls.filter(row => row.method === 'thread/fork' && row.params.threadId === parent.id).at(-1);
@@ -439,13 +476,20 @@ try {
       const sideText = JSON.stringify([context,sideTurn.params.input]);
       assert.ok(sideText.includes(quoted) && sideText.includes(question));
       await screenshot(page, device + '-side', dimensions, side);
+      const beforeDismiss=await readingPosition();
       await activate(side.locator('#side-chat-dismiss'));
       await side.waitFor({state:'hidden'});
+      await page.waitForFunction(()=>window.sideMotion.includes('close'));
+      assert.equal(await page.evaluate(()=>document.activeElement.id),'side-chat-reopen');
+      assert.deepEqual(await readingPosition(),beforeDismiss);
+      await page.emulateMedia({reducedMotion:'reduce'});
+      const animations=await page.evaluate(()=>window.sideMotion.length);
       await activate(page.locator('#side-chat-reopen'));
       await side.locator('.side-chat-answer').filter({hasText:'这里'}).waitFor();
       assert.equal(await echoed.locator('blockquote').textContent(), quoted);
       assert.equal(await echoed.locator('.side-chat-question-text').textContent(), question);
       await activate(side.locator('#side-chat-dismiss'));
+      assert.equal(await page.evaluate(()=>window.sideMotion.length),animations);
       assert.equal(await prompt.inputValue(), original);
       // Inject a pre-execution failure once. The retry still reaches the real HTTP bridge.
       let rejected;

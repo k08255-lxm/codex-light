@@ -30,7 +30,7 @@ export function createFilePreview({document, fetchPreview, downloadFile, openIma
   function clear() {
     request?.abort(); request = null; result = null;
     stage.replaceChildren(); stage.removeAttribute('aria-busy');
-    if (opener?.isConnected) opener.focus?.();
+    if (opener?.isConnected) opener.focus?.({preventScroll:true});
     opener = null;
   }
   function close() {if (dialog.open) dialog.close(); clear();}

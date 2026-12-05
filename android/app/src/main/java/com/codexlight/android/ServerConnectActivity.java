@@ -48,9 +48,8 @@ public class ServerConnectActivity extends Activity {
         recentSection = findViewById(R.id.recentSection);
         recentListContainer = findViewById(R.id.recentListContainer);
 
-        Button scan=new Button(this);scan.setText("扫描电脑二维码");
-        ((LinearLayout)findViewById(R.id.btnQuickPaste).getParent()).addView(scan);
-        scan.setOnClickListener(v->startActivityForResult(new Intent(this,QrScanActivity.class),42));
+        findViewById(R.id.btnScanPairing).setOnClickListener(v ->
+            startActivityForResult(new Intent(this, QrScanActivity.class), 42));
         Button updates=new Button(this);updates.setText("检查更新");((LinearLayout)findViewById(R.id.btnQuickPaste).getParent()).addView(updates);
         updates.setOnClickListener(v->AppUpdateChecker.checkNow(this));
         // Quick Paste action

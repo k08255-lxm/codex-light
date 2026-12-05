@@ -4,6 +4,7 @@
     <string name="app_subtitle">移动工作台 · 复用桌面端 Codex CLI</string>
 
     <string name="btn_paste_url">从剪贴板粘贴连接链接</string>
+    <string name="btn_scan_pairing">扫描电脑二维码</string>
     <string name="paste_url_hint">支持电脑生成的局域网 HTTP 或固定域名 HTTPS 链接</string>
 
     <string name="label_host">主机地址</string>

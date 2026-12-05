@@ -51,6 +51,7 @@ import { mountDshConnection } from './ui/dsh-connection-view.js';
 import { mountLanAccess } from './ui/lan-view.js';
 import { watchKeyboard } from './ui/viewport.js';
 import { mountPluginsPanel } from './plugins.js';
+import { mountComputerUse } from './ui/computer-use.js';
 import { requestKey, requestThread, validRequestId } from './approval-schemas.js';
 import { icon, hydrateIcons } from './icons.js';
 import {mountEffortSlider} from './ui/effort-slider.js';
@@ -64,7 +65,7 @@ import { compactTimelineMedia } from './ui/turn-timeline.js';
 import { mountRuntimePanel, mountNodeRuntimePanel } from './runtime-panel.js';
 import { mountWslRuntimePanel } from './wsl-runtime-panel.js';
 import { mountEngineOnboarding } from './engine-onboarding.js';
-import { AttachmentDraft, FileAttachmentDraft, validateFileSelection, validateImageSelection, desktopFileReference, fileAttachmentCard, fileSizeLabel } from './attachments.js';
+import { AttachmentDraft, FileAttachmentDraft, validateFileSelection, validateImageSelection, desktopFileReference, fileAttachmentCard, fileSizeLabel, confirmRiskyFiles } from './attachments.js';
 import { mountConversation, renderDiff } from './activity-feed.js';
 import { TurnLedger, buildTurns, FollowUpQueue, contextSnapshot, HistoryPager, historyCapabilities } from './state.js';
 import { projectPathKey, projectThreadGroups, threadProjectPath } from './projects.js';
@@ -312,6 +313,7 @@ const questionIgnores=createQuestionIgnores({scope:()=>state.serverInstance,
   onIgnored:(threadId,itemId)=>questionNotifications?.answered(threadId,itemId),
   onError:error=>notice('暂时无法读取已忽略的提问：'+error.message,true)});
 const conversation = mountConversation($('messages'), { scrollController:conversationScroll,questionIgnores,costCurrency,
+  computerUseRecovery:()=>canRecoverComputerUse()?()=>{openSettings('plugins');computerUsePanel.show(true);}:null,
   onFork:(threadId,lastTurnId)=>forkCurrentThread(lastTurnId,threadId),
   readTurnUsage:(threadId,turnIds)=>api('/api/statistics/turns',{threadId,turnIds}),
   ensurePrices:()=>api('/api/pricing/ensure',{}),getContext:()=>state.contexts.get(state.thread?.id), onLocalLink: previewLocalFile, getCwd: () => state.thread?.cwd || state.cwd, getThreadId:()=>state.thread?.id, onAnswerAsync:payload=>answerAsync(payload), artifacts: artifactView, onOpenAgent:(id,kind)=>{showDetails(true);dshView.openAgent(id,kind);} });
@@ -342,7 +344,7 @@ const projectNavigation=mountProjectNavigation($('thread-list'),{
 mountPanelResize({document,window});
 const connectionBootstrap=new ConnectionBootstrap(async current=>{
  modelCatalogLoading=true;updateControls();
- const models=loadModels(current).finally(()=>{if(current()){modelCatalogLoading=false;updateControls();}});
+ const models=loadModels(current).finally(()=>{if(current()){modelCatalogLoading=false;selectionSideChat.refreshModels();updateControls();}});
  const results=await Promise.allSettled([models,loadThreads(false,current)]);
  if(!current())return;
  for(const result of results)if(result.status==='rejected')notice('连接已建立，但目录加载失败：'+result.reason.message+'。可点击重新检查连接重试读取，不会发送任务。',true);
@@ -393,6 +395,8 @@ async function pluginApi(path,body){
  const {requestId,...params}=body;const operation=performMutation('plugin/apply',params);pluginLogicalCalls.set(logicalId,operation);return operation;
 }
 const pluginPanel = mountPluginsPanel($('settings-plugins'), {rpc,api:pluginApi,getContext:()=>({connected:state.connected,cwd:state.cwd,serverInstance:state.serverInstance})});
+function canRecoverComputerUse(){return state.desktop&&!state.lan&&!state.demo&&state.runtimeTarget==='native';}
+const computerUsePanel=mountComputerUse($('settings-plugins'),{api,available:canRecoverComputerUse});
 function runtimePendingMarker(){return pendingMutations.values().find(row=>row.method==='runtime/upgrade')||null;}
 // runtime-pending:start
 async function queryRuntimePending(){
@@ -766,7 +770,7 @@ function route(name, { section, back = false } = {}) {
   // Deactivate pages being left so their polling/reads stop.
   if (previous === 'usage' && name !== 'usage') statsView.deactivate();
   if (previous === 'account' && name !== 'account') { accountView.deactivate(); accountLoginPanel.deactivate(); }
-  if (previous === 'settings' && name !== 'settings') { dshConnectionView.deactivate(); dshConfigView.deactivate(); providersView.deactivate(); pluginPanel.deactivate(); skillsView.deactivate(); aboutView.deactivate(); lanView.deactivate(); runtimePanel?.setActive?.(false); wslRuntimePanel.setActive(false); }
+  if (previous === 'settings' && name !== 'settings') { dshConnectionView.deactivate(); dshConfigView.deactivate(); providersView.deactivate(); pluginPanel.deactivate(); computerUsePanel.hide(); skillsView.deactivate(); aboutView.deactivate(); lanView.deactivate(); runtimePanel?.setActive?.(false); wslRuntimePanel.setActive(false); }
   if (previous === 'chat' && name !== 'chat') slashMenu.close();
   if (name === 'usage') statsView.activate();
   if (name === 'account') { accountView.activate(); accountLoginPanel.activate(); }
@@ -1067,7 +1071,8 @@ async function openThread(thread) {
   openingReasoning=changing;
   try {
     // History is read-only: never resume or subscribe just to look at a conversation.
-    const [result,reasoning] = await Promise.all([rpc('thread/read', { threadId: thread.id, includeTurns:false }),api('/api/session/reasoning',{threadId:thread.id}).catch(error=>{if(generation===state.openGeneration)notice('未能读取对话模型设置：'+error.message,true);return null;}),sessionControls.load(thread.id).catch(error=>{if(generation===state.openGeneration)notice('未能读取对话批准方式：'+error.message,true);})]);
+    const read=rpc('thread/read',{threadId:thread.id,includeTurns:false});
+    const [result,reasoning]=await Promise.all([read,api('/api/session/reasoning',{threadId:thread.id}).catch(error=>{if(generation===state.openGeneration)notice('未能读取对话模型设置：'+error.message,true);return null;}),read.then(()=>sessionControls.load(thread.id)).catch(error=>{if(generation===state.openGeneration)notice('未能读取对话批准方式：'+error.message,true);})]);
     if (generation !== state.openGeneration) return;
     state.thread = withSubmittedActivity(result.thread || thread); dshTasks.reset(state.thread.id); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); restoreThreadReasoning({ model: state.thread.model, reasoningEffort: state.thread.reasoningEffort, sessionReasoning:reasoning, serviceTier: Object.hasOwn(result,'serviceTier') ? result.serviceTier : state.thread.serviceTier });
     openingReasoning=null;
@@ -1292,27 +1297,30 @@ async function uploadChosenAttachments(files, kind = 'auto') {
   state.uploadingImages = true; renderAttachments(); updateControls();
   try {
     for (const file of files) {
-      const image = asImage(file), mime = file.type || 'application/octet-stream';
-      const reference = !image && await desktopFileReference(file);
-      if(reference){fileAttachmentDraft.add(reference);renderAttachments();continue;}
-      const controller = new AbortController();
-      // Allow large streamed uploads over slower paired connections.
-      const timer = setTimeout(() => controller.abort(), Math.min(state.lan ? 120000 : 300000, 90000 + Math.ceil(file.size / 65536) * 1000));
-      try {
-        const headers = { Authorization: `Bearer ${token}`, 'X-Filename': encodeURIComponent(file.name), 'Content-Type': image ? mime : 'application/octet-stream' };
-        if (!image) headers['X-File-Mime'] = mime;
-        const response = await fetch(image ? '/api/uploads' : '/api/file-uploads', { method: 'POST', signal: controller.signal, headers, body: file });
-        const record = await response.json(); if (!response.ok || record.error) throw new Error(record.error || `本地暂存失败 (${response.status})`);
-        if (image) {
-          attachmentDraft.add(record);
-          attachmentPreviews.set(record.id, URL.createObjectURL(new Blob([file], { type: record.mime })));
-        } else fileAttachmentDraft.add(record);
-        renderAttachments();
-      } finally { clearTimeout(timer); }
+      const image = asImage(file), record = await prepareAttachment(file,image);
+      if (image) {
+        attachmentDraft.add(record);
+        attachmentPreviews.set(record.id, URL.createObjectURL(new Blob([file], { type: record.mime })));
+      } else fileAttachmentDraft.add(record);
+      renderAttachments();
     }
     if (generation !== state.openGeneration) notice('已在切换对话后完成附件准备；附件仍在当前输入框中，尚未发送。');
   } catch (error) { notice('附件未全部准备好：' + error.message + '。已添加的附件仍保留在输入框中。', true); }
   finally { state.uploadingImages = false; renderAttachments(); updateControls(); }
+}
+async function prepareAttachment(file,image) {
+  const reference = !image && await desktopFileReference(file);
+  if(reference)return reference;
+  const mime=file.type||'application/octet-stream',controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),Math.min(state.lan?120000:300000,90000+Math.ceil(file.size/65536)*1000));
+  try {
+    const headers={Authorization:`Bearer ${token}`,'X-Filename':encodeURIComponent(file.name),'Content-Type':image?mime:'application/octet-stream'};
+    if(!image)headers['X-File-Mime']=mime;
+    const response=await fetch(image?'/api/uploads':'/api/file-uploads',{method:'POST',signal:controller.signal,headers,body:file});
+    const record=await response.json();
+    if(!response.ok||record.error)throw new Error(record.error||`本地暂存失败 (${response.status})`);
+    return record;
+  } finally {clearTimeout(timer);}
 }
 function clearSubmittedDraft(envelope) {
   if (!['turn/start', 'turn/steer'].includes(envelope?.method)) return;
@@ -1413,7 +1421,10 @@ async function performMutation(method, params, extras = {}) {
 // Also runs whenever a newly created conversation becomes current: request cards re-scope (drafts kept).
 function resetThreadDsh(threadId) { dshTasks.reset(threadId); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); renderRequests(); }
 const selectionSideChat=createSelectionSideChat({document,api,getServerInstance:()=>state.serverInstance,
-  getSettings:()=>({...sessionControls.snapshot(),model:effectiveModel().id,effort:reasoningParameter(state.reasoning)})});
+  getModels:()=>state.models,getDefaults:()=>sessionDefaults.snapshot().value,prepareAttachment,
+  confirmFiles:files=>confirmRiskyFiles(files,confirm),
+  getSettings:()=>({...sessionControls.snapshot(),permissionMode:sessionControls.mode(state.thread?.id),model:effectiveModel().id,
+    effort:reasoningParameter(state.reasoning)??state.reasoning.inherited??configuredReasoningView(effectiveModel().model,state.reasoning,sessionDefaults.snapshot().value,effectiveModel().id).effective})});
 const selectionActions=createSelectionActions({document,input:$('prompt'),tray:$('selection-tray'),
   getThread:()=>currentRoute==='chat'&&!state.loadingThread?state.thread?.id:null,
   onChange:()=>updateControls(),notice,leavePreview:()=>{if(document.querySelector('.file-preview[open]'))filePreview.close();},
@@ -1428,7 +1439,7 @@ const { send, queueDraft, hasDraft, runningInputAvailable, drainAll, drainQueue,
 const answerAsync=createAsyncAnswerSender({state,sessionFor,performMutation,
   getPermission:async(threadId,cwd)=>{
     await sessionControls.load(threadId);
-    const config=sessionControls.mode(threadId)==='custom'?await api('/api/session/defaults',{cwd}):null;
+    const config=!state.demo&&['request','auto','custom'].includes(sessionControls.mode(threadId))?await api('/api/session/defaults',{cwd}):null;
     return sessionControls.params({...sessionControls.snapshot(threadId,config),serviceTier:null},'turn');
   },
   getCwd:async threadId=>{const known=state.thread?.id===threadId?state.thread:state.threads.find(thread=>thread.id===threadId);return known?.cwd||(await rpc('thread/read',{threadId,includeTurns:false})).thread?.cwd;},
@@ -1639,6 +1650,7 @@ function chooseModel(value) {
 }
 function restoreThreadReasoning(result, override) {
  sessionControls.restore(result.sessionPermission,result.serviceTier);
+ sessionControls.observe(state.thread.id,result);
  threadReasoning={threadId:state.thread.id,scope:result.sessionReasoning?.scope??result.sessionPermission?.scope,
   model:result.model,effort:result.reasoningEffort??override,choice:result.sessionReasoning?.choice,events:0};
  renderThreadReasoning(override);
@@ -1855,6 +1867,7 @@ function onEvent(message) {
   }
   if(message.method==='bridge/threadReasoningChanged'||message.method==='thread/settings/updated'){
     const {threadId,threadSettings}=message.params||{};
+    if(threadSettings)sessionControls.observe(threadId,threadSettings);
     const change=threadSettings?{threadId,patch:Object.fromEntries(['model','effort'].filter(key=>Object.hasOwn(threadSettings,key)).map(key=>[key,threadSettings[key]]))}:message.params;
     if(change?.patch){
       if(openingReasoning?.threadId===threadId)openingReasoning.events.push(change);
@@ -1870,6 +1883,7 @@ function onEvent(message) {
     sessionControls.changed(message.params).catch(error=>notice('未能同步对话批准方式：'+error.message,true));
     return;
   }
+  if(message.method==='bridge/configDefaultsChanged'){sessionDefaults.retry();return;}
   questionNotifications?.observe(message);
   accountQuota.handleEvent(message);
   if(message.method==='account/rateLimits/updated')void statsView.refreshBalance();
@@ -2157,6 +2171,7 @@ const backLayers = [
     { isOpen: () => !$('thread-menu').classList.contains('hidden'), close: () => closeThreadMenu(true) },
     { isOpen: () => !$('reasoning-popover').classList.contains('hidden'), close: () => closeReasoning() },
     { isOpen: () => slashMenu.isOpen(), close: () => slashMenu.close() },
+    { isOpen: () => selectionSideChat.shown, close: () => selectionSideChat.close() },
     { isOpen: () => sidebarController.isOverlayOpen(), close: () => sidebarController.close() },
     { isOpen: () => dshView.isAgentDetailOpen(), close: () => dshView.backToAgentList() },
     { isOpen: () => !$('details').classList.contains('hidden'), close: () => $('close-details').click() },
@@ -2209,7 +2224,7 @@ function selectSettingsSection(section = 'general') {
   if (page === 'providers') ready = providersView.activate(); else providersView.deactivate();
   if (page === 'archived') loadArchived().catch(e => notice(e.message, true));
   if (page === 'skills') ready = skillsView.activate(); else skillsView.deactivate();
-  if(page==='plugins')pluginPanel.activate();else pluginPanel.deactivate();renderPluginPending();
+  if(page==='plugins'){pluginPanel.activate();computerUsePanel.show();}else{pluginPanel.deactivate();computerUsePanel.hide();}renderPluginPending();
   if(page==='configuration')configPanel.activate();
   if(page==='remote'&&!state.lan)lanView.activate();else lanView.deactivate();
   if(page==='about')ready=aboutView.activate();else aboutView.deactivate();

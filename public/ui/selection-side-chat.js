@@ -1,17 +1,21 @@
 import {icon} from '../icons.js';
 import {renderMarkdown} from '../markdown.js';
 import {makeMutation} from '../submissions.js';
+import {createSideChatDraft,clearSideChatAttachments,mountSideChatComposer} from './side-chat-composer.js';
+import {fileAttachmentCard} from '../attachments.js';
 
-export function createSelectionSideChat({document,api,getSettings=()=>({}),getServerInstance=()=>null}) {
+export function createSelectionSideChat({document,api,getSettings=()=>({}),getServerInstance=()=>null,
+ getModels=()=>[],getDefaults=()=>null,prepareAttachment,confirmFiles}) {
  const win=document.defaultView, page=document.getElementById('chat-page');
  const make=(tag,cls,label)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(label)node.textContent=label;return node;};
  function button(id,label,glyph) {
   const b=make('button','btn ghost icon-only');b.type='button';b.id=id;b.title=label;b.setAttribute('aria-label',label);b.append(icon(document,glyph));return b;
  }
  const chats=new Map(),media=win.matchMedia('(max-width: 820px)');
- let parent=null,shown=false,refreshTimer=null,returnFocus=null;
+ let parent=null,shown=false,refreshTimer=null;
  const current=()=>chats.get(parent);
  const opener=button('side-chat-reopen','打开辅助对话','home');opener.hidden=true;opener.setAttribute('aria-controls','selection-side-panel');
+ opener.className='btn ghost small';opener.append(make('span','label','辅助对话'));
  page.querySelector('.stage-actions').prepend(opener);
  const panel=make('aside','selection-side-panel');panel.id='selection-side-panel';panel.hidden=true;panel.setAttribute('aria-labelledby','side-chat-title');
  const head=make('header','side-chat-head'),title=make('h2','','辅助对话');title.id='side-chat-title';
@@ -21,21 +25,36 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
  const form=make('form','side-chat-form'),quotes=make('div','side-chat-quotes'),field=make('textarea');field.id='side-chat-question';field.rows=2;field.maxLength=100000;
  field.placeholder='针对选中文字提问…';field.setAttribute('aria-label','辅助对话问题');
  const send=button('side-chat-send','发送辅助对话问题','up');send.type='submit';send.className='side-chat-send';
- form.append(quotes,field,send);footer.append(status,form);panel.append(head,transcript,footer);page.after(panel);
+ form.append(quotes,field,send);footer.append(status,form);panel.append(head,transcript,footer);page.append(panel);
  const sheet=make('dialog','side-chat-sheet');sheet.setAttribute('aria-labelledby',title.id);document.body.append(sheet);
+ const composer=mountSideChatComposer({document,form,field,send,current,getModels,getDefaults,prepareAttachment,onChange:controls,
+  isRetained:chat=>chats.get(chat.threadId)===chat});
  function position() {
-  if(!shown){if(sheet.open)sheet.close();panel.hidden=true;return;}
-  panel.hidden=false;
-  if(media.matches){sheet.append(panel);if(!sheet.open)sheet.showModal();}
-  else{if(sheet.open)sheet.close();if(panel.parentNode!==page.parentNode)page.after(panel);}
+  if(!shown)return;
+  panel.inert=false;panel.hidden=false;
+  if(media.matches){
+   if(panel.parentNode!==sheet)sheet.append(panel);
+   if(!sheet.open){opener.focus({preventScroll:true});sheet.showModal();}
+  }else{
+   if(sheet.open)sheet.close();
+   if(panel.parentNode!==page)page.append(panel);
+  }
  }
  function renderQuotes(chat){
   const fragment=document.createDocumentFragment();
   for(const passage of chat.quotes){
    const row=make('div','side-chat-quote'),body=make('div','',passage);body.title=passage;
    const remove=button('','移除这段引用','close');remove.disabled=Boolean(chat.pending||chat.sending);
-   remove.addEventListener('click',()=>{chat.quotes=chat.quotes.filter(q=>q!==passage);renderQuotes(chat);field.focus();});
-   row.append(body,remove);fragment.append(row);
+   remove.addEventListener('click',()=>{chat.quotes=chat.quotes.filter(q=>q!==passage);renderQuotes(chat);(media.matches?dismiss:field).focus({preventScroll:true});});
+   row.append(body);
+   if(passage.length>90||passage.includes('\n')){
+    const toggle=button('','展开引用','down');toggle.setAttribute('aria-expanded','false');
+    toggle.addEventListener('click',()=>{
+     const expanded=row.classList.toggle('expanded'),label=expanded?'收起引用':'展开引用';
+     toggle.title=label;toggle.setAttribute('aria-label',label);toggle.setAttribute('aria-expanded',String(expanded));
+    });row.append(toggle);
+   }
+   row.append(remove);fragment.append(row);
   }
   quotes.replaceChildren(fragment);
  }
@@ -44,11 +63,21 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
   const fragment=document.createDocumentFragment();
   if(chat.snapshot?.trimmed)fragment.append(make('p','muted','仅显示最近的辅助对话消息。'));
   for(const row of chat.snapshot?.messages||[]){
-   if(!row.text)continue;
+   if(!row.text&&!row.attachments?.length)continue;
    if(row.type==='userMessage'){
     const bubble=make('div','side-chat-question');
-    for(const passage of row.quotes||[])bubble.append(make('blockquote','side-chat-citation',passage));
-    bubble.append(make('p','side-chat-question-text',row.text));fragment.append(bubble);
+    for(const [index,passage] of (row.quotes||[]).entries()){
+     const quote=make('blockquote','side-chat-citation',passage);
+     if(passage.length>140||passage.split('\n').length>3){
+      const key=row.id+'-'+index,details=make('details','side-chat-cited');details.open=chat.openCitations.has(key);
+      details.append(make('summary','','引用的原文'),quote);
+      details.addEventListener('toggle',()=>{if(details.isConnected){if(details.open)chat.openCitations.add(key);else chat.openCitations.delete(key);}});
+      bubble.append(details);
+     }else bubble.append(quote);
+    }
+    if(row.text)bubble.append(make('p','side-chat-question-text',row.text));
+    for(const file of row.attachments||[])bubble.append(fileAttachmentCard(document,file,file.type==='image'?'图片':'文件'));
+    fragment.append(bubble);
    }
    else {const reply=make('div','side-chat-answer markdown');reply.append(renderMarkdown(document,row.text,{complete:true}));fragment.append(reply);}
   }
@@ -57,11 +86,12 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
  function controls(chat){
   if(!shown||chat!==current())return;
   const running=chat.snapshot?.status==='running';
-  const note=chat.error||chat.snapshot?.error||(chat.sending?'正在发送…':running?'正在回复…':chat.snapshot?.status==='interrupted'?'回复已停止。':'');
+  const note=chat.error||chat.snapshot?.error||(chat.uploading?'正在准备附件…':chat.sending?'正在发送…':running?'正在回复…':chat.snapshot?.status==='interrupted'?'回复已停止。':'');
   status.textContent=note;status.hidden=!note;
   const retry=Boolean(chat.pending&&!chat.sending);
   field.readOnly=Boolean(chat.pending||chat.sending);
-  send.disabled=chat.sending||(!retry&&(running||!field.value.trim()));
+  composer.lock(chat,field.readOnly||chat.uploading);
+  send.disabled=chat.sending||chat.uploading||(!retry&&(running||!field.value.trim()&&!chat.images.ids().length&&!chat.files.ids().length));
   const label=retry?'核对发送结果':'发送辅助对话问题';
   if(send.title!==label){send.title=label;send.setAttribute('aria-label',label);send.replaceChildren(icon(document,retry?'refresh':'up'));}
  }
@@ -89,21 +119,25 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
  function show(chat){
   if(!chat)return;
   shown=true;opener.hidden=false;opener.setAttribute('aria-expanded','true');position();
-  field.value=chat.draft;renderQuotes(chat);renderMessages(chat);controls(chat);
-  field.focus({preventScroll:true});void refresh(chat);
+  opener.title='收起辅助对话';opener.setAttribute('aria-label',opener.title);
+  field.value=chat.draft;composer.renderSettings(chat);composer.renderAttachments(chat);renderQuotes(chat);renderMessages(chat);controls(chat);
+  (media.matches?dismiss:field).focus({preventScroll:true});void refresh(chat);
  }
  function hide(focus=true){
-  shown=false;position();opener.setAttribute('aria-expanded','false');
+  shown=false;panel.inert=true;
+  if(sheet.open)sheet.close();else panel.hidden=true;
+  opener.setAttribute('aria-expanded','false');
+  opener.title='打开辅助对话';opener.setAttribute('aria-label',opener.title);
   win.clearTimeout(refreshTimer);refreshTimer=null;
-  if(focus)(returnFocus?.isConnected&&returnFocus.getClientRects().length?returnFocus:opener).focus({preventScroll:true});
+  if(focus&&!opener.hidden)opener.focus({preventScroll:true});
  }
  function open({threadId,text}){
   if(!threadId||typeof text!=='string'||!text.trim())return;
   if(parent!==threadId)setThread(threadId);
   let chat=current();
-  if(!chat){chat={threadId,quotes:[],draft:'',revision:0};chats.set(threadId,chat);}
+  if(!chat){chat={threadId,quotes:[],openCitations:new Set(),draft:'',revision:0,...createSideChatDraft(getSettings())};chats.set(threadId,chat);}
   if(!chat.quotes.includes(text))chat.quotes.push(text);
-  returnFocus=document.activeElement;show(chat);
+  show(chat);
  }
  function setThread(id){
   if(parent===id)return;
@@ -114,30 +148,43 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
   return {requestId:envelope.requestId,...params};
  }
  async function submit(){
-  const chat=current();if(!chat||chat.sending)return;
+  const chat=current();if(!chat||chat.sending||chat.uploading)return;
   if(chat.expired){
    chat.child=null;chat.pending=null;chat.expired=false;chat.snapshot=null;chat.revision=0;
   }
   if(!chat.pending){
-   const question=chat.draft.trim();if(!question||chat.snapshot?.status==='running')return;
+   const question=chat.draft.trim(),attachmentIds=chat.images.ids(),fileAttachmentIds=chat.files.ids();
+   if((!question&&!attachmentIds.length&&!fileAttachmentIds.length)||chat.snapshot?.status==='running')return;
+   const modalities=composer.modelEntry(chat)?.inputModalities;
+   if(attachmentIds.length&&Array.isArray(modalities)&&!modalities.includes('image')){chat.error='所选模型不支持图片输入。请选择支持图片的模型或移除图片。';controls(chat);return;}
    const submittedQuotes=[...chat.quotes];
    if(submittedQuotes.reduce((length,s)=>length+s.length,question.length)>100000){chat.error='问题和引用合计超过 100000 字符，请缩短后发送。';controls(chat);return;}
-   chat.pending={question,submittedQuotes};
+   const {model,effort,permission,serviceTier}=chat.settings;
+   const settings={model,effort,permission,serviceTier};
+   let confirmedFileAttachmentIds=[];
+   if(chat.files.values().some(file=>file.riskWarning)){
+    chat.sending=true;renderQuotes(chat);controls(chat);
+    try{confirmedFileAttachmentIds=await confirmFiles(chat.files.values());}
+    finally{chat.sending=false;if(current()===chat&&shown){renderQuotes(chat);controls(chat);}}
+    if(!confirmedFileAttachmentIds||!shown||current()!==chat)return;
+   }
+   chat.pending={question,submittedQuotes,settings,attachmentIds,fileAttachmentIds,confirmedFileAttachmentIds};
   }
   const pending=chat.pending;
   chat.sending=true;chat.error='';renderQuotes(chat);controls(chat);
   try{
    if(!chat.child){
-    pending.start??=mutation('start',{threadId:chat.threadId,...getSettings()});
+    pending.start??=mutation('start',{threadId:chat.threadId,...pending.settings});
     const {child}=await api('/api/side-chat/start',pending.start);
     if(chats.get(chat.threadId)!==chat){void api('/api/side-chat/close',{child}).catch(()=>{});return;}
     chat.child=child;
    }
-   pending.send??=mutation('send',{child:chat.child,question:pending.question,quotes:pending.submittedQuotes});
+   pending.send??=mutation('send',{child:chat.child,question:pending.question,quotes:pending.submittedQuotes,...pending.settings,
+    attachmentIds:pending.attachmentIds,fileAttachmentIds:pending.fileAttachmentIds,confirmedFileAttachmentIds:pending.confirmedFileAttachmentIds});
    await api('/api/side-chat/send',pending.send);
    if(chats.get(chat.threadId)!==chat)return;
    chat.draft='';chat.quotes=chat.quotes.filter(q=>!pending.submittedQuotes.includes(q));chat.pending=null;
-   if(chat===current()&&shown)field.value='';
+   clearSideChatAttachments(chat);if(chat===current()&&shown){field.value='';composer.renderAttachments(chat);}
    await refresh(chat);
   }catch(error){
    chat.error=error.message||String(error);
@@ -154,11 +201,12 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
  });
  panel.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing){event.preventDefault();event.stopPropagation();hide();}});
  sheet.addEventListener('cancel',event=>{event.preventDefault();hide();});
- dismiss.addEventListener('click',()=>hide());opener.addEventListener('click',()=>show(current()));
+ dismiss.addEventListener('click',()=>hide());opener.addEventListener('click',()=>shown?hide():show(current()));
  form.addEventListener('submit',event=>{event.preventDefault();if(!send.disabled)void submit();});
- media.addEventListener('change',position);
+ media.addEventListener('change',()=>{if(shown){position();(media.matches?dismiss:field).focus({preventScroll:true});}});
  function reset(release=true){
   hide(false);
+  for(const chat of chats.values())clearSideChatAttachments(chat);
   if(release)for(const chat of chats.values())if(chat.child)void api('/api/side-chat/close',{child:chat.child}).catch(()=>{});
   chats.clear();opener.hidden=true;parent=null;
  }
@@ -169,5 +217,5 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
   if(chat?.child===p.child){chat.revision=Math.max(chat.revision,p.revision);scheduleRefresh();}
   return true;
  }
- return {open,setThread,reset,observe,close:hide};
+ return {open,setThread,reset,observe,close:hide,get shown(){return shown;},refreshModels(){if(shown){composer.renderSettings(current());controls(current());}}};
 }

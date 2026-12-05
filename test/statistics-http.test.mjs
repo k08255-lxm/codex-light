@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {createServer} from '../src/server.mjs';
 import {DemoClient} from '../src/demo.mjs';
+import {OngoingDemoClient} from './fixtures/ongoing-demo-client.mjs';
 let sequence=0;
-async function fixture(t,{demo=false,statisticsRoot}={}){const client=new DemoClient(),app=await createServer({client,demo,statisticsRoot});await app.started;t.after(()=>app.close());return app;}
+async function fixture(t,{demo=false,statisticsRoot,client=new DemoClient()}={}){const app=await createServer({client,demo,statisticsRoot});await app.started;t.after(()=>app.close());return app;}
 const post=(app,route,body={},extra={})=>fetch(app.origin+route,{method:'POST',headers:{Authorization:'Bearer '+app.token,'Content-Type':'application/json',...extra},body:JSON.stringify(body)});
 const rpc=(app,method,params,extra={})=>post(app,'/api/rpc',{method,params,requestId:`${app.operations.serverInstance}:${Date.now()}:statistics-http-${++sequence}`,...extra});
 async function directory(t){const root=await fs.mkdtemp(path.join(os.tmpdir(),'statistics-http-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));return root;}
@@ -48,7 +49,7 @@ test('an engine without a fork boundary cannot silently fork the entire thread f
 });
 
 test('confirmed mutation dedup counts one submission; raw events supply measurements independently of frontend navigation',async t=>{
- const app=await fixture(t,{demo:true});
+ const app=await fixture(t,{demo:true,client:new OngoingDemoClient()});
  const created=await(await rpc(app,'thread/start',{cwd:process.cwd()})).json(),threadId=created.thread.id;
  const requestId=`${app.operations.serverInstance}:${Date.now()}:statistics-same-send`;
  const params={threadId,cwd:process.cwd(),input:[{type:'text',text:'PRIVATE_SYNTHETIC_PROMPT'}]};
@@ -116,5 +117,5 @@ test('the first page returns observed usage before log recovery and refreshes af
   const updated=await (await post(app,'/api/statistics/query')).json();
   assert.equal(updated.details.data[0].model,'recovered-model');
   assert.equal((await (await post(app,'/api/statistics/query',{scope:'local'})).json()).details.total,0);
- }finally{unblock();controller.abort();}
+ }finally{unblock();controller.abort();await app.close();}
 });

@@ -37,7 +37,7 @@ test('Android secrets are encrypted without plaintext fallback and history loss'
  assert.match(s,/if \(storageError\) return/); assert.doesNotMatch(s,/putString\(KEY_CURRENT_TOKEN,/);
  assert.match(s,/prefs\.getString\(KEY_CURRENT_SCHEME, "http"\)/);
  assert.match(s,/obj\.optString\("scheme", "http"\)/);
- assert.match(s,/ConnectionHistory\.record\(newCfg, current\)/);
+ assert.match(s,/writeHistory\(editor, ConnectionHistory\.record\(config, history\)\)/);
  const c=read('CredentialCipher.java'); assert.match(c,/AndroidKeyStore/); assert.match(c,/AES\/GCM\/NoPadding/); assert.match(c,/key\(false\)/);
 });
 

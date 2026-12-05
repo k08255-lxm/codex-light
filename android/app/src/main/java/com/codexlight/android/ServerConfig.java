@@ -46,6 +46,9 @@ public final class ServerConfig {
     }
 
     boolean identifiedLan() { return "http".equals(scheme) && !remoteHostId.isEmpty(); }
+    boolean sameRoute(ServerConfig other) {
+        return !remoteHostId.isEmpty() && remoteHostId.equals(other.remoteHostId) && scheme.equals(other.scheme);
+    }
 
     boolean eligible() {
         return validOrigin() && token.matches("[a-f0-9]{64}");

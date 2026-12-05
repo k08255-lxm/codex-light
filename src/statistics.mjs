@@ -18,12 +18,15 @@ const n=value=>Number.isSafeInteger(value)&&value>=0?value:null;
 const metric=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0?value:null;
 const id=value=>typeof value==='string'&&value.length>0&&value.length<=256&&!/[\x00-\x20\x7f]/.test(value)?value:null;
 const providerId=value=>typeof value==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(value)?value:null;
+const managedApiId=value=>typeof value==='string'&&/^codecang_[a-f0-9]{16}$/.test(value);
+const observedRoute=row=>row?.managedRoute===true||row?.nativeRoute===true;
+const publicProviderName=value=>typeof value==='string'&&value.trim()&&value.length<=160&&!/[\x00-\x1f\x7f]/.test(value)?value.trim():null;
 export function publicAccountIdentity(raw){
  const value=raw?.account??raw;if(!value||!['chatgpt','apiKey'].includes(value.type))return null;
  const text=value=>typeof value==='string'&&value.length>0&&value.length<=256&&!/[\x00-\x1f\x7f]/.test(value)?value:null;
  const email=value.type==='chatgpt'?text(value.email):null;
  // API-key auth exposes no public account identity. Never read or hash a key.
- return {type:value.type,email,planType:text(value.planType),id:email?createHash('sha256').update(JSON.stringify([value.type,email])).digest('hex'):null,label:email||(value.type==='apiKey'?'API Key 登录（账户未知）':'ChatGPT 登录（账户未知）')};
+ return {type:value.type,email,planType:text(value.planType),id:email?createHash('sha256').update(JSON.stringify([value.type,email])).digest('hex'):null,label:email||(value.type==='apiKey'?'API 供应商未知':'ChatGPT 登录（账户未知）')};
 }
 const iso=value=>typeof value==='string'&&value.length<64&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():null;
 const emptyTokens=()=>Object.fromEntries(TOKEN_KEYS.map(key=>[key,null]));
@@ -42,6 +45,7 @@ function cleanRow(raw){
  Object.assign(row,{timestamp:iso(raw.timestamp),startedAt:iso(raw.startedAt),completedAt:iso(raw.completedAt),model:id(raw.model),provider:providerId(raw.provider),status:raw.status,submissionCount:n(raw.submissionCount)??0,tokens:tokens(raw.tokens),tokensComplete:raw.tokensComplete===true,outputTokensComplete:raw.outputTokensComplete===true,unknownTokenFields:TOKEN_KEYS.filter(key=>raw.unknownTokenFields?.includes(key)),performance:Object.fromEntries(METRICS.map(key=>[key,metric(raw.performance?.[key])]))});
  row.account=publicAccountIdentity(raw.account);if(raw.tokenSource==='verified-local-turn')row.tokenSource='verified-local-turn';
  if(raw.managedRoute===true)row.managedRoute=true;
+ if(raw.nativeRoute===true)row.nativeRoute=true;
  if(Array.isArray(raw.tierUsage))for(const part of raw.tierUsage)recordTierUsage(row,{tokens:tokens(part?.tokens),model:id(part?.model),provider:providerId(part?.provider),serviceTier:normalizeServiceTier(part?.serviceTier),timestamp:iso(part?.timestamp)});
  if(raw.speed)row.speed=Object.fromEntries(SPEED_FIELDS.filter(key=>metric(raw.speed[key])!==null).map(key=>[key,raw.speed[key]]));
  if(n(raw.context?.used)!==null&&n(raw.context?.window)>0)row.context={used:raw.context.used,window:raw.context.window};
@@ -106,6 +110,21 @@ function cost(row,pricing,references){
  const prices=slices.map(part=>singleCost({...row,...part,model:part.model??row.model,provider:part.provider??row.provider},pricing,references));
  return combineCosts(prices);
 }
+function incompleteCostReason(rows,estimates){
+ const counts=new Map();
+ const labels={input:'输入',inputIncludingCacheWrite:'输入（含缓存写入）',cacheRead:'缓存读取',cacheWrite:'缓存写入',output:'输出',reasoning:'推理'};
+ for(const [i,estimate] of estimates.entries()){
+  if(estimate.complete)continue;
+  let issue=estimate.reason||'缺少参考单价';
+  if(issue==='模型单价或 token 记录不完整'){
+   const missing=estimate.components.filter(component=>component.usd===null);
+   if(missing.length)issue=missing.map(part=>(labels[part.kind]??part.kind)+(part.tokens===null?'用量未记录':'缺少单价')).join('、');
+  }
+  const reason=[rows[i].model??'模型未知',issue].join(' · ');
+  counts.set(reason,(counts.get(reason)??0)+1);
+ }
+ return [...counts].map(([reason,count])=>reason+'（'+count+' 条记录）').join('；')||null;
+}
 function combineCosts(prices){
  if(prices.length===1)return prices[0];
  const priced=prices.filter(p=>p.usd!==null),complete=prices.every(p=>p.complete);
@@ -146,6 +165,7 @@ export class StatisticsService {
   Object.assign(this,{pricing,root,now,monotonic,limit});this.rows=new Map();this.baselines=new Map();this.blockedTokenThreads=new Set();this.threads=new Map();this.active=new Map();this.localRows=[];this.localCoverage={partial:false,excludedOverlappingThreads:0,excludedAmbiguousSessions:0};this.queue=Promise.resolve();this.persistenceWarning=null;this.revision=0;this.truncated=false;this.snapshots=new Map();
   this.currentAccount=null;
   this.getActiveProvider=getActiveProvider;
+  this.providerNames=new Map();
   this.requests=new Map();this.localRequests=[];
  }
  async load(){
@@ -155,6 +175,7 @@ export class StatisticsService {
    const file=path.join(this.root,'live.json');await noLinks(file);handle=await fs.open(file,'r');const stat=await handle.stat();if(!stat.isFile()||stat.size>MAX_BYTES)throw new Error('Statistics file too large');
    const buffer=Buffer.alloc(MAX_BYTES+1);let count=0;while(count<buffer.length){const read=await handle.read(buffer,count,buffer.length-count,null);if(!read.bytesRead)break;count+=read.bytesRead;}if(count>MAX_BYTES)throw new Error('Statistics file grew beyond limit');
    const data=JSON.parse(buffer.subarray(0,count).toString('utf8'));if(data.version!==1||!Array.isArray(data.rows)||data.rows.length>this.limit)throw new Error('Invalid statistics file');
+   for(const [route,name] of Object.entries(data.providerNames??{}))this.rememberProvider(route,name);
    const loaded=data.rows.map(cleanRow);for(const row of loaded){if(row.status==='inProgress')row.status='unknown';this.rows.set(row.id,row);}this.truncated=data.truncated===true;
    for(const raw of (Array.isArray(data.requests)?data.requests:[]).slice(-this.limit)){
     const receipt=requestReceipt({...raw,tokens:tokens(raw.tokens),model:id(raw.model),provider:providerId(raw.provider)});
@@ -172,6 +193,8 @@ export class StatisticsService {
  flush(){
   clearTimeout(this.saveTimer);this.saveTimer=null;if(!this.root||this.writeBlocked)return this.queue;
   const body={version:1,truncated:this.truncated,rows:[...this.rows.values()].map(cleanRow),requests:[...this.requests.values()]};
+  const routes=new Set([...body.rows,...body.requests].map(row=>row.provider));
+  body.providerNames=Object.fromEntries([...this.providerNames].filter(([route])=>routes.has(route)));
   let data=JSON.stringify(body);
   while(body.requests.length&&Buffer.byteLength(data)>MAX_BYTES){
    body.requests.splice(0,Math.max(1,Math.ceil(body.requests.length/4)));body.truncated=true;data=JSON.stringify(body);
@@ -188,6 +211,31 @@ export class StatisticsService {
   if(!id(thread?.id))return;
   const prior=this.threads.get(thread.id)||{};const info={model:id(result.model)||id(thread.model)||prior.model||null,provider:providerId(result.modelProvider)||providerId(thread.modelProvider)||prior.provider||null,serviceTier:recordedTier(result,thread)??prior.serviceTier??null};
   this.threads.set(thread.id,info);if(this.threads.size>1000)this.threads.delete(this.threads.keys().next().value);
+ }
+ rememberProvider(route,name){
+  const label=publicProviderName(name);
+  if(!managedApiId(route)||!label||this.providerNames.get(route)===label)return false;
+  this.providerNames.set(route,label);
+  return true;
+ }
+ captureProvider(row){
+  const selected=this.getActiveProvider(row.threadId),route=providerId(selected?.route??selected);
+  if(!route)return;
+  row.provider=route;
+  if(selected.native)row.nativeRoute=true;
+  else row.managedRoute=true;
+  this.rememberProvider(route,selected.name);
+ }
+ accountGroup(row){
+  const account=row.account,route=row.provider;
+  // A native thread can keep the ID of an old saved API after a switch.
+  // Only a captured route proves a CodeCang profile actually served this turn.
+  const profileRoute=managedApiId(route);
+  const apiUsage=account?.type==='apiKey'||(row.managedRoute&&profileRoute);
+  if(route&&apiUsage&&(!profileRoute||observedRoute(row)))return {id:'provider:'+route,label:this.providerNames.get(route)??route};
+  if(account?.type==='apiKey')return {id:'api-unknown',label:account.label};
+  if(account)return {id:account.id??'chatgpt-unknown',label:account.label};
+  return {id:'unknown',label:'历史账户未知'};
  }
  rememberBaseline(threadId,value){this.baselines.set(threadId,value);while(this.baselines.size>1000){const oldest=this.baselines.keys().next().value;this.baselines.delete(oldest);this.blockedTokenThreads.delete(oldest);}}
  rememberRequest(receipt){
@@ -213,7 +261,7 @@ export class StatisticsService {
   const key=keyFor(params.threadId,turnId);let row=this.rows.get(key);
   if(!row){row=blankRow(params.threadId,turnId,'light-events');row.account=this.currentAccount?{...this.currentAccount}:null;row.timestamp=new Date(this.now()).toISOString();this.rows.set(key,row);}
   row.submissionCount++;const info=this.threads.get(params.threadId)||{};row.model=id(params.model)||row.model||info.model||null;
-  const route=providerId(this.getActiveProvider());if(route)row.managedRoute=true;row.provider=route||row.provider||info.provider||null;
+  row.provider??=info.provider??null;this.captureProvider(row);
   // An accepted explicit override becomes the thread's effective model for subsequent turns.
   if(method==='turn/start'){
    const tier=recordedTier(result?.turn?.settings,params),active=this.active.get(key);
@@ -293,7 +341,7 @@ export class StatisticsService {
   if(message.method==='turn/started'){
    if(this.rows.get(key)?.startedAt)return;
    const info=this.threads.get(threadId)||{},existing=this.rows.get(key),row=existing||blankRow(threadId,turnId,'light-events');if(!existing)row.account=this.currentAccount?{...this.currentAccount}:null;row.status='inProgress';row.timestamp=row.startedAt=new Date(this.now()).toISOString();row.model=row.model||info.model||null;row.provider=row.provider||info.provider||null;row.tokensComplete=this.baselines.has(threadId);row.outputTokensComplete=n(this.baselines.get(threadId)?.outputTokens)!==null;
-   const route=providerId(this.getActiveProvider());if(route){row.provider=route;row.managedRoute=true;}
+   this.captureProvider(row);
    const tier=recordedTier(p.turn?.settings,p.turn,p)??info.serviceTier??null;
    this.rows.set(key,row);this.active.set(key,{turnId,start:this.monotonic(),streams:new Map(),speedItems:new Map(),streamChars:0,streamMs:0,tier,model:row.model,inFlight:{serviceTier:tier,model:row.model},early:[]});this.changed();return;
   }
@@ -366,7 +414,7 @@ export class StatisticsService {
   let updatedRows=0,modelRows=0,providerRows=0,ambiguousRows=0;
   for(const row of this.rows.values()){
    const entry=evidence.get(row.id);if(!entry)continue;let changed=false;
-   if(entry.models.size>1||(!row.managedRoute&&entry.providers.size>1)||(row.model&&entry.models.size===1&&!entry.models.has(row.model))||(!row.managedRoute&&row.provider&&entry.providers.size===1&&!entry.providers.has(row.provider))){ambiguousRows++;continue;}
+   if(entry.models.size>1||(!observedRoute(row)&&entry.providers.size>1)||(row.model&&entry.models.size===1&&!entry.models.has(row.model))||(!observedRoute(row)&&row.provider&&entry.providers.size===1&&!entry.providers.has(row.provider))){ambiguousRows++;continue;}
    // Exact thread + turn context only. Never fill historical rows from current defaults or another turn.
    if(!row.model&&entry.models.size===1){row.model=[...entry.models][0];modelRows++;changed=true;}
    if(!row.provider&&entry.providers.size===1){row.provider=[...entry.providers][0];providerRows++;changed=true;}
@@ -390,7 +438,7 @@ export class StatisticsService {
       }
      }
      const parent=this.requestOwner(request);
-     requestRows.push({...request,...(liveEndTokens!=null&&{liveEndTokens}),provider:live?.provider??(parent?.managedRoute?parent.provider:request.provider),
+     requestRows.push({...request,...(liveEndTokens!=null&&{liveEndTokens}),provider:live?.provider??(observedRoute(parent)?parent.provider:request.provider),
       serviceTier:live?.serviceTier??request.serviceTier??null});
     }
    }
@@ -402,12 +450,20 @@ export class StatisticsService {
     if(!row.timestamp)row.timestamp=iso(inc.timestamp);
     addUsage(row,tokens(inc.tokens));
     const live=this.rows.get(key),receipt=this.requests.get(requestKey({...inc,threadId:session.threadId}));
-    if(live?.managedRoute)row.provider=live.provider;
+    if(observedRoute(live))row.provider=live.provider;
     const sameRequest=receipt?.turnId===turn&&receipt?.tokens.totalTokens===inc.tokens.totalTokens?receipt:null;
     recordTierUsage(row,{timestamp:iso(inc.timestamp),serviceTier:sameRequest?.serviceTier??normalizeServiceTier(inc.serviceTier),model:sameRequest?.model??id(inc.model),provider:row.provider,tokens:tokens(inc.tokens)});
    }
   }
-  for(const row of out.values())row.unknownTokenFields=TOKEN_KEYS.filter(key=>row.tokens[key]===null);
+  for(const row of out.values()){
+   row.unknownTokenFields=TOKEN_KEYS.filter(key=>row.tokens[key]===null);
+   const observed=this.rows.get(row.id);
+   if(observed&&observedRoute(observed)){
+    row.provider=observed.provider;row.account=observed.account;
+    if(observed.managedRoute)row.managedRoute=true;
+    else row.nativeRoute=true;
+   }
+  }
   // Recover only a uniquely identified, fully covered native turn; never add local totals to live totals.
   const proofs=new Map();for(const session of scan.sessions||[]){if(overlap.has(session.threadId)||session.attribution!=='observed-differences-only')continue;for(const turn of session.turns||[]){if(turn.coverageComplete!==true)continue;const key=keyFor(session.threadId,turn.turnId);proofs.set(key,(proofs.get(key)||0)+1);}}
   let tokenRows=0,speedRows=0;
@@ -470,9 +526,9 @@ export class StatisticsService {
   const owner=this.requestOwner(receipt)??parent;
   // Native history can retain an immutable thread provider after a managed
   // switch. A persisted live receipt already carries the actual request route.
-  const provider=native&&owner?.managedRoute?owner.provider:receipt.provider??owner?.provider??null;
+  const provider=native&&observedRoute(owner)?owner.provider:receipt.provider??owner?.provider??null;
   return {...receipt,model:receipt.model??owner?.model??null,provider,
-   account:owner?.account??null,managedRoute:owner?.managedRoute===true,tokensComplete:true};
+   account:owner?.account??null,managedRoute:owner?.managedRoute===true,...(owner?.nativeRoute&&{nativeRoute:true}),tokensComplete:true};
  }
  sessionSpeed(threadId,history){
   if(!id(threadId))throw error('对话标识无效');
@@ -505,14 +561,17 @@ export class StatisticsService {
    const priced=estimates.filter(e=>e.usd!==null);
    const tokenPartial=!complete||total.totalTokens===null;
    const coveredTokens=estimates.reduce((sum,e,i)=>sum+(e.complete?(rows[i].tokens.totalTokens??0):0),0);
-   return {total,usd:priced.length?priced.reduce((sum,e)=>sum+e.usd,0):null,coveredTokens,
+   const reason=incompleteCostReason(rows,estimates);
+   return {total,usd:priced.length?priced.reduce((sum,e)=>sum+e.usd,0):null,coveredTokens,...tierSummary(estimates),
+    ...(reason&&{reason}),
     tokenPartial,partial:tokenPartial||estimates.some(e=>!e.complete)};
   };
   const observed=[...this.requests.values()].filter(r=>r.threadId===threadId);
   const receipts=observed.map(r=>this.pricedRequest(r));
   const history=historyGroups.map(group=>{
    const live=group.endTokens!=null?this.requests.get(requestKey({...group,threadId})):null;
-   const match=live&&live.turnId===group.turnId&&live.tokens.totalTokens===group.tokens?.totalTokens?live:null;
+   const match=live&&live.turnId===group.turnId&&live.tokens.totalTokens===group.tokens?.totalTokens&&
+    (!live.responseId||!group.responseId||live.responseId===group.responseId)?live:null;
    return this.pricedRequest({...match,...group,threadId,serviceTier:match?.serviceTier??group.serviceTier,
     model:match?.model??group.model,provider:match?.provider??group.provider},null,{native:!match});
   });
@@ -523,18 +582,29 @@ export class StatisticsService {
   const savedAhead=last?.liveEndTokens!=null && throughTokens>last.liveEndTokens;
   if(native.total&&(savedAhead||n(through)!==null&&native.total.totalTokens!==through)){native.tokenPartial=true;native.partial=true;}
   const liveEnd=this.baselines.get(threadId)?.totalTokens;
+  if(ledger && !native.tokenPartial && (liveEnd==null || liveEnd<=throughTokens))return native;
   // Only an owned response paired to the saved live counter proves where the
   // two timelines meet. A fork or compaction can shift either counter.
-  if(!this.blockedTokenThreads.has(threadId) && last?.responseId && n(last.liveEndTokens)!==null && last.liveEndTokens===throughTokens && liveEnd>throughTokens){
-   const extra=receipts.filter(r=>!r.responseId && r.endTokens-r.tokens.totalTokens>=throughTokens)
-    .sort((a,b)=>a.endTokens-b.endTokens);
+  const anchor=ledger && n(throughTokens)!==null && history.findLast(r=>r.responseId && r.liveEndTokens===throughTokens);
+  if(!this.blockedTokenThreads.has(threadId) && anchor && liveEnd>throughTokens){
+   const included=new Set(history.map(r=>r.responseId));
+   // A final compaction may follow the paired response without a live event.
+   // Do not count an unpaired live receipt if it could be that saved call.
+   const unpaired=history.filter(r=>r.endTokens>anchor.endTokens);
+   const extra=receipts.flatMap(r=>{
+    if(r.responseId && included.has(r.responseId))return [];
+    const end=r.responseId?r.liveEndTokens:r.endTokens;
+    return end!=null && end-r.tokens.totalTokens>=throughTokens?[{r,end}]:[];
+   }).sort((a,b)=>a.end-b.end);
    let edge=throughTokens,complete=!native.tokenPartial;
    const disjoint=[];
-   for(const r of extra){
-    const start=r.endTokens-r.tokens.totalTokens;
+   for(const {r,end} of extra){
+    const start=end-r.tokens.totalTokens;
     if(start<edge){complete=false;continue;}
+    if(!r.responseId && unpaired.some(g=>g.turnId===r.turnId&&g.tokens.totalTokens===r.tokens.totalTokens)){complete=false;continue;}
     if(start!==edge)complete=false;
-    disjoint.push(r);edge=r.endTokens;
+    if(r.responseId && r.endTokens-last.endTokens!==end-throughTokens)complete=false;
+    disjoint.push(r);edge=end;
    }
    return summarize([...history,...disjoint],complete&&edge===liveEnd);
   }
@@ -555,20 +625,26 @@ export class StatisticsService {
  }
  sessionCost(threadId, historyGroups = [], throughTokens = null) {
   if(!id(threadId))throw error('对话标识无效');
+  // The owned response ledger includes compaction calls omitted by the
+  // context meter. Return its counters and cost as one snapshot.
+  if(historyGroups.length && historyGroups.every(g=>g.responseRecord && n(g.endTokens)!==null)){
+   const {total,...estimate}=this.childThreadUsage(threadId,historyGroups,throughTokens);
+   return {...estimate,mainTotal:total,reason:estimate.reason??(estimate.tokenPartial?'主对话的请求回执尚未连续覆盖累计用量。':null)};
+  }
   const references=new Map();
   const ids=new Set();
   for(const records of [this.rows.values(),this.localRows])for(const row of records)if(row.threadId===threadId&&row.kind==='turn')ids.add(row.turnId);
   const rows=this.usageRows(threadId,ids);
   const summarize=records=>{
-   let usd=null, coveredTokens=0, partial=false, reason=null;const prices=[];
-   for(const row of records){
+   let usd=null, coveredTokens=0;const prices=[],pricedRows=[...records];
+   for(const row of pricedRows){
     const estimate=cost(row,this.pricing,references);
     prices.push(estimate);
     if(estimate.usd!==null)usd=(usd??0)+estimate.usd;
     if(estimate.complete)coveredTokens+=row.tokens.totalTokens??0;
-    else{partial=true;reason??=estimate.reason;}
    }
-   return {usd,coveredTokens,partial,reason,...tierSummary(prices)};
+   const reason=incompleteCostReason(pricedRows,prices);
+   return {usd,coveredTokens,partial:reason!==null,reason,...tierSummary(prices)};
   };
   const observed=summarize(rows);
   const receipts=[...this.requests.values()].filter(r=>r.threadId===threadId).map(r=>this.pricedRequest(r));
@@ -712,17 +788,27 @@ export class StatisticsService {
    const receipts=scope==='light'?this.requests.values():this.localRequests;
    const records=input.detailLevel?this.requestDetails(parents,receipts):parents;
    const costs=input.detailLevel==='request'?new Map():this.turnCosts(parents,scope==='light'?this.requests.values():this.localRequests,references);
-   const rows=records.filter(row=>(!from||row.timestamp&&row.timestamp>=from)&&(!to||row.timestamp&&row.timestamp<to)&&(!input.model||row.model===input.model)&&(!input.provider||row.provider===input.provider)&&(!input.account||(row.account?.id||'unknown')===input.account)).map(row=>({...structuredClone(row),performance:{...row.performance,turnOutputTokensPerSecond:turnThroughput(row),replyTokensPerSecond:replySpeed(row)},estimatedCost:costs.get(row.id)??cost(row,this.pricing,references)})).sort((a,b)=>(b.timestamp||'').localeCompare(a.timestamp||'')||a.id.localeCompare(b.id));
-   const identity=randomBytes(12).toString('hex');snapshot={id:identity,signature,created:this.now(),rows,pricing:this.pricing.status()};this.snapshots.set(identity,snapshot);while(this.snapshots.size>8)this.snapshots.delete(this.snapshots.keys().next().value);
+   const candidates=records.filter(row=>(!from||row.timestamp&&row.timestamp>=from)&&(!to||row.timestamp&&row.timestamp<to)&&(!input.model||row.model===input.model)&&(!input.provider||row.provider===input.provider));
+   const options=new Map(),labelCounts=new Map(),rows=[];
+   for(const row of candidates){
+    const group=this.accountGroup(row),accountGroup=options.get(group.id)??group;
+    if(accountGroup===group){options.set(group.id,group);labelCounts.set(group.label,(labelCounts.get(group.label)??0)+1);}
+    if(input.account&&accountGroup.id!==input.account)continue;
+    rows.push({...structuredClone(row),accountGroup,performance:{...row.performance,turnOutputTokensPerSecond:turnThroughput(row),replyTokensPerSecond:replySpeed(row)},estimatedCost:costs.get(row.id)??cost(row,this.pricing,references)});
+   }
+   for(const group of options.values())if(group.id.startsWith('provider:')&&labelCounts.get(group.label)>1)
+    group.label+=' · '+group.id.slice('provider:'.length).replace(/^codecang_/,'');
+   rows.sort((a,b)=>(b.timestamp||'').localeCompare(a.timestamp||'')||a.id.localeCompare(b.id));
+   const identity=randomBytes(12).toString('hex');snapshot={id:identity,signature,created:this.now(),rows,accountOptions:[...options.values()],pricing:this.pricing.status()};this.snapshots.set(identity,snapshot);while(this.snapshots.size>8)this.snapshots.delete(this.snapshots.keys().next().value);
   }
   const rows=snapshot.rows,group=(field)=>{const groups=new Map();for(const row of rows){const key=row[field];if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}return [...groups].map(([key,items])=>({[field]:key,...aggregate(items)})).sort((a,b)=>b.rowCount-a.rowCount);};
   const buckets=new Map(),duration=bucket==='hour'?3600000:86400000;for(const row of rows){if(!row.timestamp)continue;const time=Math.floor(Date.parse(row.timestamp)/duration)*duration,start=new Date(time).toISOString();if(!buckets.has(start))buckets.set(start,[]);buckets.get(start).push(row);}
   const notes=['回合/提交数量不是上游模型API请求数。','用量优先按逐请求记录去重，旧日志使用可验证的累计差值。','回复输出速度按有计时的可见回复 token 数和输出时长计算。回合总耗时包含思考、工具和等待。','本地日志、本应用观测和官方账户统计不可相加。','费用仅为可匹配模型及provider的社区参考估算，不是账单。'];
-  const accounts=new Map();for(const row of rows){const key=row.account?.id||'unknown';if(!accounts.has(key))accounts.set(key,{account:key,label:row.account?.label||'历史账户未知',rows:[]});accounts.get(key).rows.push(row);}
+  const accounts=new Map();for(const row of rows){const {id,label}=row.accountGroup;if(!accounts.has(id))accounts.set(id,{account:id,label,rows:[]});accounts.get(id).rows.push(row);}
   const details=input.detailLevel==='turn'?rows.filter(row=>row.kind==='turn'):rows.filter(row=>!row.metricsOnly);
   const totals=aggregate(rows);
   if(input.detailLevel)totals.requestCount=rows.filter(row=>row.kind==='request').length;
-  return {scope,currentAccount:this.currentAccount,accounts:[...accounts.values()].map(({rows,...entry})=>({...entry,...aggregate(rows)})),generatedAt:new Date(this.now()).toISOString(),totals,trend:[...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([start,items])=>({start,...aggregate(items)})),models:group('model'),providers:group('provider'),details:{data:details.slice(offset,offset+limit),total:details.length,nextCursor:offset+limit<details.length?Buffer.from(JSON.stringify({id:snapshot.id,offset:offset+limit})).toString('base64url'):null},
+  return {scope,currentAccount:this.currentAccount,accountOptions:snapshot.accountOptions,accounts:[...accounts.values()].map(({rows,...entry})=>({...entry,...aggregate(rows)})),generatedAt:new Date(this.now()).toISOString(),totals,trend:[...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([start,items])=>({start,...aggregate(items)})),models:group('model'),providers:group('provider'),details:{data:details.slice(offset,offset+limit),total:details.length,nextCursor:offset+limit<details.length?Buffer.from(JSON.stringify({id:snapshot.id,offset:offset+limit})).toString('base64url'):null},
    coverage:{source:scope==='light'?'light-events':'local-codex-jsonl',partial:(scope==='light'?this.truncated:this.localCoverage.partial)||rows.some(row=>!row.tokensComplete),knownModelRows:rows.filter(row=>row.model!==null).length,unknownModelRows:rows.filter(row=>row.model===null).length,excludedOverlappingThreads:scope==='local'?this.localCoverage.excludedOverlappingThreads:0,excludedAmbiguousSessions:scope==='local'?this.localCoverage.excludedAmbiguousSessions:0,tokenRows:Object.fromEntries(TOKEN_KEYS.map(key=>[key,rows.filter(row=>row.tokens[key]!==null).length])),completeTokenRows:rows.filter(row=>row.tokensComplete).length,cacheHitRows:rows.filter(row=>row.tokens.inputTokens!==null&&row.tokens.cachedInputTokens!==null&&row.tokens.cachedInputTokens<=row.tokens.inputTokens).length,observedTurns:rows.filter(row=>row.kind==='turn').length,usageObservations:rows.filter(row=>row.kind==='usage-observation').length,retainedLimit:this.limit,persistenceWarning:this.persistenceWarning,notes},pricing:snapshot.pricing,dsh:{available:false,reason:'公开任务事件尚无已核实的用量和生成性能口径；不读取私有供应商账户或猜测费用。'}};
  }
  setAccount(raw){this.currentAccount=publicAccountIdentity(raw);}

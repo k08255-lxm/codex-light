@@ -431,6 +431,10 @@ export class ProviderProfiles {
     const state=await this.read();
     return [...new Set(state.profiles.filter(p=>p.kind==='api').flatMap(p=>p.models))];
   }
+  async apiProfileNames() {
+    const state=await this.read();
+    return state.profiles.filter(p=>p.kind==='api').map(({id,name,kind})=>({id,name,kind}));
+  }
   transaction(change, {sync=true, switchRuntime=false,select=false}={}) {
     const execute = async () => {
       const state = await this.read({locked:true});

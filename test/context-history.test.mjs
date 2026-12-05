@@ -4,12 +4,20 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
-import {readInlineHistoryContext} from '../src/inline-history.mjs';
+import {readInlineHistoryContext,readRecordedPermissionMode} from '../src/inline-history.mjs';
 import {createServer} from '../src/server.mjs';
 import {DemoClient} from '../src/demo.mjs';
 
 const encode=(...rows)=>rows.map(row=>JSON.stringify(row)).join('\n')+'\n';
 const meta=id=>({type:'session_meta',payload:{id}});
+test('recorded reviewer comes from the latest matching native settings, excluding copied or quoted records',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'reviewer-history-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const id='child',rollout=path.join(root,'rollout-child.jsonl');
+ const settings=(thread_id,reviewer)=>({type:'event_msg',payload:{type:'thread_settings_applied',thread_id,thread_settings:{approval_policy:'on-request',approvals_reviewer:reviewer,permission_profile:{type:'managed'}}}});
+ const rows=[meta(id),settings(id,'user'),settings(id,'guardian_subagent'),settings('parent','user'),{type:'response_item',payload:{text:JSON.stringify(settings(id,'user'))+'x'.repeat(340000)}}];
+ await writeFile(rollout,encode(...rows));assert.equal(await readRecordedPermissionMode({rollout,threadId:id,roots:[root]}),'auto');
+ await writeFile(rollout,encode(meta(id),settings('parent','user')));assert.equal(await readRecordedPermissionMode({rollout,threadId:id,roots:[root]}),null);
+});
 const count=(used,window=1000)=>({type:'event_msg',payload:{type:'token_count',info:{
  model_context_window:window,last_token_usage:{input_tokens:used-10,cached_input_tokens:0,output_tokens:10,total_tokens:used},
  total_token_usage:{input_tokens:8000,cache_write_input_tokens:23,output_tokens:110,total_tokens:8110},

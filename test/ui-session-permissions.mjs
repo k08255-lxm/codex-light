@@ -61,8 +61,11 @@ try{
  const lan=await lanResponse.json(), phoneUrl=new URL(lan.url);phoneUrl.hostname='127.0.0.1';
  browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe'});
  const desktop=await browser.newPage({viewport:{width:1360,height:900}});
- phone=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
- for(const page of [desktop,phone]){page.setDefaultTimeout(8000);page.on('pageerror',error=>errors.push(error.message));}
+ phone=await browser.newPage({viewport:{width:407,height:886},deviceScaleFactor:2656/886,isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+ for(const page of [desktop,phone]){
+  page.setDefaultTimeout(8000);page.on('pageerror',error=>errors.push(error.message));
+  await page.addLocatorHandler(page.locator('#first-theme[open]'),()=>page.locator('#first-theme button[type=submit]').click());
+ }
  await Promise.all([desktop.goto(app.url),phone.goto(phoneUrl.href)]);
  await phone.locator('html[data-access="lan"]').waitFor();
  for(const page of [desktop,phone])await openThread(page,first.name);
@@ -75,7 +78,7 @@ try{
  await phone.locator('#prompt').fill('Synthetic approval sync exercise');
  const turnResponse=phone.waitForResponse(response=>response.url().endsWith('/api/rpc')&&response.request().postDataJSON()?.method==='turn/start');
  await phone.locator('#send').click();
- await phone.locator('.userMessage').filter({hasText:'Synthetic approval sync exercise'}).waitFor();
+ await phone.locator('.userMessage[data-item-id]').filter({hasText:'Synthetic approval sync exercise'}).waitFor();
  assert.equal((await turnResponse).status(),200);
  assert.equal(sent.length,1);
  assert.equal(sent[0].threadId,first.id);
@@ -113,6 +116,8 @@ try{
  assert.equal(await chip(phone).locator('.label').textContent(),'请求批准');
  await openThread(phone,first.name);await label(phone,'帮我批准');
  checks.push('another active conversation keeps its own setting and restores the original on return');
+ const screenshot=await phone.screenshot({path:path.join(output,'phone-permission.png')});
+ assert.deepEqual([screenshot.readUInt32BE(16),screenshot.readUInt32BE(20)],[1220,2656]);
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({checks,pageErrors:errors},null,2));
 }catch(error){
