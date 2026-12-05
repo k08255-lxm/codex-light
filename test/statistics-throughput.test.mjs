@@ -15,6 +15,19 @@ function fixture({baseline=true}={}){
  return{service,event,usage,finish,data};
 }
 
+test('visible reply rate uses matched message tokens and output intervals across tool waits',()=>{
+ const f=fixture();
+ const reply=(id,start,end,count)=>f.event('item/completed',{item:{id,type:'agentMessage',startedAtMs:start},completedAtMs:end,contentTokenCount:count});
+ reply('a',1000,2000,20);
+ f.event('item/completed',{item:{id:'tool',type:'commandExecution',durationMs:30000}});
+ reply('b',36000,38000,100);reply('b',36000,38000,100);
+ f.finish('completed',40000);
+ const result=f.data();
+ assert.equal(result.totals.performance.replyTokensPerSecond.weighted,40);
+ assert.equal(result.details.data[0].performance.replyTokensPerSecond,40);
+ assert.equal(result.details.data[0].performance.durationMs,40000);
+});
+
 test('whole-turn output tok/s uses complete output coverage, independently of optional cache-write usage',()=>{
  const f=fixture();f.usage(100);assert.equal(f.data().details.data[0].performance.turnOutputTokensPerSecond,null);
  f.finish();const data=f.data();

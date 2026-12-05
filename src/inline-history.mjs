@@ -3,7 +3,7 @@ import {constants} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {contextFields,contextSnapshot} from '../public/context-usage.js';
-import {parseLocalCodexUsage,MAX_RECOVERY_LOG_BYTES} from './local-usage.mjs';
+import {parseLocalCodexUsage,MAX_RECOVERY_LOG_BYTES,replyTiming} from './local-usage.mjs';
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 export const defaultRolloutRoots=()=>['sessions','archived_sessions'].map(p=>path.join(process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),p));
 const within=(root,file)=>{const r=path.relative(root,file);return r&&!path.isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+path.sep);};
@@ -74,8 +74,8 @@ const fromLog = values => Object.fromEntries(contextFields.map(([key])=>[
 function historyCostGroups(bytes,completeFile,child) {
  const usage=parseLocalCodexUsage(bytes,{sourceId:'thread-history'});
  if(usage.attribution!=='observed-differences-only')return [];
- if(usage.receiptCoverage!==undefined)return usage.requests.map(({turnId,model,provider,serviceTier,timestamp,tokens,endTokens})=>({
-  turnId,model,provider,serviceTier,timestamp,tokens,endTokens,responseRecord:true,coverageComplete:completeFile&&usage.receiptCoverage,
+ if(usage.receiptCoverage!==undefined)return usage.requests.map(({turnId,model,provider,serviceTier,timestamp,tokens,endTokens,responseId,liveEndTokens})=>({
+  turnId,model,provider,serviceTier,timestamp,tokens,endTokens,responseId,liveEndTokens,responseRecord:!!responseId,coverageComplete:completeFile&&usage.receiptCoverage,
  }));
  const groups=new Map();
  for(const {model,provider,tokens,timestamp,serviceTier,turnId} of usage.increments){
@@ -118,7 +118,7 @@ export async function readInlineHistoryContext({rollout,threadId,roots,caseSensi
   if(tail===null)return null;
   const lines=tail.split('\n');
   let snapshot=null;
-  const ttfts=new Map(),meta=header.payload;
+  const ttfts=new Map(),replies=new Map(),timedItems=new Set(),meta=header.payload;
   const needsOwner=Boolean(meta.parent_thread_id||meta.forked_from_id||meta.history_base||meta.source?.subagent);
   // Copied parent events can precede the child's first explicit settings event.
   const ownerMarker=line=>{
@@ -130,14 +130,20 @@ export async function readInlineHistoryContext({rollout,threadId,roots,caseSensi
   // Line zero is the header, or an incomplete record at the start of the tail.
   for(const line of lines.slice(1)){
    if(!owns&&ownerMarker(line)){owns=true;continue;}
-   if(!line.includes('"session_meta"')&&(!owns||!line.includes('"token_count"')&&!(onTimings&&line.includes('"time_to_first_token_ms"'))))continue;
+   if(!line.includes('"session_meta"')&&(!owns||!line.includes('"token_count"')&&!(onTimings&&(line.includes('"time_to_first_token_ms"')||line.includes('"content_token_count"')))))continue;
    let row;try{row=JSON.parse(line);}catch{continue;}
    if(row.type==='session_meta'){
     if(!needsOwner)return null;
-    owns=false;snapshot=null;ttfts.clear();continue;
+    owns=false;snapshot=null;ttfts.clear();replies.clear();timedItems.clear();continue;
    }
    if(!owns||row.type!=='event_msg')continue;
    const event=row.payload;
+   const sample=onTimings&&replyTiming(event,threadId,timedItems);
+   if(sample){
+    const prior=replies.get(sample.turnId);
+    if(prior){prior.decodeMs+=sample.decodeMs;prior.decodeTokens+=sample.decodeTokens;}
+    else replies.set(sample.turnId,sample);
+   }
    if(onTimings&&(event?.type==='task_complete'||event?.type==='turn_complete')){
     const {turn_id:id,time_to_first_token_ms:value,duration_ms:duration}=event;
     if(typeof id==='string'&&id.length<=256&&id.length&&Number.isSafeInteger(value)&&value>=0&&
@@ -160,7 +166,7 @@ export async function readInlineHistoryContext({rollout,threadId,roots,caseSensi
   }
   const after=await handle.stat();
   if(after.size<info.size||after.nlink!==1)return null;
-  if(onTimings)onTimings({ttftMs:ttfts.size?[...ttfts.values()].reduce((a,b)=>a+b,0)/ttfts.size:null,partial:offset>0||!owns,...(costGroups?{costGroups,costThroughTokens:snapshot?.total?.totalTokens??null}:{})});
+  if(onTimings)onTimings({ttftMs:ttfts.size?[...ttfts.values()].reduce((a,b)=>a+b,0)/ttfts.size:null,partial:offset>0||!owns,...(replies.size&&{replies:[...replies.values()]}),...(costGroups?{costGroups,costThroughTokens:snapshot?.total?.totalTokens??null}:{})});
   return snapshot?{...snapshot,source:'history'}:null;
  }finally{await handle.close();}
 }

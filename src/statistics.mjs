@@ -59,6 +59,10 @@ function turnThroughput(row){
  const duration=row.performance.durationMs,output=n(row.tokens.outputTokens);
  return row.kind==='turn'&&row.status==='completed'&&row.outputTokensComplete===true&&output!==null&&metric(duration)!==null&&duration>0?output/(duration/1000):null;
 }
+function replySpeed(row){
+ const speed=row.speed;
+ return speed?.decodeMs>0&&n(speed.decodeTokens)!==null?1000*speed.decodeTokens/speed.decodeMs:null;
+}
 function tierKey(part){return JSON.stringify([part.serviceTier,part.model,part.provider,Math.floor(Date.parse(part.timestamp)/3600000)]);}
 function recordTierUsage(row,part){
  if(!part.serviceTier || !part.tokens?.totalTokens)return;
@@ -100,11 +104,20 @@ function cost(row,pricing,references){
  const parts=row.tierUsage,used=sumCounters(parts),remaining=subtractTokens(row.tokens,used);
  const slices=remaining.totalTokens>0?[...parts,{tokens:remaining,serviceTier:null}]:parts;
  const prices=slices.map(part=>singleCost({...row,...part,model:part.model??row.model,provider:part.provider??row.provider},pricing,references));
+ return combineCosts(prices);
+}
+function combineCosts(prices){
  if(prices.length===1)return prices[0];
  const priced=prices.filter(p=>p.usd!==null),complete=prices.every(p=>p.complete);
+ const components=new Map();
+ for(const p of prices)for(const part of p.components){
+  const key=JSON.stringify([part.kind,part.pricePerMillion,p.serviceTier]),prior=components.get(key);
+  if(!prior)components.set(key,{...part,serviceTier:p.serviceTier});
+  else{prior.tokens=plus(prior.tokens,part.tokens);prior.usd=prior.usd===null||part.usd===null?null:prior.usd+part.usd;}
+ }
  return {...prices[0],...tierSummary(prices),usd:priced.length?priced.reduce((n,p)=>n+p.usd,0):null,complete,
   pricingComplete:prices.every(p=>p.pricingComplete),usageComplete:prices.every(p=>p.usageComplete),reason:prices.find(p=>p.reason)?.reason??null,
-  components:prices.flatMap(p=>p.components.map(component=>({...component,serviceTier:p.serviceTier}))),reference:null};
+  components:[...components.values()],reference:null};
 }
 function sumCounters(rows){return Object.fromEntries(TOKEN_KEYS.map(k=>[k,rows.reduce((sum,row)=>plus(sum,row.tokens[k]),0)]));}
 function aggregate(rows){
@@ -117,10 +130,13 @@ function aggregate(rows){
  const input=cacheRows.reduce((a,row)=>a+row.tokens.inputTokens,0),cached=cacheRows.reduce((a,row)=>a+row.tokens.cachedInputTokens,0);
  const priced=rows.filter(row=>row.estimatedCost.usd!==null);
  const submissions=turns.map(row=>n(row.submissionCount)).filter(value=>value!==null);
+ const timed=turns.filter(row=>replySpeed(row)!==null);
+ const replyRates=percentiles(timed.map(replySpeed));
+ replyRates.weighted=timed.length?1000*timed.reduce((sum,r)=>sum+r.speed.decodeTokens,0)/timed.reduce((sum,r)=>sum+r.speed.decodeMs,0):null;
  return {rowCount:rows.length,turnCount:turns.length,submissionCount:submissions.length?submissions.reduce((sum,value)=>sum+value,0):rows.length?null:0,requestCount:null,...tokenTotals,cacheHitRate:input>0?cached/input:null,
   completedCount,failedCount,interruptedCount,runningCount:count('inProgress'),unknownCount:count('unknown'),successRate:terminal?completedCount/terminal:null,errorRate:terminal?failedCount/terminal:null,interruptionRate:terminal?interruptedCount/terminal:null,
   estimatedCost:{kind:'reference-estimate',currency:'USD',...tierSummary(rows.map(row=>row.estimatedCost)),usd:priced.length?priced.reduce((sum,row)=>sum+row.estimatedCost.usd,0):null,pricedRows:priced.length,partialRows:priced.filter(row=>!row.estimatedCost.complete).length,unpricedRows:rows.length-priced.length,totalRows:rows.length,complete:rows.length>0&&rows.every(row=>row.estimatedCost.complete)},
-  performance:{...Object.fromEntries(METRICS.map(key=>[key,percentiles(turns.map(row=>row.performance[key]))])),turnOutputTokensPerSecond:percentiles(turns.map(row=>row.performance.turnOutputTokensPerSecond)),ttftMs:null,outputTokensPerSecond:null}};
+  performance:{...Object.fromEntries(METRICS.map(key=>[key,percentiles(turns.map(row=>row.performance[key]))])),turnOutputTokensPerSecond:percentiles(turns.map(row=>row.performance.turnOutputTokensPerSecond)),replyTokensPerSecond:replyRates,ttftMs:null,outputTokensPerSecond:null}};
 }
 
 /** Stores bounded identity/timing/token metadata only. Never retains delta text. */
@@ -300,8 +316,10 @@ export class StatisticsService {
      if(duration!==null)speed[field]=(speed[field]??0)+duration;
      const stream=active.streams.get(p.item.id),count=n(p.contentTokenCount);
      // Content tokens and the observed decode interval must belong to the same message.
-     if(field==='replyMs'&&stream&&!stream.done&&sample.start!=null&&count!==null&&now>stream.first){
-      speed.decodeTokens=(speed.decodeTokens??0)+count;speed.decodeMs=(speed.decodeMs??0)+now-stream.first;
+     const replyDuration=start!=null&&end!=null?end-start:
+      stream&&!stream.done&&sample.start!=null?stream.last-stream.first:null;
+     if(field==='replyMs'&&count!==null&&replyDuration>0){
+      speed.decodeTokens=(speed.decodeTokens??0)+count;speed.decodeMs=(speed.decodeMs??0)+replyDuration;
      }
      this.changed();
     }
@@ -321,11 +339,12 @@ export class StatisticsService {
   }
  }
  finishStream(active,row,itemId){const stream=active.streams.get(itemId);if(!stream||stream.done)return false;stream.done=true;const elapsed=stream.last-stream.first;if(elapsed<=0||!stream.afterFirstChars)return false;active.streamChars+=stream.afterFirstChars;active.streamMs+=elapsed;row.performance.textCharsPerSecond=active.streamChars/(active.streamMs/1000);return true;}
- recoveryThreads(){
+ recoveryThreads(range){
   const priorities=new Map();
   const detailed=new Set([...this.requests.values()].map(r=>keyFor(r.threadId,r.turnId)));
   for(const row of this.rows.values()){
-   const rank=!row.model?3:!row.provider?2:(!row.tokensComplete||!detailed.has(row.id))&&n(row.tokens.totalTokens)!==null?1:0;
+   if(range && ((range.from && (row.completedAt||row.timestamp)<range.from && row.status!=='inProgress')||(range.to && row.timestamp>=range.to)))continue;
+   const rank=!row.model?3:!row.provider?2:range||(!row.tokensComplete||!detailed.has(row.id))&&n(row.tokens.totalTokens)!==null?1:0;
    if(rank>0)priorities.set(row.threadId,Math.max(rank,priorities.get(row.threadId)||0));
   }
   return priorities;
@@ -359,19 +378,26 @@ export class StatisticsService {
   for(const session of scan.sessions||[]){
    if(!overlap.has(session.threadId)&&session.attribution==='observed-differences-only'){
     for(const request of session.requests||[]){
-     const live=this.requests.get(requestKey(request)),parent=this.rows.get(keyFor(request.threadId,request.turnId));
-     requestRows.push({...request,provider:live?.provider??(parent?.managedRoute?parent.provider:request.provider),
+     let live=this.requests.get(requestKey(request)),liveEndTokens=request.liveEndTokens;
+     if(request.responseId && liveEndTokens==null){
+      const candidate=this.requests.get(requestKey({threadId:request.threadId,endTokens:request.endTokens}));
+      if(candidate?.turnId===request.turnId && TOKEN_KEYS.every(k=>candidate.tokens[k]===request.tokens[k])){
+       live=candidate;liveEndTokens=request.endTokens;
+      }
+     }
+     const parent=this.requestOwner(request);
+     requestRows.push({...request,...(liveEndTokens!=null&&{liveEndTokens}),provider:live?.provider??(parent?.managedRoute?parent.provider:request.provider),
       serviceTier:live?.serviceTier??request.serviceTier??null});
     }
    }
    if(session.attribution!=='observed-differences-only')excluded++;
-   for(const t of session.turns||[]){const row=out.get(keyFor(session.threadId,t.turnId))||blankRow(session.threadId,t.turnId,'local-codex-jsonl');Object.assign(row,{submissionCount:null,model:row.model||id(t.model),provider:row.provider||providerId(t.provider),startedAt:row.startedAt||iso(t.startedAt),completedAt:row.completedAt||iso(t.completedAt),status:statuses.has(t.status)&&!['inProgress','unknown'].includes(t.status)?t.status:row.status});row.timestamp=row.startedAt||row.completedAt;if(row.startedAt&&row.completedAt){const duration=Date.parse(row.completedAt)-Date.parse(row.startedAt);row.performance.durationMs=duration>=0?duration:null;}out.set(row.id,row);}
+   for(const t of session.turns||[]){const row=out.get(keyFor(session.threadId,t.turnId))||blankRow(session.threadId,t.turnId,'local-codex-jsonl');Object.assign(row,{submissionCount:null,model:row.model||id(t.model),provider:row.provider||providerId(t.provider),startedAt:row.startedAt||iso(t.startedAt),completedAt:row.completedAt||iso(t.completedAt),status:statuses.has(t.status)&&!['inProgress','unknown'].includes(t.status)?t.status:row.status});if(t.speed && !overlap.has(session.threadId))row.speed={...t.speed};row.timestamp=row.startedAt||row.completedAt;if(row.startedAt&&row.completedAt){const duration=Date.parse(row.completedAt)-Date.parse(row.startedAt);row.performance.durationMs=duration>=0?duration:null;}out.set(row.id,row);}
    for(const inc of !overlap.has(session.threadId)&&session.attribution==='observed-differences-only'?session.increments||[]:[]){
     const turn=id(inc.turnId),key=turn?keyFor(session.threadId,turn):'usage:'+createHash('sha256').update(JSON.stringify([session.threadId,session.sourceId,inc.record])).digest('hex');let row=out.get(key);
     if(!row){row=blankRow(session.threadId,turn,'local-codex-jsonl');row.submissionCount=null;row.id=key;row.kind=turn?'turn':'usage-observation';row.timestamp=iso(inc.timestamp);row.model=id(inc.model);row.provider=providerId(inc.provider);out.set(key,row);}
     if(!row.timestamp)row.timestamp=iso(inc.timestamp);
     addUsage(row,tokens(inc.tokens));
-    const live=this.rows.get(key),receipt=this.requests.get(requestKey({threadId:session.threadId,endTokens:inc.endTokens}));
+    const live=this.rows.get(key),receipt=this.requests.get(requestKey({...inc,threadId:session.threadId}));
     if(live?.managedRoute)row.provider=live.provider;
     const sameRequest=receipt?.turnId===turn&&receipt?.tokens.totalTokens===inc.tokens.totalTokens?receipt:null;
     recordTierUsage(row,{timestamp:iso(inc.timestamp),serviceTier:sameRequest?.serviceTier??normalizeServiceTier(inc.serviceTier),model:sameRequest?.model??id(inc.model),provider:row.provider,tokens:tokens(inc.tokens)});
@@ -380,10 +406,34 @@ export class StatisticsService {
   for(const row of out.values())row.unknownTokenFields=TOKEN_KEYS.filter(key=>row.tokens[key]===null);
   // Recover only a uniquely identified, fully covered native turn; never add local totals to live totals.
   const proofs=new Map();for(const session of scan.sessions||[]){if(overlap.has(session.threadId)||session.attribution!=='observed-differences-only')continue;for(const turn of session.turns||[]){if(turn.coverageComplete!==true)continue;const key=keyFor(session.threadId,turn.turnId);proofs.set(key,(proofs.get(key)||0)+1);}}
-  let tokenRows=0;for(const row of out.values()){if(proofs.get(row.id)!==1||row.unknownTokenFields.length||row.kind!=='turn')continue;row.tokensComplete=true;row.outputTokensComplete=true;row.tokenSource='verified-local-turn';const live=this.rows.get(row.id);if(!live||live.status==='inProgress'||live.model!==row.model||live.provider!==row.provider)continue;if(TOKEN_KEYS.some(k=>n(live.tokens[k])!==null&&live.tokens[k]>row.tokens[k]))continue;if(!live.tierUsage&&row.tierUsage&&(!live.tokensComplete||live.tokens.totalTokens===row.tokens.totalTokens)){live.tierUsage=structuredClone(row.tierUsage);this.changed();}if(live.tokensComplete)continue;live.tokens={...row.tokens};live.tokensComplete=true;live.outputTokensComplete=true;live.unknownTokenFields=[];live.tokenSource='verified-local-turn';tokenRows++;}if(tokenRows)this.changed();recovered.tokenRows=tokenRows;
+  let tokenRows=0,speedRows=0;
+  for(const row of out.values()){
+   const observed=this.rows.get(row.id);
+   if(row.speed && observed && observed.status!=='inProgress' && (replySpeed(observed)===null ||
+       proofs.get(row.id)===1 && row.speed.decodeTokens>=observed.speed.decodeTokens &&
+       (row.speed.decodeMs!==observed.speed.decodeMs || row.speed.decodeTokens!==observed.speed.decodeTokens))){
+    observed.speed={...observed.speed,...row.speed};speedRows++;
+   }
+   if(proofs.get(row.id)!==1||row.unknownTokenFields.length||row.kind!=='turn')continue;
+   row.tokensComplete=true;row.outputTokensComplete=true;row.tokenSource='verified-local-turn';
+   const live=this.rows.get(row.id);
+   if(!live||live.status==='inProgress'||live.model!==row.model||live.provider!==row.provider)continue;
+   if(TOKEN_KEYS.some(k=>n(live.tokens[k])!==null&&live.tokens[k]>row.tokens[k]))continue;
+   const grew=live.tokens.totalTokens!==row.tokens.totalTokens;
+   if(row.tierUsage&&(!live.tierUsage||grew)){live.tierUsage=structuredClone(row.tierUsage);this.changed();}
+   if(live.tokensComplete&&!grew)continue;
+   Object.assign(live,{tokens:{...row.tokens},tokensComplete:true,outputTokensComplete:true,unknownTokenFields:[],tokenSource:row.tokenSource});tokenRows++;
+  }
+  if(tokenRows||speedRows)this.changed();Object.assign(recovered,{tokenRows,speedRows});
 
   let added=0;
-  for(const request of requestRows.filter(r=>this.rows.has(keyFor(r.threadId,r.turnId))).sort((a,b)=>a.timestamp.localeCompare(b.timestamp)).slice(-this.limit)){
+  for(const request of requestRows.filter(r=>this.requestOwner(r)).sort((a,b)=>a.timestamp.localeCompare(b.timestamp)).slice(-this.limit)){
+   // A scan may end between a response and its live-counter notification.
+   // Once the pair is proven, retire its earlier response-only key.
+   if(request.responseId && request.liveEndTokens!=null){
+    const previousKey=requestKey({...request,liveEndTokens:null});
+    if(this.requests.delete(previousKey)){this.changed();added++;}
+   }
    const oldest=this.requests.values().next().value;
    if(this.requests.size>=this.limit&&oldest&&request.timestamp<=oldest.timestamp)continue;
    const old=this.requests.get(requestKey(request));
@@ -397,21 +447,28 @@ export class StatisticsService {
   }
   return {recovered};
  }
+ requestOwner(request){
+  return this.rows.get(keyFor(request.threadId,request.turnId)) ??
+   (request.rootThreadId && this.rows.get(keyFor(request.rootThreadId,request.rootTurnId)));
+ }
  sessionSpeed(threadId,history){
   if(!id(threadId))throw error('对话标识无效');
   let replyMs=null,toolMs=null,decodeMs=0,decodeTokens=0,turnMs=0,turnTokens=0;
-  const counted=new Set();
+  const counted=new Set(),timed=new Set();
   for(const rows of [this.rows.values(),this.localRows])for(const row of rows){
    if(row.threadId!==threadId||row.kind!=='turn')continue;
    const s=row.speed;
    if(s&&row.source==='light-events'){
     if(metric(s.replyMs)!==null)replyMs=(replyMs??0)+s.replyMs;
     if(metric(s.toolMs)!==null)toolMs=(toolMs??0)+s.toolMs;
-    if(s.decodeMs>0&&n(s.decodeTokens)!==null){decodeMs+=s.decodeMs;decodeTokens+=s.decodeTokens;}
    }
+   if(!timed.has(row.turnId)&&replySpeed(row)!==null){timed.add(row.turnId);decodeMs+=s.decodeMs;decodeTokens+=s.decodeTokens;}
    if(!counted.has(row.turnId)&&turnThroughput(row)!==null){
     counted.add(row.turnId);turnMs+=row.performance.durationMs;turnTokens+=row.tokens.outputTokens;
    }
+  }
+  for(const sample of history?.replies??[]){
+   if(!timed.has(sample.turnId)&&replySpeed({speed:sample})!==null){timed.add(sample.turnId);decodeMs+=sample.decodeMs;decodeTokens+=sample.decodeTokens;}
   }
   return {replyMs,toolMs,ttftMs:history?.ttftMs??null,partialHistory:history?.partial===true,
    tps:decodeMs>0?1000*decodeTokens/decodeMs:null,turnTps:turnMs>0?1000*turnTokens/turnMs:null};
@@ -432,7 +489,7 @@ export class StatisticsService {
   const receipts=observed.map(r=>({...r,tokensComplete:true,account:this.rows.get(keyFor(threadId,r.turnId))?.account??null}));
   const history=historyGroups.map(group=>{
    const parent=this.rows.get(keyFor(threadId,group.turnId));
-   const live=group.endTokens!=null?this.requests.get(requestKey({threadId,endTokens:group.endTokens})):null;
+   const live=group.endTokens!=null?this.requests.get(requestKey({...group,threadId})):null;
    const match=live&&live.turnId===group.turnId&&live.tokens.totalTokens===group.tokens?.totalTokens?live:null;
    return {...group,tokensComplete:true,account:parent?.account??null,serviceTier:match?.serviceTier??group.serviceTier,
     model:match?.model??group.model,provider:parent?.managedRoute?parent.provider:group.provider};
@@ -473,8 +530,11 @@ export class StatisticsService {
    const live=this.rows.get(keyFor(threadId,group.turnId));
    return {...group,account:live?.account??null,provider:live?.managedRoute?live.provider:group.provider,tokensComplete:true};
   });
+  const knownResponses=new Set(historyGroups.map(r=>r.responseId).filter(Boolean));
   if(n(throughTokens)!==null)for(const receipt of receipts){
-   if(receipt.endTokens-receipt.tokens.totalTokens>=throughTokens)records.push({...receipt,tokensComplete:true});
+   if(receipt.responseId && knownResponses.has(receipt.responseId))continue;
+   const liveEnd=receipt.liveEndTokens??(receipt.responseId?null:receipt.endTokens);
+   if(liveEnd!=null && liveEnd-receipt.tokens.totalTokens>=throughTokens)records.push({...receipt,tokensComplete:true});
   }
   const history=summarize(records);
   const perRequest=summarize(receipts.map(receipt=>({...receipt,tokensComplete:true})));
@@ -497,17 +557,50 @@ export class StatisticsService {
  turnUsage(input){
   if(!input||Object.keys(input).sort().join(',')!=='threadId,turnIds'||!id(input.threadId)||!Array.isArray(input.turnIds)||input.turnIds.length>100||input.turnIds.some(value=>!id(value)))throw error('回合用量查询参数无效');
   const references=new Map(),turns=[];
-  for(const row of this.usageRows(input.threadId,new Set(input.turnIds))){
-   turns.push({turnId:row.turnId,model:row.model,provider:row.provider,tokens:{...row.tokens},tokensComplete:row.tokensComplete,estimatedCost:cost(row,this.pricing,references),context:this.rows.get(keyFor(input.threadId,row.turnId))?.context??null});
+  const parents=[...this.usageRows(input.threadId,new Set(input.turnIds))];
+  const all=new Map(this.requests);
+  for(const r of this.localRequests)if(!all.has(requestKey(r)))all.set(requestKey(r),r);
+  const costs=this.turnCosts(parents,all.values(),references);
+  for(const row of parents){
+   turns.push({turnId:row.turnId,model:row.model,provider:row.provider,tokens:{...row.tokens},tokensComplete:row.tokensComplete,estimatedCost:costs.get(row.id)??cost(row,this.pricing,references),context:this.rows.get(keyFor(input.threadId,row.turnId))?.context??null});
   }
   return {turns};
+ }
+ turnCosts(parents,receipts,references){
+  const owners=new Map(parents.map(row=>[row.id,row])),byTurn=new Map();
+  const selected=Array.from(receipts).filter(r=>owners.has(keyFor(r.threadId,r.turnId)));
+  for(const row of this.requestDetails(parents,selected)){
+   if(row.kind!=='request'&&row.kind!=='remainder')continue;
+   const key=keyFor(row.threadId,row.turnId);
+   if(!byTurn.has(key))byTurn.set(key,[]);
+   byTurn.get(key).push(row);
+  }
+  const result=new Map();
+  for(const [key,rows] of byTurn){
+   const owner=owners.get(key),first=rows[0];
+   const estimate=combineCosts(rows.map(row=>cost(row,this.pricing,references)));
+   // Some older receipts carry only a total. A verified cumulative breakdown
+   // can still price the whole turn when every slice uses the same tariff.
+   if(!estimate.pricingComplete && rows.every(row=>!row.tierUsage?.length && tierKey(row)===tierKey(first))
+      && rows.reduce((sum,row)=>sum+row.tokens.totalTokens,0)===owner.tokens.totalTokens){
+    const whole=singleCost({...first,tokens:owner.tokens,tokensComplete:owner.tokensComplete,
+     outputTokensComplete:owner.outputTokensComplete,tokenSource:owner.tokenSource},this.pricing,references);
+    if(whole.pricingComplete){result.set(key,whole);continue;}
+   }
+   if(!owner.tokensComplete && !owner.outputTokensComplete){
+    estimate.complete=false;estimate.usageComplete=false;
+    estimate.reason??='观察记录未确认覆盖整个回合';
+   }
+   result.set(key,estimate);
+  }
+  return result;
  }
  requestDetails(parents,receipts){
   const groupKey=r=>JSON.stringify([r.threadId,r.turnId,r.turnId?null:r.timestamp]);
   const parentsByKey=new Map(parents.map(row=>[groupKey(row),row])),byTurn=new Map(),out=[];
   for(const receipt of receipts){
    const key=groupKey(receipt),parent=parentsByKey.get(key);
-   const row={...receipt,id:requestKey(receipt),kind:'request',account:parent?.account??null,
+   const row={...receipt,id:requestKey(receipt),kind:'request',account:parent?.account??this.requestOwner(receipt)?.account??null,
     model:receipt.model??parent?.model??null,provider:receipt.provider??parent?.provider??null,
     tokensComplete:true,outputTokensComplete:true,performance:{},status:'metered'};
    out.push(row);
@@ -544,7 +637,7 @@ export class StatisticsService {
    if(!Number.isSafeInteger(windowDurationMins)||windowDurationMins<=0||!Number.isSafeInteger(resetsAt)||!(start<=at&&at<end)||!Number.isFinite(usedPercent)||usedPercent<0||usedPercent>100)continue;
    let spentUsd=0,count=0,unpriced=0,customProvider=false;const prices=[];
    for(const receipt of this.requests.values()){
-    const parent=this.rows.get(keyFor(receipt.threadId,receipt.turnId)),time=Date.parse(receipt.timestamp);
+    const parent=this.requestOwner(receipt),time=Date.parse(receipt.timestamp);
     if(time<start||time>at||parent?.account?.id!==identity.id||parent.account.planType!==identity.planType)continue;
     const provider=receipt.provider??parent.provider;
     customProvider ||= provider!==null && provider!=='openai';
@@ -573,13 +666,15 @@ export class StatisticsService {
   }else{
    const references=new Map();
    const parents=scope==='light'?[...this.rows.values()]:this.localRows;
-   const records=input.detailLevel?this.requestDetails(parents,scope==='light'?this.requests.values():this.localRequests):parents;
-   const rows=records.filter(row=>(!from||row.timestamp&&row.timestamp>=from)&&(!to||row.timestamp&&row.timestamp<to)&&(!input.model||row.model===input.model)&&(!input.provider||row.provider===input.provider)&&(!input.account||(row.account?.id||'unknown')===input.account)).map(row=>({...structuredClone(row),performance:{...row.performance,turnOutputTokensPerSecond:turnThroughput(row)},estimatedCost:cost(row,this.pricing,references)})).sort((a,b)=>(b.timestamp||'').localeCompare(a.timestamp||'')||a.id.localeCompare(b.id));
+   const receipts=scope==='light'?this.requests.values():this.localRequests;
+   const records=input.detailLevel?this.requestDetails(parents,receipts):parents;
+   const costs=input.detailLevel==='request'?new Map():this.turnCosts(parents,scope==='light'?this.requests.values():this.localRequests,references);
+   const rows=records.filter(row=>(!from||row.timestamp&&row.timestamp>=from)&&(!to||row.timestamp&&row.timestamp<to)&&(!input.model||row.model===input.model)&&(!input.provider||row.provider===input.provider)&&(!input.account||(row.account?.id||'unknown')===input.account)).map(row=>({...structuredClone(row),performance:{...row.performance,turnOutputTokensPerSecond:turnThroughput(row),replyTokensPerSecond:replySpeed(row)},estimatedCost:costs.get(row.id)??cost(row,this.pricing,references)})).sort((a,b)=>(b.timestamp||'').localeCompare(a.timestamp||'')||a.id.localeCompare(b.id));
    const identity=randomBytes(12).toString('hex');snapshot={id:identity,signature,created:this.now(),rows,pricing:this.pricing.status()};this.snapshots.set(identity,snapshot);while(this.snapshots.size>8)this.snapshots.delete(this.snapshots.keys().next().value);
   }
   const rows=snapshot.rows,group=(field)=>{const groups=new Map();for(const row of rows){const key=row[field];if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}return [...groups].map(([key,items])=>({[field]:key,...aggregate(items)})).sort((a,b)=>b.rowCount-a.rowCount);};
   const buckets=new Map(),duration=bucket==='hour'?3600000:86400000;for(const row of rows){if(!row.timestamp)continue;const time=Math.floor(Date.parse(row.timestamp)/duration)*duration,start=new Date(time).toISOString();if(!buckets.has(start))buckets.set(start,[]);buckets.get(start).push(row);}
-  const notes=['回合/提交数量不是上游模型API请求数。','Token仅累加有可验证基线的观察差分，首段缺失或重放不补猜。','回合平均输出为已完成回合的输出tokens/整轮秒数，包含思考、工具和等待，不是纯模型生成速度。','首次可见输出等待不是API TTFT；缺少对应推理耗时时不展示模型生成tok/s。','本地日志、本应用观测和官方账户统计不可相加。','费用仅为可匹配模型及provider的社区参考估算，不是账单。'];
+  const notes=['回合/提交数量不是上游模型API请求数。','用量优先按逐请求记录去重，旧日志使用可验证的累计差值。','回复输出速度按有计时的可见回复 token 数和输出时长计算。回合总耗时包含思考、工具和等待。','本地日志、本应用观测和官方账户统计不可相加。','费用仅为可匹配模型及provider的社区参考估算，不是账单。'];
   const accounts=new Map();for(const row of rows){const key=row.account?.id||'unknown';if(!accounts.has(key))accounts.set(key,{account:key,label:row.account?.label||'历史账户未知',rows:[]});accounts.get(key).rows.push(row);}
   const details=input.detailLevel==='turn'?rows.filter(row=>row.kind==='turn'):rows.filter(row=>!row.metricsOnly);
   const totals=aggregate(rows);

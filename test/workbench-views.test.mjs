@@ -135,7 +135,7 @@ function statsHarness(responses, ensure = async () => ({available:false})) {
   const view = mountStatistics(host, { api });
   return { document, host, view, calls };
 }
-const page = (rows, nextCursor, total) => ({ scope: 'light', generatedAt: '2026-11-12T00:00:00Z', totals: { totalTokens: 1000, inputTokens: 800, outputTokens: 200, cachedInputTokens: 400, cacheHitRate: .5, turnCount: 3, submissionCount: 4, successRate: 1, completedCount: 3, failedCount: 0, interruptedCount: 0, estimatedCost: { usd: null, pricedRows: 0, totalRows: 3, complete: false }, performance: { firstTextLatencyMs: { count: 2, p50: 1200, p95: 3000 }, durationMs: { count: 0 }, textCharsPerSecond: { count: 5, p50: 900, p95: 1200 }, turnOutputTokensPerSecond: { count: 2, p50: 12.5, p95: 40 }, ttftMs: null, outputTokensPerSecond: null } }, trend: [{ start: '2026-11-11T00:00:00Z', totalTokens: 1000, turnCount: 3 }], models: [{ model: 'm1', turnCount: 3 }], providers: [{ provider: 'openai' }], details: { data: rows, nextCursor, total }, coverage: { notes: [] }, pricing: { available: false }, dsh: { available: false, reason: '无遥测' } });
+const page = (rows, nextCursor, total) => ({ scope: 'light', generatedAt: '2026-11-12T00:00:00Z', totals: { totalTokens: 1000, inputTokens: 800, outputTokens: 200, cachedInputTokens: 400, cacheHitRate: .5, turnCount: 3, submissionCount: 4, successRate: 1, completedCount: 3, failedCount: 0, interruptedCount: 0, estimatedCost: { usd: null, pricedRows: 0, totalRows: 3, complete: false }, performance: { firstTextLatencyMs: { count: 2, p50: 1200, p95: 3000 }, durationMs: { count: 0 }, textCharsPerSecond: { count: 5, p50: 900, p95: 1200 }, replyTokensPerSecond: { count: 2, weighted: 19.5, p50: 12.5, p95: 40 }, ttftMs: null, outputTokensPerSecond: null } }, trend: [{ start: '2026-11-11T00:00:00Z', totalTokens: 1000, turnCount: 3 }], models: [{ model: 'm1', turnCount: 3 }], providers: [{ provider: 'openai' }], details: { data: rows, nextCursor, total }, coverage: { notes: [] }, pricing: { available: false }, dsh: { available: false, reason: '无遥测' } });
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 test('usage rows omit uniform labels and turn timings appear in the dedicated turn tab',async()=>{
  const requestPage=page([{id:'r',kind:'request'},{id:'extra',kind:'remainder'}],null,2);
@@ -146,7 +146,7 @@ test('usage rows omit uniform labels and turn timings appear in the dedicated tu
  assert.doesNotMatch(table().textContent,/模型请求|首次可见输出|回合 tok\/s/);
  assert.match(table().textContent,/未分项用量/);
  tab('回合性能').click();await settle();assert.equal(h.calls.at(-1).body.detailLevel,'turn');
- assert.match(table().textContent,/1\.5s进行中待结束/);
+ assert.match(table().textContent,/1\.5s进行中待采集/);
  tab('用量明细').click();await settle();assert.equal(h.calls.at(-1).body.detailLevel,'request');h.view.deactivate();
 });
 test('saved reset range waits for quota, follows the latest window and freezes its bounds for paging',async()=>{
@@ -190,8 +190,8 @@ test('statistics pager enables Next after load and keeps one frozen time window 
   const metrics = h.host.querySelector('.perf-strip').textContent + h.host.querySelector('.kpi-row').textContent;
   assert.match(metrics,/缓存命中50\.0%/);
   assert.doesNotMatch(metrics, /TTFT|API 请求|字\/秒|字\/s/, 'no character-rate or API-request metrics in the primary strip');
-  assert.match(metrics, /回合平均输出12.5 tok\/s/); assert.doesNotMatch(metrics, /900/, 'the character-rate number is never relabelled as tok/s');
-  assert.match(h.host.querySelector('.perf-strip').innerTitle ?? h.host.querySelector('.perf-strip').children[2].title, /整轮耗时/);
+  assert.match(metrics, /回复输出速度19.5 tok\/s/); assert.doesNotMatch(metrics, /900/, 'the character-rate number is never relabelled as tok/s');
+  assert.match(h.host.querySelector('.perf-strip').innerTitle ?? h.host.querySelector('.perf-strip').children[2].title, /可见回复的 token 总数/);
   assert.doesNotMatch(h.host.querySelector('.table-head').textContent,/路由/);
   assert.doesNotMatch(h.host.querySelector('.kpi-row').textContent,/未计价|估算/);
   assert.equal(h.host.querySelector('.cost-trigger').textContent,'—');

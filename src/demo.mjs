@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import {annotationSummary} from '../public/annotation-message.js';
 export class DemoClient extends EventEmitter {
  constructor(){super();this.connected=true;this.requests=new Map();this.threads=new Map();this.items=new Map();this.turns=new Map();this.timers=new Map();this.version='Demo · 无模型调用';this.modelTurns=[];}
  async start(){return {};}
@@ -13,7 +14,11 @@ export class DemoClient extends EventEmitter {
    case 'mcpServerStatus/list':return {data:[{name:'dsh_subagent (demo)',authStatus:'unsupported',tools:{}}],nextCursor:null};
    case 'skills/list':return {data:[]};
    case 'thread/loaded/list':return {data:[...this.threads.keys()],nextCursor:null};
-   case 'thread/unsubscribe':return {status:this.threads.has(p.threadId)?'unsubscribed':'notLoaded'};
+   case 'thread/unsubscribe':{
+    const thread=this.threads.get(p.threadId);
+    if(thread?.ephemeral){this.threads.delete(p.threadId);this.items.delete(p.threadId);this.turns.delete(p.threadId);this.emit('event',{method:'thread/closed',params:{threadId:p.threadId}});}
+    return {status:thread?'unsubscribed':'notLoaded'};
+   }
    case 'thread/compact/start':throw Object.assign(new Error('演示模式不压缩真实上下文'),{code:-32601});
    case 'account/read':return {account:null,requiresOpenaiAuth:false};
    case 'account/rateLimits/read':return {rateLimits:null,rateLimitsByLimitId:null,ordinaryUsageAllowed:null};
@@ -34,12 +39,13 @@ export class DemoClient extends EventEmitter {
     }
     turns=turns.filter(turn=>turn.status!=='inProgress');
     const ids=new Set(turns.map(turn=>turn.id));
-    const thread={...source,id:randomUUID(),name:(source.name||'对话')+' · 分支',archived:false};
+    const thread={...source,id:randomUUID(),name:(source.name||'对话')+' · 分支',archived:false,...(p.ephemeral?{ephemeral:true,threadSource:p.threadSource}: {})};
     this.threads.set(thread.id,thread);
     this.items.set(thread.id,structuredClone((this.items.get(source.id)||[]).filter(row=>ids.has(row.turnId))));
     this.turns.set(thread.id,structuredClone(turns));return {thread};
    }
-   case 'thread/list':return this.page([...this.threads.values()].filter(t=>!!t.archived===!!p.archived).filter(t=>!p.searchTerm||(t.name||'').includes(p.searchTerm)).sort((a,b)=>b.updatedAt-a.updatedAt),p);
+   case 'thread/inject_items':{if(!this.threads.get(p.threadId)?.ephemeral)throw new Error('演示上下文需要临时对话');return {};}
+   case 'thread/list':return this.page([...this.threads.values()].filter(t=>!t.ephemeral&&!!t.archived===!!p.archived).filter(t=>!p.searchTerm||(t.name||'').includes(p.searchTerm)).sort((a,b)=>b.updatedAt-a.updatedAt),p);
    case 'thread/start':{const createdAt=Date.now()/1000,thread={id:randomUUID(),cwd:p.cwd,model:p.model||'demo',reasoningEffort:null,name:'新对话',preview:'',...(p.serviceTier?{serviceTier:p.serviceTier}:{}),createdAt,updatedAt:createdAt};this.threads.set(thread.id,thread);this.items.set(thread.id,[]);this.turns.set(thread.id,[]);return {thread,model:thread.model,reasoningEffort:thread.reasoningEffort};}
    case 'thread/resume':case 'thread/read':{const thread=this.threads.get(p.threadId);if(!thread)throw new Error('对话不存在');return {thread:{...thread,turns:p.excludeTurns?[]:this.turns.get(p.threadId)},model:thread.model,reasoningEffort:thread.reasoningEffort};}
    case 'thread/settings/update':{
@@ -57,7 +63,11 @@ export class DemoClient extends EventEmitter {
     if(this.turns.get(p.threadId).some(t=>t.status==='inProgress'))throw Object.assign(new Error('演示对话已有任务在运行'),{code:-32600});
     if(p.serviceTier)thread.serviceTier=p.serviceTier;
     if(p.model)thread.model=p.model;if(typeof p.effort==='string')thread.reasoningEffort=p.effort;this.modelTurns.push({threadId:p.threadId,model:thread.model,effort:p.effort,effortWasProvided:Object.hasOwn(p,'effort'),inheritedEffort:thread.reasoningEffort});if(this.modelTurns.length>50)this.modelTurns.shift();
-    const turn={id:randomUUID(),status:'inProgress',items:[]};this.turns.get(p.threadId).push(turn);thread.name=(p.input.find(item=>item.type==='text')?.text || '图片演示').slice(0,35);thread.updatedAt=Date.now()/1000;
+    const submitted=p.input.find(item=>item.type==='text')?.text || '图片演示';
+    const title=annotationSummary(submitted);
+    const turn={id:randomUUID(),status:'inProgress',items:[]};
+    if(title===submitted||(!this.turns.get(p.threadId).length&&thread.name==='新对话'))thread.name=title.slice(0,35);
+    this.turns.get(p.threadId).push(turn);thread.updatedAt=Date.now()/1000;
     const emit=(method,params)=>this.emit('event',{method,params:{threadId:p.threadId,turnId:turn.id,...params}});
     const add=item=>{turn.items.push(item);this.items.get(p.threadId).push({turnId:turn.id,item});};
     const user={id:randomUUID(),type:'userMessage',content:p.input};add(user);emit('item/completed',{item:user});emit('turn/started',{turn});

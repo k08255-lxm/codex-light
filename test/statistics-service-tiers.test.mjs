@@ -14,7 +14,8 @@ const counters=n=>({inputTokens:n,outputTokens:0,cachedInputTokens:0,cacheWriteI
 const native=n=>({input_tokens:n,output_tokens:0,cached_input_tokens:0,cache_write_input_tokens:0,reasoning_output_tokens:0,total_tokens:n});
 function fixture(options){
  const pricing=new PricingService();
- pricing.catalog={openai:{models:{[model]:{cost:{input:2,output:10,cache_read:.1,cache_write:2}}}}};
+ pricing.catalog={openai:{models:{[model]:{cost:{input:2,output:10,cache_read:.1,cache_write:2,
+  tiers:[{tier:{type:'context',size:272000},input:4,output:15,cache_read:.2,cache_write:4}]}}}}};
  const service=new StatisticsService({pricing,now:()=>now,...options});
  const event=(method,extra={})=>service.observe({method,params:{threadId,turnId,...extra}});
  const start=()=>{service.setAccount(account);service.acknowledge('thread/start',{}, {thread:{id:threadId,model,modelProvider:'openai'}});event('turn/started',{turn:{id:turnId}});};
@@ -53,7 +54,7 @@ test('late turn acknowledgment attributes a request; actual provider and returne
  assert.equal(service.query().details.data[0].estimatedCost.usd,2);
 });
 
-test('historical settings and native per-request tiers are attributed once; missing tiers retain the base reference',()=>{
+test('million-token requests retain base context prices across standard, Fast and Ultrafast tiers',()=>{
  const event=(type,extra={})=>({type:'event_msg',timestamp,payload:{type,...extra}});
  const token=(end)=>event('token_count',{info:{total_token_usage:native(end),last_token_usage:native(1e6)}});
  const rows=[{type:'session_meta',payload:{id:threadId,model_provider:'openai'}},event('task_started',{turn_id:turnId}),

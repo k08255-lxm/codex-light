@@ -8,6 +8,7 @@ import { boundedText, itemText } from './store.js';
 import { icon } from './icons.js';
 import { fileAttachmentCard } from './attachments.js';
 import { userMessageAttachments } from './file-reference.js';
+import {annotationChip, annotationChips, readAnnotationMessage} from './ui/annotation-records.js';
 import { localImageRef, markdownImageRefs, renderMarkdown, updateMarkdownSegment } from './markdown.js';
 import { createConsoleCode, updateConsoleCode } from './code-format.js';
 import { fileSummary, formatDuration } from './state.js';
@@ -16,12 +17,12 @@ import { reasoningTimeLabel } from './reasoning-timing.js';
 import { dshToolResultAgentId, dshLifecycleEvent, dshStatusSnapshot, isDshItem } from './dsh.js';
 import { artifactCandidates } from './ui/artifacts.js';
 import { asyncInputDefinition, asyncInputBodyText, createAsyncInputCard, asyncAnswerHistory } from './ui/async-input.js';
-import { changeEvidence } from './change-stats.js';
+import { changeEvidence, diffLocation } from './change-stats.js';
+import { renderReviewDiff } from './ui/review-lines.js';
 import { createAgentAvatar } from './ui/agent-avatar.js';
 import { nativeAgents, agentLifecycle, agentGroupThreshold, agentGroupKey, agentGroupLabels } from './ui/agents.js';
 
 const DETAIL_LIMIT = 16000;
-const DIFF_LINE_LIMIT = 1500;
 
 function turnAgentBatch(items) {
   const delegated = new Set(), statuses = new Map(), native = [];
@@ -44,7 +45,7 @@ function turnAgentBatch(items) {
   if (statuses.size < agentGroupThreshold) return null;
   const counts = new Map();
   for (const status of statuses.values()) counts.set(status,(counts.get(status)||0)+1);
-  return {items:delegated,count:statuses.size,detail:Object.entries(agentGroupLabels)
+  return {items:delegated,count:statuses.size,running:counts.has('run'),detail:Object.entries(agentGroupLabels)
     .filter(([key])=>counts.has(key)).map(([key,label])=>label+' '+counts.get(key)).join(' · ')};
 }
 
@@ -259,24 +260,20 @@ export function renderActivityRecord(document,item,{artifacts=null}={}){
 // ---------- Diff rendering ----------
 
 const diffSources = new WeakMap();
-export function renderDiff(document, source) {
-  const pre = el(document, 'pre', 'diff-view');
-  const text = String(source || '').replace(/\r\n?/g, '\n'); diffSources.set(pre, text);
-  const lines = text.split('\n');
-  const shown = lines.slice(0, DIFF_LINE_LIMIT);
-  for (const line of shown) {
-    const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ') ? 'meta' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx';
-    const row = el(document, 'span', `diff-line diff-${kind}`, line + '\n'); pre.append(row);
-  }
-  if (lines.length > shown.length) pre.append(el(document, 'span', 'diff-line diff-meta', `… 另有 ${lines.length - shown.length} 行未显示`));
+export function diffViewKey(source, file) {
+  return JSON.stringify([file?.fullPath || file?.path, file?.diffLocations || diffLocation(file), file?.diffs || source]);
+}
+export function renderDiff(document, source, file) {
+  const pre = renderReviewDiff(document, source, file);
+  diffSources.set(pre, diffViewKey(source, file));
   return pre;
 }
 
-function updateDiff(pre, source) {
-  const text = String(source || '').replace(/\r\n?/g, '\n');
-  if (diffSources.get(pre) === text) return;
-  const top = pre.scrollTop, left = pre.scrollLeft, next = renderDiff(pre.ownerDocument, text);
-  pre.replaceChildren(...next.children); diffSources.set(pre, text);
+function updateDiff(pre, source, file) {
+  const key = diffViewKey(source, file);
+  if (diffSources.get(pre) === key) return;
+  const top = pre.scrollTop, left = pre.scrollLeft, next = renderReviewDiff(pre.ownerDocument, source, file);
+  pre.replaceChildren(...next.children); diffSources.set(pre, key);
   pre.scrollTop = top; pre.scrollLeft = left;
 }
 
@@ -294,9 +291,9 @@ function updateFileStats(counts, item) {
 function updateFileDetail(node, change) {
   const previous = node.children[1];
   const source = change?.diff;
-  if (source && previous?.classList.contains('diff-view')) { updateDiff(previous,source); return; }
+  if (source && previous?.classList.contains('diff-view')) { updateDiff(previous,source,change); return; }
   if (!source && previous?.classList.contains('diff-empty')) return;
-  const next = source ? renderDiff(node.ownerDocument,source) : el(node.ownerDocument,'p','diff-empty','没有可显示的差异内容。');
+  const next = source ? renderDiff(node.ownerDocument,source,change) : el(node.ownerDocument,'p','diff-empty','没有可显示的差异内容。');
   if (previous) previous.replaceWith(next);
   else node.append(next);
 }
@@ -550,9 +547,33 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
   document.defaultView?.addEventListener('resize', () => { heights.clear();if(scroller?.clientHeight&&lastList.length)render(lastList,{viewportOnly:true}); });
 
 
-  const markdownSegment = (source, index, previous, streaming) => {
+  function annotationFor(item, index, id) {
+    // Search backwards from this reply. Positions belong to their submission,
+    // while an exact id can refer back to a previously submitted annotation.
+    let beforeReply = false;
+    for (let t = lastList.length - 1; t >= 0; t--) {
+      const turn = lastList[t];
+      if (!beforeReply && item._turnId && item._turnId !== turn.id) continue;
+      const items = turn.items || turn.segments.flatMap(segment => [segment.user, ...segment.process, ...segment.answers].filter(Boolean));
+      for (let i = items.length - 1; i >= 0; i--) {
+        const entry = items[i];
+        if (!beforeReply) { beforeReply = entry.id === item.id; continue; }
+        if (entry.type !== 'userMessage') continue;
+        const {text} = userMessageAttachments(entry.content || []);
+        const {records} = readAnnotationMessage(text);
+        if (!records.length) continue;
+        const record = id ? records.find(row => row.id === id) : records[index - 1];
+        if (record) return record;
+        if (!id) return null;
+      }
+      if (beforeReply && !id) break;
+    }
+    return null;
+  }
+  const markdownSegment = (source, index, previous, streaming, item) => {
     const box = (streaming && previous) || el(document, 'div', 'markdown-segment');
-    const options = {onLocalLink, onCopy, cwd:getCwd(), complete:true};
+    const options = {onLocalLink, onCopy, cwd:getCwd(), complete:true,
+      renderAnnotation:(index,id)=>annotationChip(document,index,()=>annotationFor(item,index,id))};
     if (streaming) updateMarkdownSegment(document, box, source, options);
     else box.replaceChildren(renderMarkdown(document, source, options));
     return box;
@@ -625,7 +646,8 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       const retention = retentionOf(item, (item.content || []).map((part, index) => part?.type === 'text' ? 'content.' + index : null).filter(Boolean));
       const kept = JSON.stringify(retention);
       if (view.item && view.steer === steer && view.content === content && view.source === source && view.kept === kept && view.localFiles===item._localFiles) return;
-      const display=userMessageAttachments(item.content || []), text=display.text, files=item._localFiles || display.files;
+      const display=userMessageAttachments(item.content || []), files=item._localFiles || display.files;
+      const {text,records} = readAnnotationMessage(display.text);
       view.item = item; view.steer = steer; view.content = content; view.source = source; view.text = text; view.kept = kept; view.localFiles=item._localFiles;
       view.node.classList.toggle('steer', steer);
       const parts = [];
@@ -636,7 +658,8 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         view.long ||= longTextView(document, { render: source => document.createTextNode(source), label: '消息', onCopy, scrollController, initialWindow: longPositions.get(item.id) });
         view.long.update(text, { retention }); bubble.append(view.long.node);
       }
-      parts.push(bubble);
+      if (records.length) parts.push(annotationChips(document, records));
+      if (text || !records.length) parts.push(bubble);
       if(files.length){
         const row=el(document,'div','message-media message-files');
         for(const file of files)row.append(fileAttachmentCard(document,file));
@@ -685,7 +708,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     view.item = item; view.text = text; view.complete = item._complete; view.kept = kept;
     view.body.classList.add('markdown-body');
     view.node.classList.toggle('streaming', item._complete === false);
-    if (!view.long) { view.long = longTextView(document, { render: markdownSegment, label: '答复', onCopy, scrollController, initialWindow: longPositions.get(item.id), onPaint: body => syncMessageImages(view, body) }); view.body.replaceChildren(view.long.node); }
+    if (!view.long) { view.long = longTextView(document, { render: (...args)=>markdownSegment(...args, item), label: '答复', onCopy, scrollController, initialWindow: longPositions.get(item.id), onPaint: body => syncMessageImages(view, body) }); view.body.replaceChildren(view.long.node); }
     view.long.update(text, { streaming: item._complete === false, retention, followTail: scrollController?.following !== false });
   }
 
@@ -881,12 +904,12 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       const open = view.open.has(file.path);
       row.button.setAttribute('aria-expanded', String(open));
       row.node.classList.toggle('open', open);
-      const signature = open ? file.diffs.join('\n\u0000') : null;
+      const signature = open ? diffViewKey(null, file) : null;
       if (row.signature !== signature) {
-        if (open && file.diffs.length && row.diffNode?.classList.contains('diff-view')) updateDiff(row.diffNode, file.diffs.join('\n'));
+        if (open && file.diffs.length && row.diffNode?.classList.contains('diff-view')) updateDiff(row.diffNode, null, file);
         else {
           row.diffNode?.remove(); row.diffNode = null;
-          if (open) { row.diffNode = file.diffs.length ? renderDiff(document, file.diffs.join('\n')) : el(document, 'p', 'diff-empty', '没有可显示的差异内容。'); row.node.append(row.diffNode); }
+          if (open) { row.diffNode = file.diffs.length ? renderDiff(document, null, file) : el(document, 'p', 'diff-empty', '没有可显示的差异内容。'); row.node.append(row.diffNode); }
         }
         row.signature = signature;
       }
@@ -1048,6 +1071,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       };
       const lifecycleSeen=new Set(), latestReply = new Map(), agentNames = new Map();
       const batch = turnAgentBatch(chronological);
+      const batchOpen = agentExpanded.get(turn.id) ?? (!turn.finished && batch?.running);
       let batchShown = false;
       function showReply(item, reply) {
         const key = reply.source + ':' + reply.agentId;
@@ -1066,18 +1090,18 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
               summary.append(icon(document,'branch',{size:16}),title,detail,icon(document,'right',{size:14}));
               summary.addEventListener('click',()=>{
                 scrollController?.pause(summary);
-                agentExpanded.set(turn.id,!agentExpanded.get(turn.id));
+                agentExpanded.set(turn.id,summary.getAttribute('aria-expanded')!=='true');
                 render(lastList,{follow:false});
               });
               view.agentBatch={summary,title,detail};
             }
             const {summary,title,detail}=view.agentBatch;
             setText(title,batch.count+' 个子代理');setText(detail,batch.detail);
-            summary.setAttribute('aria-expanded',String(!!agentExpanded.get(turn.id)));
-            summary.title=agentExpanded.get(turn.id)?'收起本轮子代理活动':'展开本轮子代理活动';
+            summary.setAttribute('aria-expanded',String(batchOpen));
+            summary.title=batchOpen?'收起本轮子代理活动':'展开本轮子代理活动';
             children.push(summary);
           }
-          if(!agentExpanded.get(turn.id))continue;
+          if(!batchOpen)continue;
         }
         const nativeEvent=item.type==='subAgentActivity'&&['started','completed','interrupted'].includes(item.kind)&&item.agentThreadId;
         const dshEvent=dshLifecycleEvent(item);

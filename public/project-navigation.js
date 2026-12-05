@@ -1,5 +1,6 @@
 import { navigationKey, projectPathKey, projectThreadGroups } from './projects.js';
 import { icon } from './icons.js';
+import {threadDisplayTitle} from './annotation-message.js';
 
 let nextNavigationId = 0;
 
@@ -217,7 +218,7 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
         view.threadViews.set(thread.id, row);
       }
       row.thread = thread;
-      const title = thread.name || thread.preview || '未命名对话';
+      const title = threadDisplayTitle(thread) || '未命名对话';
       setText(row.title, title);
       row.more?.setAttribute('aria-label', `${title}的对话操作`);
       const running = view.runningThreadIds.has(thread.id);

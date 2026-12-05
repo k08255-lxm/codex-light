@@ -21,7 +21,8 @@ function harness({ tasks = [], snapshot = liveSnapshot(), state: extra = {}, api
   const calls = { api: [], contexts: [], selected: [], ingested: [] };
   const details=$('details');details.className='inspector';
   const head=el('div','inspector-head');const panel=$('dsh-panel');panel.className='inspector-body';
-  const section=el('section','agent-inspector');section.append(el('div','agent-list-toolbar'),$('dsh-live-warning'),$('dsh-tasks'));panel.append(section);details.append(head,panel);document.body.append(details);
+  head.append($('dsh-live-refresh'),$('close-details'));
+  const section=el('section','agent-inspector');section.append($('dsh-live-warning'),$('dsh-tasks'));panel.append(section);details.append(head,panel);document.body.append(details);
   const state = { thread: { id: 't' },store:{values:()=>[]}, connected: true, serverInstance: 'i', openGeneration: 1, dshReadGeneration: 1, dshReads: new Map(), dshReadErrors: new Map(), dshOpenDetails: new Set(), dshReadSequence: 0, ...extra };
   const dshLive = { snapshot: () => snapshot, setContext: context => calls.contexts.push(context), selectAgent: id => calls.selected.push(id) };
   const record = kind => (threadId, ...rest) => { calls.ingested.push([kind, threadId]); return false; };
@@ -33,6 +34,28 @@ function harness({ tasks = [], snapshot = liveSnapshot(), state: extra = {}, api
 
 const task = (overrides = {}) => ({ threadId: 't', agentId: 'agent-1', name: 'Worker', status: 'running', ...overrides });
 const buttons = h => h.$('dsh-tasks').querySelectorAll('button');
+
+test('running native and DSH rows open on first view and respect manual collapse across updates',()=>{
+  const tasks=[task(),task({agentId:'done',status:'completed'}),task({agentId:'err',status:'error'})];
+  const native={id:'start',type:'subAgentActivity',kind:'started',agentThreadId:'native-agent'};
+  const h=harness({tasks,state:{connected:false,store:{values:()=>[native]}}});
+  const host=h.$('dsh-tasks'),group=key=>host.querySelector('[data-group="'+key+'"]');
+  h.view.renderDshTasks();
+  assert.equal(group('run').open,true);
+  assert.equal(group('run').querySelectorAll('.agent-row').length,2);
+  assert.equal(group('ok').open,false);
+  assert.equal(group('fail').open,false);
+  group('run').firstElementChild.click();group('run').open=false;
+  tasks[0].status='completed';h.view.renderDshTasks();
+  assert.equal(group('run').open,false);
+  assert.equal(group('run').querySelectorAll('.agent-row').length,1);
+  assert.equal(h.view.openAgent('native-agent','native'),true);
+  assert.equal(h.view.backToAgentList(),true);
+  assert.equal(group('run').open,false);
+  assert.equal(h.document.activeElement,group('run').firstElementChild);
+  h.state.thread={id:'other'};for(const row of tasks)row.threadId='other';
+  h.view.renderDshTasks();assert.equal(group('run').open,true);
+});
 
 test('overview hydrates read-only status automatically and opens one detail surface', async () => {
   const h = harness({ tasks: [task()] });
@@ -132,6 +155,8 @@ test('static shell mounts one inspector scroll surface rather than nested event 
   }
   assert.doesNotMatch(html, /id="open-dsh"/, 'Activity is the single conversation panel entry');
   assert.match(html,/id="dsh-panel" class="inspector-body"/);
+  assert.match(html,/<div class="inspector-head">\s*<strong id="details-title">子代理<\/strong>\s*<button id="dsh-live-refresh"[^>]*aria-label="刷新子代理列表"[^>]*>.*?<\/button>\s*<button id="close-details"/);
+  assert.doesNotMatch(html,/agent-list-title|agent-list-toolbar/);
   assert.match(html,/id="dsh-tasks" class="agent-inspector-content"/);
   const rule=css.match(/\.inspector-body\s*\{([^}]+)\}/)?.[1]||'';
   assert.match(rule,/overflow:\s*auto/);

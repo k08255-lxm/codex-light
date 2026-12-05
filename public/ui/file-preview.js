@@ -1,5 +1,6 @@
 /** Host files are fetched through the authenticated bridge, never opened as phone-local paths. */
 import {icon} from '../icons.js';
+import {connectReviewLines, reviewLineButton} from './review-lines.js';
 
 export function createFilePreview({document, fetchPreview, downloadFile, openImage}) {
   const el = (tag, className, text) => {const node = document.createElement(tag); node.className = className; if (text !== undefined) node.textContent = text; return node;};
@@ -101,16 +102,18 @@ export function createFilePreview({document, fetchPreview, downloadFile, openIma
     }
     if (file.kind !== 'text' || typeof file.text !== 'string' || !Number.isInteger(file.startLine) || !Number.isInteger(file.totalLines)) throw new Error('文件预览数据无效');
     const code = el('div', 'file-preview-code'), lines = file.text.split('\n');
+    code.dataset.selectionSource = file.path || currentRef.fullPath || currentRef.path;
     let selected = null;
     for (const [offset, text] of lines.entries()) {
       const line = file.startLine + offset, active = file.line !== null && line >= file.line && line <= file.endLine;
       const row = el('div', 'file-preview-row' + (active ? ' is-selected' : ''));
       row.dataset.line = String(line);
-      const number = el('span', 'file-preview-number', String(line)); number.setAttribute('aria-hidden', 'true');
-      const value = el('code', 'file-preview-source', text || '\u200b'); row.append(number, value); code.append(row);
+      const value = el('code', 'file-preview-source', text);
+      row.append(reviewLineButton(document, row, value, line), value); code.append(row);
       if (active && !selected) selected = row;
     }
-    stage.append(code);
+    connectReviewLines(code, selected); stage.append(code);
+    code.dispatchEvent(new CustomEvent('codecang-review-render',{bubbles:true}));
     detail.textContent = file.truncated ? `第 ${file.startLine}–${file.startLine + lines.length - 1} 行 · 共 ${file.totalLines} 行` : `${file.totalLines} 行`;
     paging.hidden = !file.truncated;
     previous.disabled = file.startLine <= 1;

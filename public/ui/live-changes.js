@@ -2,7 +2,7 @@
 import { el } from './format.js';
 import { icon } from '../icons.js';
 import {summarizeFileRows} from '../change-stats.js';
-import {statsNode} from '../activity-feed.js';
+import {diffViewKey,statsNode} from '../activity-feed.js';
 
 /**
  * Keep the most recent turn with edits visible until another turn edits a file.
@@ -61,10 +61,10 @@ export function mountLiveChanges(host, { renderDiff }) {
         view.button.replaceChildren(el(document,'span','file-dir',slash>=0?row.path.slice(0,slash+1):''),el(document,'span','file-base',slash>=0?row.path.slice(slash+1):row.path),stats(row));view.label=label;
       }
       const shown=expanded.has(row.path);view.button.setAttribute('aria-expanded',String(shown));
-      const source=row.diffs.join('\n');
+      const source=shown ? diffViewKey(null,row) : null;
       if(shown&&(!view.diff||view.source!==source)){
         const top=view.diff?.scrollTop||0,left=view.diff?.scrollLeft||0;
-        const next=row.diffs.length?renderDiff(document,source):el(document,'p','diff-empty','没有可显示的差异内容。');
+        const next=row.diffs.length?renderDiff(document,row.diffs.join('\n'),row):el(document,'p','diff-empty','没有可显示的差异内容。');
         if(view.diff)view.diff.replaceWith(next);else view.node.append(next);
         view.diff=next;view.source=source;next.scrollTop=top;next.scrollLeft=left;
       }

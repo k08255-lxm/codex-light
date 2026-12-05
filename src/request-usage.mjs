@@ -1,6 +1,6 @@
 // Codex reports the last model request alongside a thread-wide cumulative counter.
 // A repeated cumulative value (for example a rate-limit update) identifies the same receipt.
-export const requestKey = row => JSON.stringify([row.threadId,row.endTokens]);
+export const requestKey = row => JSON.stringify([row.threadId,row.liveEndTokens??row.responseId??row.endTokens]);
 export const normalizeServiceTier=value=>value==='priority'?'fast':value==='standard'?'default':['fast','default','ultrafast'].includes(value)?value:null;
 // An absent property is distinct from an explicitly cleared request setting.
 export function recordedTier(...sources) {
@@ -9,7 +9,7 @@ export function recordedTier(...sources) {
   }
   return undefined;
 }
-export function requestReceipt({threadId,turnId,endTokens,timestamp,tokens,model,provider,serviceTier}) {
+export function requestReceipt({threadId,turnId,endTokens,timestamp,tokens,model,provider,serviceTier,responseId,liveEndTokens,rootThreadId,rootTurnId}) {
   if(typeof threadId!=='string'||!threadId||threadId.length>256||
     !Number.isSafeInteger(endTokens)||!(tokens?.totalTokens>0)||!Number.isSafeInteger(tokens.totalTokens)||
     tokens.totalTokens>endTokens||!Number.isFinite(Date.parse(timestamp)))return null;
@@ -17,7 +17,13 @@ export function requestReceipt({threadId,turnId,endTokens,timestamp,tokens,model
     const value=tokens[key];if(value!=null&&(!Number.isSafeInteger(value)||value<0||value>tokens.totalTokens))return null;
   }
   if(tokens.inputTokens!=null&&tokens.outputTokens!=null&&tokens.inputTokens+tokens.outputTokens!==tokens.totalTokens)return null;
-  return {threadId,turnId,endTokens,timestamp:new Date(timestamp).toISOString(),tokens,model,provider,serviceTier:normalizeServiceTier(serviceTier)};
+  const receipt={threadId,turnId,endTokens,timestamp:new Date(timestamp).toISOString(),tokens,model,provider,serviceTier:normalizeServiceTier(serviceTier)};
+  if(typeof responseId==='string'&&responseId.length>0&&responseId.length<=300){
+    receipt.responseId=responseId;
+    if(Number.isSafeInteger(liveEndTokens)&&liveEndTokens>=tokens.totalTokens)receipt.liveEndTokens=liveEndTokens;
+    if([rootThreadId,rootTurnId].every(s=>typeof s==='string'&&s.length>0&&s.length<=256))Object.assign(receipt,{rootThreadId,rootTurnId});
+  }
+  return receipt;
 }
 export function subtractTokens(total, used) {
   return Object.fromEntries(Object.keys(total).map(k=>[k,

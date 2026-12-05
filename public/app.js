@@ -1,3 +1,4 @@
+import {threadDisplayTitle} from './annotation-message.js';
 import { confirmApp } from './app-confirm-dialog.js';
 import { createBackHandler, dismissBackLayer } from './ui/back-navigation.js';
 import { createNavigationHistory } from './ui/navigation-history.js';
@@ -39,6 +40,8 @@ import { createDshView } from './ui/dsh-view.js';
 import { createRemoteView } from './ui/remote-view.js';
 import { createSlashMenu } from './ui/slash-menu.js';
 import { createComposer } from './ui/composer.js';
+import {createSelectionActions} from './ui/selection-actions.js';
+import {createSelectionSideChat} from './ui/selection-side-chat.js';
 import { createAsyncAnswerSender } from './async-answer.js';
 import { createPreferences } from './ui/preferences-view.js';
 import { mountTitleSettings } from './ui/title-settings.js';
@@ -462,7 +465,7 @@ async function recoverPendingResult(marker,result,current){
   const canAdopt=()=>current()&&!state.thread&&!state.loadingThread&&state.cwd===threadProjectPath(result.thread)&&state.openGeneration===generation;
   if(canAdopt())await sessionControls.load(result.thread.id);
   if(canAdopt()){
-   state.thread=result.thread;restoreThreadReasoning({...result,sessionPermission:null});dshTasks.reset(state.thread.id);state.dshReadErrors.clear();state.dshOpenDetails.clear();state.dshConnection=null;renderDshConnection();syncDshLiveContext();renderDshTasks();$('thread-title').textContent=result.thread.name||result.thread.preview||'新对话';$('welcome').classList.add('hidden');renderRequests();
+   state.thread=result.thread;restoreThreadReasoning({...result,sessionPermission:null});dshTasks.reset(state.thread.id);state.dshReadErrors.clear();state.dshOpenDetails.clear();state.dshConnection=null;renderDshConnection();syncDshLiveContext();renderDshTasks();$('thread-title').textContent=threadDisplayTitle(result.thread)||'新对话';$('welcome').classList.add('hidden');renderRequests();
   }
   await loadThreads(false,current);
   return;
@@ -603,6 +606,7 @@ $('dismiss-dsh-model').addEventListener('click', async () => {
 const dshConnectionView = mountDshConnection($('dsh-connection-root'), { api, runtimeTarget:()=>state.runtimeTarget, onChange: () => refreshDsh(), onModelSaved:() => { dshModelReminder.hidden = true; } });
 function resetUsage(){statsView.reset();accountView.reset();if(currentRoute==='usage')statsView.activate();if(currentRoute==='account')accountView.activate();}
 function resetAccountScopedViews(reason='账户已改变'){
+  selectionActions.reset();
   void providersView.refresh();
   reasoningWrites.clear();openingReasoning=null;threadReasoning=null;
   state.reasoning=restoredReasoning(null);
@@ -663,7 +667,7 @@ function updateAttachmentControls() {
 function currentSendAvailability(){
  if(pendingMutations.storageError)return{disabled:true,reason:'本地消息状态记录无法安全保存，暂不能发送新消息。',action:null};
  if(chatPendingRecords().length)return{disabled:true,reason:'正在同步上一条消息状态，完成后即可继续发送。',action:'pending'};
- const hasContent=!!($('prompt').value.trim()||attachmentDraft.values().length||fileAttachmentDraft.values().length);
+ const hasContent=hasDraft();
  // While a task runs the composer offers steer/queue instead of being blocked.
  if(state.busy&&state.thread&&!state.sending&&!state.loadingThread&&state.connected&&state.serverInstance&&!state.uploadingImages)return{disabled:!hasContent,reason:'',action:null,running:true};
  const availability=sendAvailability({...state,projectless:!state.thread||state.thread.projectless===true,pending:false,hasContent});
@@ -968,7 +972,7 @@ function rememberThread(thread,submittedAt) {
   const row=withSubmittedActivity({ ...unindexedThreads.get(thread.id), ...summary });
   unindexedThreads.set(thread.id,row);
   const search = $('search').value.trim().toLocaleLowerCase();
-  if (!search || (summary.name || summary.preview || '').toLocaleLowerCase().includes(search)) {
+  if (!search || (threadDisplayTitle(summary) || '').toLocaleLowerCase().includes(search)) {
     state.threads=state.threads.some(item=>item.id===thread.id)?state.threads.map(item=>item.id===thread.id?row:item):[...state.threads.slice(0,299),row];
   }
   renderThreads();
@@ -1004,7 +1008,7 @@ async function loadThreads(more = false, current = ()=>true) {
     else if (unindexedThreads.has(row.id)) unindexedThreads.set(row.id, { ...unindexedThreads.get(row.id), ...row });
   }
   const search = (params.searchTerm || '').toLocaleLowerCase();
-  const pending = [...unindexedThreads.values()].filter(row => !search || (row.name || row.preview || '').toLocaleLowerCase().includes(search));
+  const pending = [...unindexedThreads.values()].filter(row => !search || (threadDisplayTitle(row) || '').toLocaleLowerCase().includes(search));
   const rows = more ? [...state.threads, ...listed] : listed;
   const ids = new Set(rows.map(row => row.id));
   state.threads = [...pending.filter(row => !ids.has(row.id)), ...new Map(rows.map(row => [row.id, row])).values()];
@@ -1040,7 +1044,7 @@ function setThreadLoading(thread) {
   $('thread-open-status').textContent = '';
   if (thread) threadLoadingTimer = setTimeout(() => {
     $('thread-load-indicator').setAttribute('data-visible', '');
-    const title = thread.name || thread.preview;
+    const title = threadDisplayTitle(thread);
     $('thread-open-status').textContent = title ? `正在打开“${title}”` : '正在打开对话';
   }, 300);
 }
@@ -1068,7 +1072,7 @@ async function openThread(thread) {
     }
     state.busy = false; state.turnId = null; renderRequests();
     void loadSavedContext(state.thread.id,generation);
-    setCwd(threadProjectPath(state.thread)); $('thread-title').textContent = state.thread.name || state.thread.preview || '对话'; $('welcome').classList.add('hidden'); renderThreads(); renderContext(); renderQueue();
+    setCwd(threadProjectPath(state.thread)); $('thread-title').textContent = threadDisplayTitle(state.thread) || '对话'; $('welcome').classList.add('hidden'); renderThreads(); renderContext(); renderQueue();
     const [running]=await Promise.all([loadTurns(false,generation).catch(e=>{
       if(generation===state.openGeneration&&!/method|not found|unsupported|unknown|32601/i.test(e.message))notice('无法读取任务状态：'+e.message,true);
       return null;
@@ -1205,6 +1209,7 @@ function renderMessages(follow = true, scrollSnapshot = null) {
   const turns = buildTurns(items, state.ledger, { activeTurnId: state.busy ? state.turnId : null, cwd: state.thread?.cwd || state.cwd,delegatedChanges });
   if(state.thread?.id)questionNotifications?.hydrateQuiet(turns,state.thread.id);
   conversation.render(turns,{follow,scrollSnapshot,restoreScroll:false});
+  selectionActions.refreshHistory(items);
   composer.renderOptimistic();
   liveChanges.update(pillChanges(turns),state.thread?.id||null);scrollToBottom.update();
   state.store.dirty.clear(); $('welcome').classList.toggle('hidden', !!state.thread || items.length > 0 || Boolean($('optimistic-messages') && !$('optimistic-messages').hidden));
@@ -1399,9 +1404,15 @@ async function performMutation(method, params, extras = {}) {
 // ---------- Composer: send, steer, queue ----------
 // Also runs whenever a newly created conversation becomes current: request cards re-scope (drafts kept).
 function resetThreadDsh(threadId) { dshTasks.reset(threadId); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); renderRequests(); }
+const selectionSideChat=createSelectionSideChat({document,api,getServerInstance:()=>state.serverInstance,
+  getSettings:()=>({...sessionControls.snapshot(),model:effectiveModel().id,effort:reasoningParameter(state.reasoning)})});
+const selectionActions=createSelectionActions({document,input:$('prompt'),tray:$('selection-tray'),
+  getThread:()=>currentRoute==='chat'&&!state.loadingThread?state.thread?.id:null,
+  onChange:()=>updateControls(),notice,leavePreview:()=>{if(document.querySelector('.file-preview[open]'))filePreview.close();},
+  onSideChat:ref=>selectionSideChat.open(ref)});
 const composer = createComposer({ document,
   session: { state, followUps, sessionFor, sessionControls, effectiveModel },
-  drafts: { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, clearSubmittedDraft, renderAttachments, autosizePrompt: () => autosizePrompt() },
+  drafts: { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, clearSubmittedDraft, renderAttachments, selections:selectionActions, autosizePrompt: () => autosizePrompt() },
   ledger: { performMutation, pendingMutations, scopedPending, currentSendAvailability: () => currentSendAvailability(), renderPendingMutations: () => renderPendingMutations() },
   thread: { restoreThreadReasoning: (...args) => restoreThreadReasoning(...args), loadThreads: (...args) => loadThreads(...args), syncStatus: () => syncStatus(), resetThreadDsh, recordSubmission:recordThreadSubmission, rememberThread:(thread,submittedAt)=>{rememberThread(thread,submittedAt);if(currentRoute==='chat'&&state.thread?.id===thread.id)recordNavigation();} },
   view: { $, el, notice, activity, confirm: text => confirm(text), openImage:view=>lightbox.open(view), updateControls: () => updateControls(), renderMessages: (...args) => renderMessages(...args), scheduleRender: () => scheduleRender(), scrollBottom: () => scrollBottom(), renderContext: () => renderContext(), openProjectDialog: () => openProjectDialog(), openInlineCwd: () => openInlineCwd() } });
@@ -1429,6 +1440,7 @@ const answerAsync=createAsyncAnswerSender({state,sessionFor,performMutation,
 let pendingContextRead=null;
 function renderContext() {
   const id=state.thread?.id||null;
+  selectionActions.setThread(currentRoute==='chat'?id:null);selectionSideChat.setThread(currentRoute==='chat'?id:null);
   contextDetails.update(id,state.contexts.get(id)||null,pendingContextRead?.id===id);
   sessionSpeed.select(state.connected?id:null);
   sessionUsage.update(state.connected&&currentRoute==='chat'?id:null,state.contexts.get(id)?.total);
@@ -1824,6 +1836,8 @@ function trackRequest(message) {
 }
 function dropRequests(match) { let changed = false; for (const [key, request] of state.requests) if (match(request)) { state.requests.delete(key); changed = true; } if (changed) renderRequests(); }
 function onEvent(message) {
+  if(message.method==='bridge/selectionSideChat'){selectionSideChat.observe(message);return;}
+  if(message.method==='bridge/selectionSideChatReset'){selectionSideChat.reset(false);return;}
   if(message.method==='bridge/providerChanged'){
     // A process switch emits disconnected → providerChanged → connected.
     // Account-scoped thread controls can only rehydrate once the engine is ready.
@@ -2122,12 +2136,13 @@ let searchTimer; $('search').addEventListener('input', () => {
   normalThreadsLoaded=false;animateProjectOrder=false;
   const query=$('search').value.trim().toLocaleLowerCase(),cached=threadSearchCache.get(query);
   const known=new Map([...threadSearchCache.values()].flatMap(value=>value.rows).concat(state.threads).map(row=>[row.id,row]));
-  state.threads=cached?cached.rows.slice():[...known.values()].filter(row=>!query||[row.name,row.preview].some(text=>String(text||'').toLocaleLowerCase().includes(query))).slice(0,300);
+  state.threads=cached?cached.rows.slice():[...known.values()].filter(row=>!query||[row.name,threadDisplayTitle({preview:row.preview})].some(text=>String(text||'').toLocaleLowerCase().includes(query))).slice(0,300);
   state.nextThreads=null;
   searchStatus={text:query?'正在搜索全部对话…':'',busy:true};renderThreads();
   searchTimer=setTimeout(()=>loadThreads().catch(()=>{}),150);
 });
 const backLayers = [
+    { isOpen: () => selectionActions.isOpen, close: () => selectionActions.dismiss() },
     { isOpen: () => contextDetails.open, close: () => contextDetails.close(true) },
     { isOpen: () => sessionSpeed.open, close: () => sessionSpeed.close(true) },
     { isOpen: () => sessionUsage.open, close: () => sessionUsage.close(true) },
@@ -2249,7 +2264,7 @@ async function refreshAccount() { if (currentRoute === 'account') await accountV
 function renderArchived() {
   const fragment = document.createDocumentFragment();
   for (const thread of state.archivedThreads) {
-    const row = el('div', 'archive-row'); const info = el('div', 'archive-info'); info.append(el('strong', '', boundedText(thread.name || thread.preview || '未命名对话', 200)), el('small', '', boundedText(thread.cwd || '', 500))); row.append(info);
+    const row = el('div', 'archive-row'); const info = el('div', 'archive-info'); info.append(el('strong', '', boundedText(threadDisplayTitle(thread) || '未命名对话', 200)), el('small', '', boundedText(thread.cwd || '', 500))); row.append(info);
     const restore = el('button', 'subtle', '恢复'); restore.disabled = state.sending || pendingMutations.storageError || threadPendingRecords(thread.id).length>0; restore.addEventListener('click', () => restoreArchived(thread)); row.append(restore); fragment.append(row);
   }
   if (!state.archivedThreads.length) fragment.append(el('p', 'muted', '没有已归档的对话。')); $('archived-list').replaceChildren(fragment); $('more-archived').classList.toggle('hidden', !state.archivedCursor);
@@ -2279,7 +2294,7 @@ function closeThreadMenu(restoreFocus = false) { $('thread-menu').classList.add(
 function openRename(thread = state.thread) {
   closeThreadMenu(); if (!canManageThread(thread,'rename')) return;
   $('rename-input').setCustomValidity('');
-  state.renameTarget = { id: thread.id, name: thread.name || thread.preview || '' }; $('rename-input').value = state.renameTarget.name.slice(0,200); $('rename-dialog').showModal(); $('rename-input').focus(); $('rename-input').select();
+  state.renameTarget = { id: thread.id, name: threadDisplayTitle(thread) || '' }; $('rename-input').value = state.renameTarget.name.slice(0,200); $('rename-dialog').showModal(); $('rename-input').focus(); $('rename-input').select();
 }
 async function renameThread(event) {
   event.preventDefault(); if (!state.renameTarget) return;
@@ -2297,7 +2312,7 @@ function updateThreadName(id, name) {
   for(const thread of [...state.threads,...state.archivedThreads])if(thread.id===id)thread.name=name;
   for(const cached of threadSearchCache.values())for(const thread of cached.rows)if(thread.id===id)thread.name=name;
   if(unindexedThreads.has(id))unindexedThreads.get(id).name=name;
-  if(state.thread?.id===id){state.thread.name=name;$('thread-title').textContent=name||state.thread.preview||'对话';}
+  if(state.thread?.id===id){state.thread.name=name;$('thread-title').textContent=threadDisplayTitle(state.thread)||'对话';}
   renderThreads();
 }
 function removeListedThread(id, deleted) {
@@ -2340,7 +2355,7 @@ async function summarizeThreadTitle(thread) {
 async function removeThread(thread, action, opener) {
   if(!canManageThread(thread))return;
   const deleted=action==='delete', label=deleted?'删除':'归档';
-  const name=boundedText(thread.name||thread.preview||'此对话',160);
+  const name=boundedText(threadDisplayTitle(thread)||'此对话',160);
   const message=deleted?`永久删除“${name}”及其代理子对话？此操作无法恢复。`:`将“${name}”移入归档？可以从设置 → 已归档聊天恢复。`;
   if(!await confirm(message,{titleText:label+'对话',acceptText:label,danger:deleted,opener})||!canManageThread(thread))return;
   if(!state.threads.some(row=>row.id===thread.id)&&state.thread?.id!==thread.id)return;

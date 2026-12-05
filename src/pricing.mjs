@@ -97,7 +97,7 @@ export class PricingService {
    if(!priced)throw new Error('来源没有可识别模型价格');
    this.catalog=catalog;this.modelCount=priced;this.hasCapabilities=hasCapabilities;
  }
- status(){return {source:URL,fetchedAt:this.fetchedAt,available:this.catalog!==null||this.manual.size>0,modelCount:this.modelCount,manualCount:this.manual.size,providerCount:Object.keys(this.catalog||{}).length,matching:'manual; explicit-source; exact-provider-and-model; publisher-model-reference; consistent-model-reference',priceEffectiveAt:null,persistenceWarning:this.persistenceWarning,refreshWarning:this.refreshWarning||null,notice:'社区参考估算，非账单；路由与账户独立。默认使用模型原厂条目的参考价；分段模型按基础档估算，不代表实际扣款。'};}
+ status(){return {source:URL,fetchedAt:this.fetchedAt,available:this.catalog!==null||this.manual.size>0,modelCount:this.modelCount,manualCount:this.manual.size,providerCount:Object.keys(this.catalog||{}).length,matching:'manual; explicit-source; exact-provider-and-model; publisher-model-reference; consistent-model-reference',priceEffectiveAt:null,persistenceWarning:this.persistenceWarning,refreshWarning:this.refreshWarning||null,notice:'默认使用模型原厂参考价。每个速度档都按基础上下文单价估算，计入缓存折扣，实际费用以服务商账单为准。'};}
  get(model,provider='openai'){
   for(const route of new Set([provider,null])){
    const scope=route===null?'model':'provider';

@@ -54,7 +54,7 @@ export function mergeDelegatedFileSummary(primary, delegated, { cwd = '' } = {})
       const known=previous.known&&row.known;
       const knownAdded=(previous.known?previous.added:previous.knownAdded||0)+(row.known?row.added:row.knownAdded||0);
       const knownRemoved=(previous.known?previous.removed:previous.knownRemoved||0)+(row.known?row.removed:row.knownRemoved||0);
-      rows[index]={...previous,known,added:known?knownAdded:null,removed:known?knownRemoved:null,knownAdded,knownRemoved,knownEdits:(previous.knownEdits||Number(previous.known))+(row.knownEdits||Number(row.known)),statsReasons:[...new Set([...(previous.statsReasons||[]),...(row.statsReasons||[])])],diffs:[...previous.diffs,...row.diffs],delegated:true};
+      rows[index]={...previous,known,added:known?knownAdded:null,removed:known?knownRemoved:null,knownAdded,knownRemoved,knownEdits:(previous.knownEdits||Number(previous.known))+(row.knownEdits||Number(row.known)),statsReasons:[...new Set([...(previous.statsReasons||[]),...(row.statsReasons||[])])],diffs:[...previous.diffs,...row.diffs],diffLocations:[...(previous.diffLocations || previous.diffs.map(()=>null)),...(row.diffLocations || row.diffs.map(()=>null))],delegated:true};
       continue;
     }
     keys.set(key,rows.length); rows.push({ ...row, delegated: true });

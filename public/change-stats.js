@@ -2,6 +2,15 @@
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const unknown = reason => ({ added: null, removed: null, reason });
 
+// Native add/delete events carry the whole file. Delegated edits may instead carry a
+// unified patch or an excerpt without file coordinates. Keep that distinction per edit.
+export function diffLocation(change) {
+  const kind = change?.kind?.type || change?.kind;
+  if (change?.diffFormat === 'fragment' || change?.binary || change?.statsReason === 'binary') return {format: 'fragment'};
+  if (!change?.diffFormat && (kind === 'add' || kind === 'delete')) return {format: kind};
+  return change?.kind?.move_path ? {newPath: change.kind.move_path} : null;
+}
+
 export function changeEvidence(change, item) {
   const source = typeof change?.diff === 'string' ? change.diff : null;
   if (change?.statsReason === 'binary' || change?.binary === true || source !== null && /^(?:Binary files .* differ|GIT binary patch)/m.test(source)) return unknown('binary');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mountConversation, describeItem, itemState, renderActivityRecord } from '../public/activity-feed.js';
+import { mountConversation, describeItem, itemState, renderActivityRecord, renderDiff } from '../public/activity-feed.js';
 import { TurnLedger, buildTurns } from '../public/state.js';
 import { createDocument, visibleText } from './mini-dom.mjs';
 import { createAgentInspector } from '../public/ui/agent-inspector.js';
@@ -36,6 +36,29 @@ function mount() {
   return { document, host, view, links };
 }
 const q = (host, selector) => host.querySelectorAll(selector);
+
+test('diff annotations use real file coordinates across hunk headers, renames and separate native edits', () => {
+  const document = createDocument();
+  const diff = 'diff --git a/old.js b/new.js\n--- a/old.js\n+++ b/new.js\n@@ -9,2 +20,2 @@\n--- heading\n+++ heading\n kept\n'
+    + '--- a/第二个.txt\n+++ b/第二个.txt\n@@ -0,0 +3,2 @@\n+\n+  value';
+  const rows = node => node.querySelectorAll('[data-selection-line]').map(row => [
+    row.closest('[data-selection-source]').dataset.selectionSource, row.dataset.selectionSide,
+    Number(row.dataset.selectionLine), row.querySelector('[data-selection-content]').textContent,
+  ]);
+  assert.deepEqual(rows(renderDiff(document, diff)), [
+    ['old.js','old',9,'-- heading'], ['new.js','new',20,'++ heading'], ['new.js','new',21,'kept'],
+    ['第二个.txt','new',3,''], ['第二个.txt','new',4,'  value'],
+  ]);
+  const item = {...change('file','t','code.txt',''), changes: [
+    {path: 'code.txt', kind: {type:'add'}, diff:'@@ -8 +7 @@\nsecond\n'},
+    {path: 'code.txt', kind: {type:'delete'}, diff:'removed'},
+    {path: 'code.txt', kind: {type:'update'}, diffFormat:'fragment', diff:'excerpt\n+missing coordinates'},
+  ]};
+  const [file] = buildTurns([item],new TurnLedger()).at(0).files.rows;
+  assert.deepEqual(rows(renderDiff(document, null, file)), [
+    ['code.txt','new',1,'@@ -8 +7 @@'], ['code.txt','new',2,'second'], ['code.txt','old',1,'removed'],
+  ]);
+});
 
 test('Computer Use completion is a plain-text activity in streaming and reopened conversations', () => {
   const {host, view} = mount(), ledger = new TurnLedger();
@@ -83,7 +106,7 @@ test('live agent events, attributed results, partial replies and questions fold 
   assert.ok(body.contains(host.querySelector('.async-input-card')));
 });
 
-test('a large team folds into one row while a parent question stays actionable at its original place',()=>{
+test('a running team opens by default and manual folding keeps the parent question actionable',()=>{
   const {host,view}=mount(),ledger=new TurnLedger();ledger.merge({id:'t',status:'inProgress'});
   const event=(n,kind)=>({id:kind+n,type:'subAgentActivity',agentThreadId:'child'+n,agentPath:'/root/child'+n,kind,_turnId:'t'});
   const question={...agent('question','t','说明','final_answer'),delivery:'async',questions:[{title:'是否继续？'}]};
@@ -91,13 +114,30 @@ test('a large team folds into one row while a parent question stays actionable a
   const render=()=>view.render(buildTurns(items,ledger,{activeTurnId:'t'}));
   render();const summary=host.querySelector('.agent-batch'),input=host.querySelector('.async-input-card');
   assert.match(summary.textContent,/16 个子代理.*运行中 15.*已完成 1/);assert.ok(input);
-  assert.equal(host.querySelectorAll('.agent-lifecycle-event').length,0);
-  summary.click();assert.equal(host.querySelectorAll('.agent-lifecycle-event').length,17);
+  assert.equal(summary.getAttribute('aria-expanded'),'true');
+  assert.equal(host.querySelectorAll('.agent-lifecycle-event').length,17);
   const turn=host.querySelector('.turn');
   assert.ok(turn.children.indexOf(turn.querySelector('[data-item-id="question"]'))<turn.children.indexOf(turn.querySelector('[data-item-id="completed3"]')));
   render();assert.equal(host.querySelector('.async-input-card'),input);
   summary.click();assert.equal(host.querySelectorAll('.agent-lifecycle-event').length,0);
+  items.push(event(4,'completed'));render();
+  assert.equal(summary.getAttribute('aria-expanded'),'false');
+  assert.equal(host.querySelector('.async-input-card'),input);
   assert.ok(host.querySelector('.turn-process'));
+});
+
+test('a completed DSH team stays folded and opens when a new child run starts',()=>{
+  const {host,view}=mount(),ledger=new TurnLedger();ledger.merge({id:'t',status:'inProgress'});
+  const call=(n,tool,status)=>({id:tool+n,type:'mcpToolCall',server:'dsh_subagent',tool,status:'completed',_turnId:'t',
+    arguments:{agent_id:'child'+n},result:{structuredContent:{agent_id:'child'+n,status}}});
+  const items=Array.from({length:4},(_,i)=>call(i,'dsh_wait','completed'));
+  const render=()=>view.render(buildTurns(items,ledger));
+  render();const summary=host.querySelector('.agent-batch');
+  assert.equal(summary.getAttribute('aria-expanded'),'false');
+  items.push(call(2,'dsh_followup','running'));render();
+  assert.equal(summary.getAttribute('aria-expanded'),'true');
+  items.push(call(2,'dsh_status','completed'));render();
+  assert.equal(summary.getAttribute('aria-expanded'),'false');
 });
 
 test('repeated DSH status reads show one reply per task and keep it on the reporting turn', () => {

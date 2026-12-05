@@ -128,14 +128,14 @@ export class ThreadSessions {
     if(turn?.id&&!e.completed.has(turn.id)&&(!turn.status||turn.status==='inProgress'))e.activeTurnId=turn.id;
     // Compaction has no turn in its response; the started/completed events own its lifetime.
     this.changed();
-    if(!e.activeTurnId&&!e.unknown)await this.release(id).catch(()=>{});
+    if(!e.activeTurnId&&!e.unknown&&!e.keepSideChat)await this.release(id).catch(()=>{});
     return result;
    }catch(error){
     if(error.outcome==='notExecuted'||['NOT_CONNECTED','INPUT_BACKPRESSURE','TOO_MANY_REQUESTS',-32600,-32601,-32602].includes(error.code)){
      e.unknown=false;
      // Native Codex cannot resume an empty thread whose first turn never began.
      // Keep it loaded for an explicit retry; switching away/closing may discard it.
-     if(!e.unpersisted)await this.release(id).catch(()=>{});else this.changed();
+     if(!e.unpersisted&&!e.keepSideChat)await this.release(id).catch(()=>{});else this.changed();
     }
     else{
      if(dispatch.turnId)error.observedWorkTurnId=dispatch.turnId;
@@ -172,7 +172,7 @@ export class ThreadSessions {
    e.completed.add(turnId);if(e.completed.size>64)e.completed.delete(e.completed.values().next().value);
    if(e.activeTurnId&&e.activeTurnId!==turnId)return;
    e.activeTurnId=null;e.unknown=false;this.changed();
-   this.serial(id,()=>this.release(id)).catch(()=>{});
+   if(!e.keepSideChat)this.serial(id,()=>this.release(id)).catch(()=>{});
   }
  }
  async close(){

@@ -10,8 +10,8 @@
 .file-preview-code { min-width: 100%; width: max-content; padding: 12px 0; font: 12px/1.8 Consolas, "SFMono-Regular", monospace; tab-size: 4; }
 .file-preview-row { display: flex; min-height: 1.8em; }
 .file-preview-row.is-selected { background: var(--chart-soft); }
-.file-preview-number { position: sticky; left: 0; flex: none; width: 6ch; padding-right: 1.5ch; margin-right: 1.5ch; text-align: right; user-select: none; background: var(--canvas); color: var(--muted); }
-.file-preview-row.is-selected .file-preview-number { color: var(--chart); }
+.file-preview-row .review-line-button { margin-right: 1.5ch; background: var(--canvas); }
+.file-preview-row.is-selected .review-line-button { color: var(--chart); }
 .file-preview-source { display: block; font: inherit; white-space: pre; padding-right: 20px; }
 .file-preview-image { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 .file-preview-list { list-style: none; margin: 0; padding: 8px; }

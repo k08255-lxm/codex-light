@@ -66,6 +66,7 @@ import {ThreadReads} from './thread-reads.mjs';
 import {MobileNotificationFeed} from './mobile-notification-feed.mjs';
 import {IgnoredQuestions} from './ignored-questions.mjs';
 import {validTaskId} from './mobile-task-routes.mjs';
+import {SelectionSideChats} from './selection-side-chat.mjs';
 import {ThreadListService} from './thread-list.mjs';
 import { DemoClient } from './demo.mjs';
 import { validateRpc, validateResponse } from './security.mjs';
@@ -111,6 +112,9 @@ publicFiles['/ui/conversation-scroll.js']='ui/conversation-scroll.js';
 publicFiles['/ui/turn-timeline.js']='ui/turn-timeline.js';
 publicFiles['/ui/offline-snapshot.js']='ui/offline-snapshot.js';
 publicFiles['/ui/file-preview.js']='ui/file-preview.js';publicFiles['/ui/file-preview.css']='ui/file-preview.css';
+for(const file of ['selection-actions.js','selection-actions.css','selection-side-chat.js','selection-side-chat.css','review-lines.js','annotation-records.js','annotation-records.css'])publicFiles['/ui/'+file]='ui/'+file;
+publicFiles['/annotation-message.js']='annotation-message.js';
+publicFiles['/vendor/primer-octicons/mark-github-16.svg']='vendor/primer-octicons/mark-github-16.svg';
 publicFiles['/ui/turn-actions.js']='ui/turn-actions.js';
 publicFiles['/ui/dsh-theme.css']='ui/dsh-theme.css';
 const types={'.mjs':'text/javascript; charset=utf-8','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webp':'image/webp'};
@@ -255,6 +259,30 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const modelWindowCatalog=()=>readModelWindowCatalog(wslActive
   ? (wslCandidate?wslPathToHost(wslCandidate.codexHome,wslCandidate.distribution):null) : rpc.codexHome);
  const sessions=new ThreadSessions(rpc,{contextWindows,onEvent:message=>{desktopSleep?.update();broadcast(message);scheduleMobileTasks();},onThreadLoaded:result=>{statistics.thread(result?.thread,result);mobileNotifications.rememberThread(result?.thread);}});
+ const sideChats=new SelectionSideChats({rpc,sessions,contextWindows,toEnginePath:wslCandidate?dir=>wslRuntime.toLinux(dir,wslCandidate):undefined,
+  changed:(child,revision)=>broadcast({method:'bridge/selectionSideChat',params:{child,revision}})});
+ let accountRead=null,sideAccountKey,sideAccountNeedsRead=true;
+ function resetSideAccount(){
+  accountRead=null;sideAccountKey=undefined;sideAccountNeedsRead=true;
+  sideChats.reset();broadcast({method:'bridge/selectionSideChatReset',params:{}});
+ }
+ function readCurrentAccount(){
+  if(accountRead)return accountRead;
+  const generation=sideChats.generation;
+  // Some engines emit account/updated inside account/read. Share the existing
+  // read and compare its identity, independently of the notification's plan.
+  const pending=Promise.resolve().then(()=>rpc.call('account/read',{refreshToken:false})).then(result=>{
+   if(generation!==sideChats.generation)throw Object.assign(new Error('账户连接已切换，请重新读取。'),{outcome:'notExecuted'});
+   const key=accountIdentityKey(result)??result?.account?.type??null;
+   if(sideAccountKey!==undefined&&key!==sideAccountKey){
+    sideChats.reset();broadcast({method:'bridge/selectionSideChatReset',params:{}});
+   }
+   sideAccountKey=key;sideAccountNeedsRead=false;
+   return result;
+  }).finally(()=>{if(accountRead===pending)accountRead=null;});
+  accountRead=pending;return pending;
+ }
+ async function verifySideAccount(){if(accountRead||sideAccountNeedsRead)await readCurrentAccount();}
  const threadReads=new ThreadReads();
  const latestTurnParams=threadId=>({threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'});
  const mobileNotifications=new MobileNotificationFeed({
@@ -277,7 +305,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }
  function refreshCompanionTurns(threadId){
   const available=()=>companionFeedEnabled&&companionStreams.size>0&&rpc.connected&&!stopping;
-  const visible=id=>validTaskId(id)&&!titleSummary.isInternal(id)&&!dsh.isReaderThread(id);
+  const visible=id=>validTaskId(id)&&!sideChats.chats.has(id)&&!titleSummary.isInternal(id)&&!dsh.isReaderThread(id);
   if(!available()||(threadId!==undefined&&!visible(threadId)))return;
   if(companionTurnScan){
    if(threadId!==undefined&&!companionTurnScan.announced.has(threadId)){
@@ -411,7 +439,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(!rpc.connected)throw new Error('Codex 尚未连接，无法读取对话批准方式。');
   if(observedPermissionIdentity!==undefined)return observedPermissionIdentity;
   const generation=accountIdentityGeneration;
-  const result=await rpc.call('account/read',{refreshToken:false});
+  const result=await readCurrentAccount();
   if(generation!==accountIdentityGeneration||!rpc.connected)throw new Error('Codex 账户已变化，请重新读取对话批准方式。');
   return observedPermissionIdentity=accountIdentityKey(result);
  }
@@ -503,7 +531,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  async function readQuotaEstimate(){
   const generation=accountIdentityGeneration;
   if(quotaEstimateRead?.generation!==generation||Date.now()-quotaEstimateRead.at>=30000){
-   const promise=Promise.all([rpc.call('account/read',{refreshToken:false}),rpc.call('account/rateLimits/read',{excludeResetCreditDetails:true})]).then(([account,limits])=>({account,limits,at:Date.now()}));
+   const promise=Promise.all([readCurrentAccount(),rpc.call('account/rateLimits/read',{excludeResetCreditDetails:true})]).then(([account,limits])=>({account,limits,at:Date.now()}));
    quotaEstimateRead={generation,at:Date.now(),promise};
   }
   const pending=quotaEstimateRead;
@@ -518,11 +546,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(demo||!rpc.connected)return;
   if(accountIdentityPending)return accountIdentityPending;
   const generation=accountIdentityGeneration;
-  const task=(async()=>{try{const result=await rpc.call('account/read',{refreshToken:false});if(generation===accountIdentityGeneration)statistics.setAccount(result);}catch{if(generation===accountIdentityGeneration)statistics.setAccount(null);}})();
+  const task=(async()=>{try{const result=await readCurrentAccount();if(generation===accountIdentityGeneration)statistics.setAccount(result);}catch{if(generation===accountIdentityGeneration)statistics.setAccount(null);}})();
   accountIdentityPending=task;try{await task;}finally{if(accountIdentityPending===task)accountIdentityPending=null;}
  }
  let usageScan=null,usageScanPromise=null,usageScanDirectory=null,publishLocalScan=false,modelRecovery=createStatisticsRecovery(),modelRecoveryError=null,dshResetError=null;
- function importUsageDirectory(directory,{recoveryOnly=false}={}){
+ function importUsageDirectory(directory,{recoveryOnly=false,range}={}){
   if(wslActive){
    if(!wslCandidate)throw new Error('WSL environment is unavailable');
    const linux=hostPathToWsl(directory,wslCandidate.distribution),relative=path.posix.relative(wslCandidate.codexHome,linux);
@@ -543,31 +571,31 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   const controller=new AbortController();usageScan=controller;usageScanDirectory=directory;publishLocalScan=!recoveryOnly;
   const timeout=setTimeout(()=>controller.abort(),60000);
   usageScanPromise=(async()=>{
-   const priorityThreads=recoveryOnly?statistics.recoveryThreads():undefined;
-   const scan=await scanLocalCodexUsage(directory,{signal:controller.signal,cacheRoot:metadataRoot,priorityThreads,onlyPriority:recoveryOnly});
+   const priorityThreads=recoveryOnly?statistics.recoveryThreads(range):undefined;
+   const scan=await scanLocalCodexUsage(directory,{signal:controller.signal,cacheRoot:metadataRoot,priorityThreads,onlyPriority:recoveryOnly,relatedRange:range});
    if(controller.signal.aborted)throw new Error('扫描已取消，请重试');
    if(!scan.filesRead&&(scan.partial||scan.candidates))throw new Error(scan.diagnosticCounts?.['access-denied']?'无法读取 Codex 日志目录':scan.diagnosticCounts?.cancelled?'扫描已取消，请重试':'目录中没有可读取的 Codex 日志');
    const {recovered}=statistics.importLocal(scan,{publishLocal:publishLocalScan});modelRecoveryError=null;
-   if(recovered.updatedRows||recovered.tokenRows||recovered.requestRows)broadcast({method:'bridge/statisticsRecovered',params:{}},{localOnly:true});
+   if(recovered.updatedRows||recovered.tokenRows||recovered.speedRows||recovered.requestRows)broadcast({method:'bridge/statisticsRecovered',params:{}},{localOnly:true});
    return scan;
   })().finally(()=>{clearTimeout(timeout);usageScan=null;usageScanPromise=null;usageScanDirectory=null;});
   return usageScanPromise;
  }
- function recoverUsage(){
+ function recoverUsage(range){
   return modelRecovery.run(async()=>{
    try{
     const location=wslCandidate?{env:{CODEX_HOME:wslPathToHost(wslCandidate.codexHome,wslCandidate.distribution)},home:wslPathToHost(wslCandidate.home,wslCandidate.distribution)}:wslActive?{env:{},home:''}:{};
     const found=await discoverLocalCodexUsageDirectories(location);
     if(found.directory&&!stopping){
-     const before=statistics.recoveryThreads();
+     const before=statistics.recoveryThreads(range);
      if(!before.size)return;
-     const first=await importUsageDirectory(found.directory,{recoveryOnly:true});
-     const after=statistics.recoveryThreads();
+     const first=await importUsageDirectory(found.directory,{recoveryOnly:true,range});
+     const after=statistics.recoveryThreads(range);
      // Move newly resolved threads behind the remaining ones on a single bounded
      // follow-up. A fixed budget must not permanently starve older large sessions.
      const limited=['total-size-limit','expanded-total-size-limit','expanded-size-limit','file-count-limit'].some(code=>first.diagnosticCounts[code]);
      const progressed=[...before].some(([thread,rank])=>(after.get(thread)??0)<rank);
-     if(!stopping&&limited&&after.size&&progressed)await importUsageDirectory(found.directory,{recoveryOnly:true});
+     if(!stopping&&limited&&after.size&&progressed)await importUsageDirectory(found.directory,{recoveryOnly:true,range});
     }
     modelRecoveryError=null;
    }catch(error){modelRecoveryError=error.message;}
@@ -1017,7 +1045,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
        // A keyring-backed login has no auth.json to copy. The native profile
        // still represents that account and the engine can report its identity.
        try{
-        const {account}=await rpc.call('account/read',{refreshToken:false});
+        const {account}=await readCurrentAccount();
         if(account?.type==='chatgpt')result.defaultAccount={email:account.email??null,planType:account.planType??null};
        }catch{result.warning??='暂时无法读取本机登录信息。';}
       }
@@ -1102,7 +1130,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      const result=statistics.query(input);
      if(!demo&&!stopping&&requestAccess==='local'&&!input.cursor&&input.scope!=='local'&&(input.detailLevel==='request'||result.coverage?.unknownModelRows>0||result.coverage?.completeTokenRows<result.coverage?.observedTurns)){
       // Serve committed observations immediately. A completed reconciliation notifies the visible first page.
-      void recoverUsage();
+      void recoverUsage({from:input.from,to:input.to});
       if(modelRecoveryError)result.coverage.modelRecoveryError=modelRecoveryError;
      }
      json(res,200,result);return;
@@ -1189,6 +1217,22 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Git 参数无效');if(demo)throw new Error('演示模式不修改真实仓库');
      const {requestId,...params}=input;json(res,200,await operations.execute(requestId,'git/apply',params,()=>gitActions.apply(params)));return;
     }
+    if(url.pathname.startsWith('/api/side-chat/')){
+     const action=url.pathname.slice('/api/side-chat/'.length);
+     const allowed={start:['requestId','threadId','model','effort','serviceTier','permission'],send:['requestId','child','question','quotes'],read:['child'],close:['child']};
+     if(!Object.hasOwn(allowed,action)||!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!allowed[action].includes(key)))throw new Error('辅助对话参数无效');
+     const {requestId,...params}=input;
+     if(action==='read'){await verifySideAccount();json(res,200,sideChats.snapshot(params.child));return;}
+     if(action==='close'){await sideChats.release(params.child);json(res,200,{});return;}
+     const result=await operations.execute(requestId,'sideChat/'+action,params,async()=>{
+      if(!rpc.connected||runtime.upgrading)throw Object.assign(new Error('Codex 引擎尚未就绪。'),{outcome:'notExecuted'});
+      if(action==='start'){await verifySideAccount();return sideChats.start(params);}
+      const account=await readCurrentAccount();
+      if(!demo)statistics.setAccount(account);
+      return sideChats.send(params);
+     });
+     json(res,200,result);return;
+    }
     if(url.pathname==='/api/git/read'){json(res,200,await git.read(input));return;}
     if(url.pathname.startsWith('/api/terminal/')){
      const action=url.pathname.slice('/api/terminal/'.length);
@@ -1248,7 +1292,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       await titleSummary.beforeRpc(input.method,titleInput?{...params,input:titleInput}:params);
       const identity=input.permissionMode?await permissionIdentity():null;
       const identityGeneration=accountIdentityGeneration;
-      const forward=()=>input.method==='thread/summary'?titleSummary.summarizeSavedThread(currentThread):sessions.call(input.method,effective);
+      const forward=()=>input.method==='thread/summary'?titleSummary.summarizeSavedThread(currentThread):input.method==='account/read'?readCurrentAccount():sessions.call(input.method,effective);
       const output=input.method==='thread/list'?await threadList.http(req,res,params):MUTATING_METHODS.has(input.method)?await threadList.mutate(forward):await forward();statistics.acknowledge(input.method,effective,output);if(output?.thread){artifacts.bindThread(output.thread);files.bindThread(output.thread);}
       if(identityGeneration===accountIdentityGeneration){
        if(output?.thread)childUsage.remember(output.thread);
@@ -1374,10 +1418,13 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  function broadcast(message,{localOnly=false}={}){localOnly=localOnly||localManagement(message.method);const exposed=message.id!==undefined&&typeof message.method==='string'?presentRequest(message):message;const event=`data: ${JSON.stringify(exposed)}\n\n`;for(const [res,access] of streams){if(res.destroyed){streams.delete(res);continue;}if(localOnly&&access!=='local')continue;if(res.writableLength>4*1024*1024){streams.delete(res);res.destroy();}else res.write(event);}}
  function resetThreadReads(){threadReads.reset();resetCompanionTurnScan();mobileNotifications.reset();broadcast({method:'bridge/threadReads',params:threadReads.snapshot()});refreshCompanionTurns();}
  providerLogin.on('event',event=>broadcast(event,{localOnly:true}));
- accountLogin.on('event',event=>{if(['starting','loggingOut','completed','loggedOut','unknown','closed'].includes(event.params.state))clearStatisticsAccount();if(['completed','failed','canceled','loggedOut','unknown','closed'].includes(event.params.state)){for(const entry of operations.entries.values())if(entry.method==='account/start'&&entry.result){delete entry.result.authUrl;delete entry.result.verificationUrl;delete entry.result.userCode;entry.result.redacted=true;}}broadcast(event);if(event.params.state==='loggedOut')resetThreadReads();});
+ accountLogin.on('event',event=>{if(['starting','loggingOut','completed','loggedOut','unknown','closed'].includes(event.params.state))clearStatisticsAccount();if(['completed','failed','canceled','loggedOut','unknown','closed'].includes(event.params.state)){for(const entry of operations.entries.values())if(entry.method==='account/start'&&entry.result){delete entry.result.authUrl;delete entry.result.verificationUrl;delete entry.result.userCode;entry.result.redacted=true;}}broadcast(event);if(event.params.state==='loggedOut'){resetSideAccount();resetThreadReads();}});
  terminal.on('event',broadcast);
  function clearDsh(){desktopSleep?.clearChildren();dsh.clear().then(()=>{dshResetError=null;},error=>{dshResetError=error?.message||'子代理读取会话清理失败';});}
  rpc.on('event',message=>{
+  if(message.method==='account/updated')sideAccountNeedsRead=true;
+  if(message.method==='bridge/providerChanged'||(message.method==='account/login/completed'&&message.params?.success===true)||(message.method==='bridge/status'&&message.params?.connected===false))resetSideAccount();
+  if(sideChats.observe(message)){sessions.observe(message);statistics.observe(message);return;}
   if(message.method==='bridge/providerChanged'){resetThreadReads();quotaEstimateRead=null;}
   if(titleSummary.observe(message))return;
   if(message.method==='account/updated'||(message.method==='bridge/status'&&message.params?.connected===false))clearStatisticsAccount();

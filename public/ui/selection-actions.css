@@ -1,0 +1,52 @@
+.selection-menu,.selection-editor,.selection-manager {
+  position:fixed;z-index:110;box-sizing:border-box;background:var(--raised);color:var(--text);
+  border:1px solid var(--border-strong);box-shadow:var(--shadow-popover);
+}
+.selection-menu {display:inline-flex;align-items:stretch;padding:0;border-radius:9px;overflow:hidden;
+  width:max-content;max-width:calc(100vw - 16px);}
+.selection-button {display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  color:inherit;background:transparent;border:0;border-radius:5px;padding:5px 8px;white-space:nowrap;
+  font:inherit;font-size:13px;line-height:1.4;cursor:pointer;}
+.selection-button:hover,.selection-button:focus-visible {background:var(--selected);}
+.selection-button svg {flex:none;}
+.selection-menu .selection-button {border-radius:0;padding:6px 9px;}
+.selection-menu .selection-button+.selection-button {border-inline-start:1px solid var(--border-strong);}
+.selection-editor [hidden],.selection-menu[hidden],.selection-tray[hidden] {display:none!important;}
+.selection-editor {width:min(280px,calc(100vw - 16px));border-radius:15px;padding:10px;}
+.selection-excerpt,.selection-detail {margin:0 0 8px;max-height:24vh;overflow:auto;
+  overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.5;font-size:13px;}
+.selection-excerpt {padding-inline-start:8px;border-inline-start:2px solid var(--border-strong);color:var(--secondary);}
+.selection-note {display:block;width:100%;box-sizing:border-box;padding:2px 3px;resize:none;
+  min-height:30px;max-height:24vh;font:inherit;font-size:14px;color:inherit;background:transparent;border:0;outline:0;}
+.selection-editor-actions {display:flex;align-items:center;justify-content:flex-end;gap:5px;}
+.selection-editor-actions .selection-button[aria-label="删除注释"] {margin-inline-end:auto;}
+.selection-editor-actions .selection-button:not(:has(svg)),.selection-editor-actions .btn {
+  border-radius:999px;padding:4px 10px;border:1px solid var(--border-strong);min-height:27px;}
+.selection-editor-actions .btn.primary {background:var(--text);color:var(--canvas);}
+.selection-tray:not([hidden]) {display:flex;padding:3px 0 5px;}
+.selection-count {border:1px solid var(--border-strong);border-radius:7px;font-weight:600;}
+.selection-count[aria-expanded="true"]::after {content:'×';border-radius:50%;color:var(--canvas);background:var(--text);padding:0 4px;}
+.selection-manager {border-radius:13px;width:min(365px,calc(100vw - 16px));overflow:auto;overscroll-behavior:contain;padding:0 5px;}
+.selection-manager-row {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:4px;padding:10px 5px;}
+.selection-manager-row+.selection-manager-row {border-top:1px solid var(--border);}
+.selection-index,.selection-caption {color:var(--muted);font-size:12px;line-height:1.55;}
+.selection-location {overflow-wrap:anywhere;}
+.selection-full-text {white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.55;margin:1px 0 4px;}
+.selection-manager-controls {display:flex;gap:1px;}
+.selection-manager-controls button {padding:3px;color:var(--muted);}
+/* The badge participates in line layout, including at a wrap. No glyph is covered. */
+button.selection-mark {position:static;display:inline-flex;vertical-align:super;align-items:center;justify-content:center;
+  min-width:1.65em;height:1.65em;box-sizing:border-box;padding:0 .28em;margin:0 .18em;
+  border:1px solid #fff;border-radius:55% 55% 55% 16%;background:#0074dc;color:white;
+  font:700 11px/1 system-ui,sans-serif;font-variant-numeric:tabular-nums;user-select:none;cursor:pointer;
+  box-shadow:0 0 0 1px rgb(0 72 155 / .2);}
+button.selection-mark:hover,button.selection-mark:focus-visible {background:#005fb8;}
+button.selection-mark::before {content:attr(data-index);}
+::highlight(codecang-annotation){background-color:var(--selection-bg);}
+.selection-menu.is-docked {position:static;align-self:flex-start;z-index:auto;box-shadow:none;margin-bottom:3px;}
+.file-preview-footer:has(.selection-menu.is-docked){flex-wrap:wrap;}
+@media(pointer:coarse){
+  .selection-menu.is-docked .selection-button {min-height:36px;}
+  .selection-editor-actions .selection-button,.selection-editor-actions .btn,.selection-manager-controls button {min-height:34px;}
+  .selection-note {font-size:16px;}
+}

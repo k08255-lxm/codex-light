@@ -4,6 +4,7 @@ import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {FILE_ATTACHMENT_REFERENCE_PREFIX} from './file-attachments.mjs';
 import {accountIdentityKey,createAccountIdentityController} from '../public/account-identity.js';
+import {annotationSummary} from '../public/annotation-message.js';
 
 const DEFAULT=Object.freeze({enabled:false,model:null});
 const valid=value=>typeof value==='string'&&value.length>0&&value.length<=200&&!/[\x00-\x1f\x7f]/.test(value);
@@ -25,7 +26,8 @@ function savedUserText(items){
   const item=row.item||row;if(item.type!=='userMessage')continue;
   for(const part of item.content||[]){
    if(part.type!=='text'||typeof part.text!=='string')continue;
-   const submitted=part.text.includes(FILE_ATTACHMENT_REFERENCE_PREFIX)?part.text.split('\n').filter(line=>!line.includes(FILE_ATTACHMENT_REFERENCE_PREFIX)).join('\n'):part.text;
+   const body=annotationSummary(part.text);
+   const submitted=body.includes(FILE_ATTACHMENT_REFERENCE_PREFIX)?body.split('\n').filter(line=>!line.includes(FILE_ATTACHMENT_REFERENCE_PREFIX)).join('\n'):body;
    if(!submitted.trim())continue;
    text+=(text?'\n':'')+submitted.slice(0,4000-text.length);
    if(text.length>=4000)return text.slice(0,4000);
@@ -129,7 +131,7 @@ export class TitleSummaryService {
   if(method!=='turn/start')return;
   // Continue summarizing the captured first message even if normal chatting resumes.
   if(entry.phase!=='new')return;
-  const text=(params.input||[]).filter(row=>row.type==='text'&&typeof row.text==='string').map(row=>row.text).join('\n').trim().slice(0,4000);
+  const text=(params.input||[]).filter(row=>row.type==='text'&&typeof row.text==='string').map(row=>annotationSummary(row.text)).join('\n').trim().slice(0,4000);
   if(!text){this.cancelEntry(entry);return;}entry.text=text;entry.phase='first-turn';
   if(this.preferences.enabled)void this.trackAccount();
   // Persist the cheap title before waiting for any model, first-turn completion, or shutdown.

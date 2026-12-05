@@ -18,7 +18,7 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
  let readGeneration=0,activeReads=0,nextRefresh=0;
  const visible=()=>document.visibilityState!=='hidden'&&!host.closest('.hidden');
  const expandedTools=new Set();
- const expandedGroups=new Set();
+ const groupOpenChoices=new Map();
  const scroller=host.closest('.inspector-body')||host.parentElement;
  const earlier=el('button','btn subtle agent-history-older','加载更早的任务');earlier.type='button';
  const historyStatus=el('p','muted agent-history-status');historyStatus.setAttribute('role','status');
@@ -104,15 +104,14 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    if(!members)continue;
    const group=part('group:'+key,()=>{
     const node=el('details','agent-list-group'),summary=el('summary','');
-    node.dataset.group=key;node.open=expandedGroups.has(key);
+    node.dataset.group=key;node.open=groupOpenChoices.get(key)??(key==='run');
     summary.append(icon(document,'right',{size:14}),el('strong','',label),el('span','agent-list-count'));
     node.append(summary,el('div','agent-list-members'));
-    node.addEventListener('toggle',()=>{
-     if(!node.isConnected)return;
-     if(node.open)expandedGroups.add(key);else expandedGroups.delete(key);
+    summary.addEventListener('click',event=>{
+     if(!event.defaultPrevented)groupOpenChoices.set(key,!node.open);
     });
     return node;
-   });
+   },readGeneration);
    group.firstElementChild.lastElementChild.textContent=String(members.length);
    renderParts(group.lastElementChild,emit=>{for(const row of members)addRow(emit,row);});
   }
@@ -337,11 +336,9 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   const thread=state.thread?.id||null;
   if(scope!==thread||scopeServer!==state.serverInstance){
    scope=thread;scopeServer=state.serverInstance;selected=null;listScroll=0;readGeneration++;nextRefresh=0;historyLoader.reset();
-   readQueue.length=0;for(const saved of cache.values()){saved.artifacts?.clear();saved.imageStore?.clear();}cache.clear();expandedTools.clear();expandedGroups.clear();
+   readQueue.length=0;for(const saved of cache.values()){saved.artifacts?.clear();saved.imageStore?.clear();}cache.clear();expandedTools.clear();groupOpenChoices.clear();
   }
   const list=rows(),row=list.find(value=>identity(value)===selected);
-  const listTitle=document.getElementById?.('agent-list-title');
-  if(listTitle)listTitle.textContent=list.length>=agentGroupThreshold?'当前对话 · '+list.length+' 个子代理':'当前对话';
   const previousView=host.firstElementChild;
   const sameDetail=!!row&&partKeys.get(previousView)?.key===`toolbar:${selected}`;
   const loadingOlder=olderRequest?.active===selected&&olderRequest.owner===scope&&olderRequest.server===scopeServer;
@@ -395,11 +392,12 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   if(!isDetailOpen())return false;
   const previous=selected;selected=null;historyLoader.reset();
   const row=rows().find(value=>identity(value)===previous);
-  if(row)expandedGroups.add(listGroup(row));
+  if(row&&!groupOpenChoices.has(listGroup(row)))groupOpenChoices.set(listGroup(row),true);
   if(previous.startsWith('dsh:'))dshLive.selectAgent(null);
   render();scroller.scrollTop=listScroll;
   const target=[...host.querySelectorAll('.agent-row')].find(node=>partKeys.get(node)?.key===previous)||host.querySelector('button');
-  target?.focus({preventScroll:true});return true;
+  const group=target?.closest('.agent-list-group');
+  (group&&!group.open?group.firstElementChild:target)?.focus({preventScroll:true});return true;
  }
  function open(id,kind){
   if(scope!==(state.thread?.id||null))render();

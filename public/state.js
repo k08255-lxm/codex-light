@@ -2,7 +2,7 @@
 // context snapshots, the per-thread follow-up queue and the slash catalog.
 // No DOM, no network. Every unknown value stays unknown instead of becoming 0.
 import {absolutePath,delegatedItemsForTurn,mergeDelegatedFileSummary} from './delegated-changes.js';
-import {changeEvidence,summarizeFileRows} from './change-stats.js';
+import {changeEvidence,diffLocation,summarizeFileRows} from './change-stats.js';
 export {changeStats} from './change-stats.js';
 export {contextSnapshot,contextView} from './context-usage.js';
 
@@ -182,7 +182,7 @@ export function unquoteGitPath(value) {
   }
   return new TextDecoder().decode(new Uint8Array(bytes));
 }
-function gitHeaderPaths(rest) {
+export function gitHeaderPaths(rest) {
   const tokens = []; let i = 0;
   while (i < rest.length && tokens.length < 2) {
     if (rest[i] === ' ') { i++; continue; }
@@ -253,7 +253,10 @@ export function fileSummary(items, turnDiff, { cwd = '', running = false } = {})
       const row = files.get(key) || { path: displayPath(change.path, cwd), fullPath: change.path, kind: change.kind?.type || null, added: 0, removed: 0, knownAdded:0,knownRemoved:0,knownEdits:0,statsReasons:[],statsBasis:'edits',known: true, diffs: [], live: false };
       if (stats.added === null || stats.removed === null) {row.known = false;if(!row.statsReasons.includes(stats.reason))row.statsReasons.push(stats.reason);}
       else { row.added += stats.added; row.removed += stats.removed;row.knownAdded+=stats.added;row.knownRemoved+=stats.removed;row.knownEdits++; }
-      if (change.diff || change.diffTruncated) row.diffs.push(text(change.diff).slice(0, 65536)+(change.diffTruncated?'\n…〔差异预览已截断〕':''));
+      if (change.diff || change.diffTruncated) {
+        (row.diffLocations ??= []).push(diffLocation(change));
+        row.diffs.push(text(change.diff).slice(0, 65536)+(change.diffTruncated?'\n…〔差异预览已截断〕':''));
+      }
       if (item.status === 'inProgress' || item._complete === false) row.live = true;
       files.set(key, row);
     }

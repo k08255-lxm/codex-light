@@ -129,6 +129,31 @@ div.step-detail { white-space: normal; padding: 6px 0; }
 .diff-unknown { color: var(--tertiary); }
 .diff-view { margin: 0; max-height: 420px; overflow: auto; padding: 6px 0; background: var(--code-bg); border-top: 1px solid var(--border); font-size: .75rem; line-height: 1.55; white-space: pre; overscroll-behavior: contain; }
 .diff-line { display: block; padding: 0 12px; min-width: max-content; }
+.diff-group { display: block; }
+.diff-line[data-selection-line] { display: flex; align-items: stretch; padding-left: 0; }
+.diff-marker { user-select: none; color: var(--muted); }
+.review-line-button {
+  position: sticky; left: 0; z-index: 1; flex: none; align-self: stretch;
+  display: inline-flex; align-items: center; justify-content: flex-end; gap: .5ch;
+  min-width: 6ch; padding: 0 .7ch 0 .3ch; margin-right: .75ch;
+  border: 0; border-radius: 3px; font: inherit; font-variant-numeric: tabular-nums;
+  background: var(--code-bg); color: var(--muted); user-select: none;
+}
+.review-line-button::after { content: attr(data-number); }
+.review-line-button::before {
+  content: '+'; display: grid; place-items: center; width: 1.15em; height: 1.15em;
+  border-radius: 3px; font: 600 1em/1 monospace; background: var(--accent); color: var(--accent-contrast);
+  opacity: 0;
+}
+:where(.diff-line, .file-preview-row):focus-within .review-line-button::before { opacity: 1; }
+.review-line-button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (hover: hover) {
+  :where(.diff-line, .file-preview-row):hover .review-line-button::before { opacity: 1; }
+}
+@media (hover: none), (pointer: coarse) {
+  .review-line-button { min-height: 26px; min-width: max(44px, 6ch); }
+  .review-line-button::before { opacity: 1; color: var(--muted); background: transparent; }
+}
 .diff-add { background: color-mix(in srgb, var(--success) 13%, transparent); }
 .diff-del { background: color-mix(in srgb, var(--error) 13%, transparent); }
 .diff-hunk { color: var(--tertiary); background: color-mix(in srgb, var(--chart) 7%, transparent); }

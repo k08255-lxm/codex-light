@@ -103,6 +103,8 @@ test('turn usage is scoped to exact turn IDs, separates the context snapshot and
  const request={threadId:THREAD,turnIds:['next','missing','t','next']}, {turns}=service.turnUsage(request);
  assert.deepEqual(turns.map(row=>[row.turnId,row.tokens.totalTokens,row.context.used]),[['next',15,9],['t',120,19]]);
  assert.equal(turns[1].estimatedCost.complete,true);
+ assert.ok(Math.abs(turns[1].estimatedCost.usd-(60*2+40+20*4)/1e6)<1e-12);
+ assert.equal(service.query({detailLevel:'request'}).details.data.find(row=>row.kind==='request'&&row.turnId==='t').estimatedCost.usd,null);
  assert.ok(!turns.some(row=>Object.hasOwn(row,'account')||Object.hasOwn(row,'cwd')));
  assert.deepEqual(service.turnUsage({...request,threadId:'other'}),{turns:[]});
  assert.throws(()=>service.turnUsage({...request,turnIds:Array(101).fill('t')}));
@@ -206,9 +208,9 @@ test('session speed pairs native token counts with the same message and never pe
  event('item/completed',{item:{id:'b',type:'commandExecution',durationMs:400}});
  event('turn/completed',{turn:{id:'t',status:'completed'}});
  const result=service.sessionSpeed(THREAD,{ttftMs:20,partial:true});
- assert.deepEqual(result,{replyMs:250,toolMs:400,tps:100,ttftMs:20,partialHistory:true,turnTps:null});
+ assert.deepEqual(result,{replyMs:250,toolMs:400,tps:200,ttftMs:20,partialHistory:true,turnTps:null});
  await service.close();
  const reopened=fixture({root}).service;await reopened.load();
- assert.equal(reopened.sessionSpeed(THREAD).tps,100);
+ assert.equal(reopened.sessionSpeed(THREAD).tps,200);
  assert.equal(reopened.sessionSpeed('other').tps,null);await reopened.close();
 });

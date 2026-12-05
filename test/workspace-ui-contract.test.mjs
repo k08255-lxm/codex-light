@@ -8,9 +8,9 @@ test('unrelated unknown operations leave chat available',()=>{
  const pendingMutations={storageError:null};let records=[];const nodes=new Map();const $=id=>{if(!nodes.has(id))nodes.set(id,{value:'draft'});return nodes.get(id);};
  const scopedPending=(scope,options)=>pendingForScope(records,scope,options);
  const sessionDefaults=new SessionDefaultsBridge(async()=>({}));
- const availability=new Function('state','pendingMutations','chatPendingRecords','sendAvailability','$','attachmentDraft','fileAttachmentDraft',
+ const availability=new Function('state','pendingMutations','chatPendingRecords','sendAvailability','hasDraft',
   'draftModelChoice','modelCatalogLoading','sessionDefaults',`${functionSource('currentSendAvailability','updateControls')};return currentSendAvailability;`)(
-  state,pendingMutations,()=>scopedPending('chat',{threadId:state.thread?.id}),sendAvailability,$,{values:()=>[]},{values:()=>[]},
+  state,pendingMutations,()=>scopedPending('chat',{threadId:state.thread?.id}),sendAvailability,()=>!!$('prompt').value.trim(),
   {model:'',effort:'high'},false,sessionDefaults);
  for(const method of ['runtime/upgrade','git/apply','plugin/apply','config/apply','account/start','remoteControl/enable','turn/interrupt','thread/name/set','thread/archive','thread/fork']){
   records=[{method,threadId:'current',status:'unknown'}];assert.equal(availability().disabled,false,method);

@@ -1,8 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {TitleSummaryService,localTitleFromText} from '../src/title-summary.mjs';
+import {encodeAnnotationMessage} from '../public/annotation-message.js';
 
 const tick=()=>new Promise(resolve=>setTimeout(resolve,2));
+test('first-turn fallback and model title input see the annotation request even after a long quote',async()=>{
+ const h=fixture();await h.service.configure({enabled:true,model:'synthetic'});
+ const wire=encodeAnnotationMessage('解释这一行',[{id:'ref',text:'长'.repeat(5000),note:'为什么'}]);
+ await h.first(wire);await h.service.queue;
+ assert.equal(h.calls.find(row=>row.method==='thread/name/set').params.name,'解释这一行');
+ const modelInput=h.calls.find(row=>row.method==='turn/start').params.input[0].text;
+ assert.match(modelInput,/解释这一行/);assert.doesNotMatch(modelInput,/Response annotations|长长/);
+ await h.service.close();
+});
 async function until(check){for(let i=0;i<200;i++){if(check())return;await tick();}assert.fail('synthetic title job did not settle');}
 function fixture({output='{"title":"模型标题"}',fail=false,hold=false,timeoutMs=1000}={}){
  const calls=[],events=[],names=new Map();let service;

@@ -334,6 +334,12 @@ dialog::backdrop { background: var(--overlay); }
 .markdown-body hr { border: 0; border-top: 1px solid var(--border); margin: 20px 0; }
 .markdown-body :not(pre)>code { font-size: .84em; background: var(--inline-code); padding: .1em .35em; border-radius: 4px; overflow-wrap: anywhere; }
 .markdown-body a { overflow-wrap: anywhere; }
+.md-github-link::before {
+  content: ''; display: inline-block; width: 1em; height: 1em;
+  margin-inline-end: .25em; vertical-align: -.125em; background: currentColor;
+  -webkit-mask: url('/vendor/primer-octicons/mark-github-16.svg') center / contain no-repeat;
+  mask: url('/vendor/primer-octicons/mark-github-16.svg') center / contain no-repeat;
+}
 /* Local file references: look like links, act as a copy control, never navigate. */
 .md-file-link { display: inline; padding: 0; margin: 0; border-radius: 3px; font: inherit; color: var(--link); background: none; text-align: inherit; text-decoration: underline; text-decoration-style: dotted; text-decoration-thickness: from-font; text-underline-offset: 3px; overflow-wrap: anywhere; cursor: pointer; }
 .md-file-link:not(:disabled):active { background-color: var(--inline-code); }

@@ -6,6 +6,8 @@ import { outcomeFromError } from '../submissions.js';
 import { reasoningParameter } from '../reasoning.js';
 import { OptimisticMessages } from './optimistic-messages.js';
 import { fileAttachmentCard } from '../attachments.js';
+import {encodeAnnotationMessage,readAnnotationMessage,replaceAnnotationPrompt,annotationChips} from './annotation-records.js';
+import {annotationSummary} from '../annotation-message.js';
 
 /**
  * Ports (explicit dependencies, grouped by responsibility):
@@ -17,7 +19,7 @@ import { fileAttachmentCard } from '../attachments.js';
  */
 export function createComposer({ document, session, drafts, ledger, thread, view }) {
   const { state, followUps, sessionFor, sessionControls, effectiveModel } = session;
-  const { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, clearSubmittedDraft, renderAttachments, autosizePrompt } = drafts;
+  const { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, clearSubmittedDraft, renderAttachments, autosizePrompt, selections } = drafts;
   const { performMutation, pendingMutations, scopedPending, currentSendAvailability, renderPendingMutations } = ledger;
   const { restoreThreadReasoning, loadThreads, syncStatus, resetThreadDsh, rememberThread, recordSubmission } = thread;
   const { $, el, notice, activity, confirm, openImage, updateControls, renderMessages, scheduleRender, scrollBottom, renderContext, openInlineCwd } = view;
@@ -27,11 +29,17 @@ export function createComposer({ document, session, drafts, ledger, thread, view
   function beginOptimistic(draft,method='turn/start',retryId=null){
     const items=state.store.values();
     const row=optimistic.begin({threadId:state.thread?.id||null,generation:state.openGeneration,...draft,method,afterItemId:items.at(-1)?.id??null,beforeIds:items.filter(x=>x.type==='userMessage'&&!x._local).map(x=>x.id)});
+    row.prompt=draft.prompt;row.references=draft.references;
+    if(draft.references.length)selections.consume(draft.references);
     if(retryId)optimistic.remove(retryId);
     $('prompt').value='';autosizePrompt();renderOptimistic();scrollBottom();return row;
   }
   function restoreUnsentText(row){
-    if(row.status==='notExecuted'&&state.openGeneration===row.generation&&(state.thread?.id||null)===row.threadId&&!$('prompt').value) { $('prompt').value=row.text;autosizePrompt(); }
+    if(row.status==='notExecuted'&&state.openGeneration===row.generation&&(state.thread?.id||null)===row.threadId){
+      if(!$('prompt').value)$('prompt').value=row.prompt??row.text;
+      if(row.references?.length)selections.restore(row.references);
+      autosizePrompt();
+    }
   }
   function resolveOptimistic(marker,response,decision){
     optimistic.resolve(marker.requestId,decision,response?.result,response?.error||'');
@@ -44,14 +52,18 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     const current=draftSnapshot();
     const sameIds=(a,b)=>a.length===b.length&&a.every((x,i)=>x.id===b[i].id);
     if(current.text&&current.text!==row.text||!sameIds(current.images,row.images)||!sameIds(current.files,row.files)) {notice('草稿或附件已改变，请检查输入框后手动发送。原消息未重发。');return;}
-    $('prompt').value=row.text;autosizePrompt();send('auto',row.id);
+    $('prompt').value=row.prompt??row.text;if(row.references?.length)selections.restore(row.references);
+    autosizePrompt();send('auto',row.id);
   }
   function renderOptimistic(){
     optimistic.reconcile(state.thread?.id||null,state.store.values());
     const rows=optimistic.visible(state.thread?.id||null,state.openGeneration).filter(row=>row.status!=='accepted'||!row.turnId);const fragment=document.createDocumentFragment();
     for(const row of rows){
       const article=el('article','message userMessage optimistic-message');article.dataset.submission=row.id;article.dataset.status=row.status;
-      const body=el('div','message-text');if(row.text)body.append(el('div','message-bubble',row.text));
+      const body=el('div','message-text');
+      const message=readAnnotationMessage(row.text);
+      if(message.records.length)body.append(annotationChips(document,message.records));
+      if(message.text)body.append(el('div','message-bubble',message.text));
       const names=row.images.map(x=>x.name||'图片');if(names.length)body.append(el('div','optimistic-attachments',names.join(' · ')));
       if(row.files.length){const cards=el('div','message-media message-files');for(const file of row.files)cards.append(fileAttachmentCard(document,file));body.append(cards);}
       const labels={sending:'正在发送…',accepted:'已发送，正在同步…',notExecuted:'未发送',failed:'发送失败',unknown:'结果待确认，请勿重复发送'};
@@ -66,9 +78,10 @@ export function createComposer({ document, session, drafts, ledger, thread, view
   }
   // ---------- Composer: send, steer, queue ----------
   function draftSnapshot() {
-    return { text: $('prompt').value.trim(), images: attachmentDraft.values(), files: fileAttachmentDraft.values() };
+    const prompt=$('prompt').value.trim(),references=selections?.entries()||[];
+    return {text:references.length?encodeAnnotationMessage(prompt,references):prompt,prompt,references, images: attachmentDraft.values(), files: fileAttachmentDraft.values() };
   }
-  function hasDraft() { const d = draftSnapshot(); return !!(d.text || d.images.length || d.files.length); }
+  function hasDraft() { return !!($('prompt').value.trim()||selections?.entries().length||attachmentDraft.values().length||fileAttachmentDraft.values().length); }
   function threadBusy(threadId) {
     if (!threadId) return false;
     return (threadId === state.thread?.id && state.busy) || state.activeTurns.has(threadId) || !!sessionFor(threadId)?.activeTurnId;
@@ -89,11 +102,17 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     const selectedModel = effectiveModel ? effectiveModel().model : state.models.find(model => model.model === $('model').value);
     return images.length && Array.isArray(selectedModel?.inputModalities) && !selectedModel.inputModalities.includes('image') ? '所选模型未声明图片输入能力。请选择支持图片的模型，或移除附件。' : '';
   }
+  function tooLong(draft){
+    if(draft.references.length && draft.text.length>$('prompt').maxLength){
+      notice('选文、批注和消息合计超过长度限制，请缩短后发送。',true);return true;
+    }
+    return false;
+  }
   async function send(mode = 'auto', retryId = null) {
     if(state.sending)return;
     if (state.busy && state.thread && mode !== 'start') return mode === 'queue' ? queueDraft() : steerDraft(retryId);
     const availability=currentSendAvailability();if(availability.disabled){notice(availability.reason);if(availability.action==='cwd')openInlineCwd();else if(availability.action==='pending')$('pending-submissions').scrollIntoView({block:'nearest'});return;}
-    const draft = draftSnapshot(); if (!draft.text && !draft.images.length && !draft.files.length) return;
+    const draft = draftSnapshot(); if (tooLong(draft) || (!draft.text && !draft.images.length && !draft.files.length)) return;
     const capability = imageCapabilityError(draft.images); if (capability) { notice(capability, true); return; }
     const consentThread=state.thread?.id, consentTurn=state.turnId, consentServer=state.serverInstance, consentGeneration=state.openGeneration;
     const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.openGeneration!==consentGeneration || state.sending || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
@@ -108,13 +127,13 @@ export function createComposer({ document, session, drafts, ledger, thread, view
         Object.assign(params,sessionControls.params(submission.controls,'thread'));
         const result = await performMutation('thread/start', params,{permissionMode:sessionControls.mode(),onRequest:envelope=>optimistic.patch(optimisticRow.id,{requestId:envelope.requestId,method:'thread/start'})}); optimistic.patch(optimisticRow.id,{threadId:result.thread.id});if (generation !== state.openGeneration) { optimistic.patch(optimisticRow.id,{status:'notExecuted',error:'已切换对话，消息未发送。'});renderOptimistic();notice('新对话已创建；你已切换页面，因此消息未继续发送。'); return; }
         sessionControls.adopt(result.thread.id);
-        state.thread = result.thread; restoreThreadReasoning(result, submission.effort); resetThreadDsh(state.thread.id); $('thread-title').textContent = submission.text.slice(0, 55) || '附件对话'; $('welcome').classList.add('hidden'); renderContext();
+        state.thread = result.thread; restoreThreadReasoning(result, submission.effort); resetThreadDsh(state.thread.id); $('thread-title').textContent = annotationSummary(submission.text).slice(0, 55) || '附件对话'; $('welcome').classList.add('hidden'); renderContext();
       }
       const submittedThread = state.thread;
       const params = { threadId: submittedThread.id, cwd: submission.cwd || submittedThread.cwd, input: [{ type: 'text', text: submission.text }] }; if (submission.model) params.model = submission.model; if (submission.effort) params.effort = submission.effort;
       Object.assign(params,sessionControls.params(submission.controls,'turn'));
       const result = await performMutation('turn/start', params, { attachmentIds: submission.attachmentIds, fileAttachmentIds:submission.fileAttachmentIds, confirmedFileAttachmentIds:submission.confirmedFileAttachmentIds,onRequest:envelope=>optimistic.patch(optimisticRow.id,{requestId:envelope.requestId,method:'turn/start'}) });
-      rememberThread({ ...submittedThread, preview: submission.text.slice(0, 55) || submittedThread.preview }, result.submittedAt);
+      rememberThread({ ...submittedThread, preview: annotationSummary(submission.text).slice(0, 55) || submittedThread.preview }, result.submittedAt);
       if(result.activityWarning)notice(result.activityWarning,true);
       optimistic.patch(optimisticRow.id,{status:'accepted',turnId:result.turn?.id});renderOptimistic();
       clearSubmittedDraft({ preserveText:true, method: 'turn/start', params, attachmentIds: submission.attachmentIds, fileAttachmentIds:submission.fileAttachmentIds });
@@ -144,7 +163,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
   /** Adds guidance to the running turn. Clears the draft only after the bridge confirms. */
   async function steerDraft(retryId=null) {
     if (!runningInputAvailable()) { notice('当前任务状态未确认，暂不能立即补充。可排队，或等待任务结束。'); return; }
-    const draft = draftSnapshot(); if (!draft.text && !draft.images.length && !draft.files.length) return;
+    const draft = draftSnapshot(); if (tooLong(draft) || (!draft.text && !draft.images.length && !draft.files.length)) return;
     const capability = imageCapabilityError(draft.images); if (capability) { notice(capability, true); return; }
     const consentThread=state.thread?.id, consentTurn=state.turnId, consentServer=state.serverInstance;
     const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.sending || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
@@ -170,12 +189,13 @@ export function createComposer({ document, session, drafts, ledger, thread, view
   /** Moves the draft into this thread's ordered queue. Nothing is sent yet. */
   async function queueDraft() {
     if (!state.thread || state.sending || pendingMutations.storageError || scopedPending('chat',{threadId:state.thread.id}).length) return;
-    const draft = draftSnapshot(); if (!draft.text && !draft.images.length && !draft.files.length) return;
+    const draft = draftSnapshot(); if (tooLong(draft) || (!draft.text && !draft.images.length && !draft.files.length)) return;
     const capability = imageCapabilityError(draft.images); if (capability) { notice(capability, true); return; }
     const consentThread=state.thread?.id, consentTurn=state.turnId, consentServer=state.serverInstance;
     const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.sending || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
     try {
       const item = followUps.add(state.thread.id, { controls:sessionControls.snapshot(), text: draft.text, images: draft.images, files: draft.files, confirmedFileAttachmentIds: confirmed, cwd: state.thread.cwd || state.cwd, model: $('model').value, effort: reasoningParameter(state.reasoning) });
+      if(draft.references.length)selections.consume(draft.references);
       // Ownership of attachments and their previews moves to the queued item.
       for (const image of draft.images) { const url = attachmentPreviews.get(image.id); if (url) queuedPreviews.set(image.id, url); attachmentPreviews.delete(image.id); attachmentDraft.remove(image.id); }
       for (const file of draft.files) fileAttachmentDraft.remove(file.id);
@@ -226,7 +246,9 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     const list = el('ol', 'queue-list');
     for (const row of rows) {
       const li = el('li', 'queue-item'); li.dataset.status = row.status;
-      const body = el('div', 'queue-text', row.text || '（仅附件）');
+      const message=readAnnotationMessage(row.text);
+      const body = el('div', 'queue-text', message.text || (message.records.length?'':'（仅附件）'));
+      if(message.records.length)body.prepend(annotationChips(document,message.records));
       const meta = [];
       if (row.images.length) meta.push(`${row.images.length} 张图片`);
       if (row.files.length) meta.push(`${row.files.length} 个文件`);
@@ -250,10 +272,17 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     host.replaceChildren(head, list);
   }
   function editQueued(threadId, row, li) {
-    const area = el('textarea', 'queue-edit'); area.value = row.text; area.rows = 2; area.setAttribute('aria-label', '编辑排队消息');
+    const area = el('textarea', 'queue-edit'); area.value = readAnnotationMessage(row.text).text; area.rows = 2; area.setAttribute('aria-label', '编辑排队消息');
     const save = el('button', 'queue-action', '保存'); save.type = 'button';
     const cancel = el('button', 'queue-action', '取消'); cancel.type = 'button';
-    const finish = keep => { if (keep) followUps.update(threadId, row.id, { text: area.value.trim(), status: row.status === 'unknown' ? 'unknown' : row.status === 'failed' ? 'failed' : 'queued' }); renderQueue(); };
+    const finish = keep => {
+      if(keep){
+        const text=replaceAnnotationPrompt(row.text,area.value.trim());
+        if(text.length>$('prompt').maxLength){notice('选文、批注和消息合计超过长度限制。',true);return;}
+        followUps.update(threadId,row.id,{text,status:row.status==='unknown'?'unknown':row.status==='failed'?'failed':'queued'});
+      }
+      renderQueue();
+    };
     save.addEventListener('click', () => finish(true)); cancel.addEventListener('click', () => finish(false));
     area.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); finish(false); } else if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); finish(true); } });
     const actions = el('div', 'queue-item-actions'); actions.append(save, cancel);

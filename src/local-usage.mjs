@@ -7,6 +7,14 @@ const counters = obj => Object.fromEntries(Object.entries(fields).map(([key, wir
 const uuid = s => typeof s === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s) ? s.toLowerCase() : null;
 const MAX_RECORDS = 100000;
 export const MAX_RECOVERY_LOG_BYTES=64*1024*1024;
+export function replyTiming(event,threadId,seen){
+  if(event?.type!=='item_completed'||event.thread_id!==threadId||event.item?.type!=='AgentMessage')return null;
+  const turnId=string(event.turn_id),item=string(event.item.id),count=number(event.content_token_count);
+  const start=number(event.started_at_ms),end=number(event.completed_at_ms),key=JSON.stringify([turnId,item]);
+  if(!turnId||!item||count===null||start===null||end===null||end<=start||seen.has(key))return null;
+  seen.add(key);
+  return {turnId,decodeTokens:count,decodeMs:end-start};
+}
 // Decode a bounded native log one line at a time, so conversation text and
 // attachments from earlier lines are not retained while extracting counters.
 function* byteLines(bytes){
@@ -35,10 +43,12 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
   };
   let threadId = null, model = null, provider = null, turnId = null, baseline = null, snapshot = null, blocked = false, identityBlocked = false, metadataSeen = false;
   let ownSubagent=false,subagentRootTime=null,awaitingOwnerSettings=false,settingsModel=null;
-  let childFile=false,invalidReceipt=false;
+  let childFile=false,guardianParent=null,invalidReceipt=false,pendingResponse=null;
+  let firstResponseRecord=Infinity;
+  const compactedResponses=new Set();
   const scopedReceipts=new Map();
   let settingsTier=null,turnTier=null,inFlightTier;
-  const turns=new Map(),coverageStarts=new Set(),coverageGaps=new Set();
+  const turns=new Map(),coverageStarts=new Set(),coverageGaps=new Set(),timedReplies=new Set();
   const instant=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():null;
   const turn=id=>{if(!string(id))return null;let row=turns.get(id);if(!row){row={turnId:id,model:null,provider,startedAt:null,completedAt:null,status:'unknown'};turns.set(id,row);}return row;};
   let firstTimestamp = null, lastTimestamp = null, tokenEvents = 0, duplicateEvents = 0;
@@ -56,19 +66,24 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
     const payload = row.payload;
     // Newer engines record the model response and its exact owning thread.
     // Parent records copied into a child rollout retain the original owner.
-    if(childFile && row.type==='token_usage_record'){
+    if(row.type==='compacted' && string(payload?.compaction_response_id))compactedResponses.add(payload.compaction_response_id);
+    if(row.type==='token_usage_record'){
+      pendingResponse=null;
+      if(!payload || !threadId)continue;
       if(payload?.thread_id!==threadId || payload?.usage?.total_tokens===0)continue;
       const response=string(payload.response_id),ownerTurn=string(payload.turn_id);
-      const receipt=requestReceipt({threadId,turnId:ownerTurn,endTokens:number(payload.thread_token_usage?.total_tokens),timestamp:row.timestamp,
-        tokens:counters(payload.usage),model:string(payload.model)||turns.get(ownerTurn)?.model||null,provider,
-        serviceTier:recordedTier(payload,payload.usage)??(ownerTurn===turnId?turnTier:null)});
+      const receipt=requestReceipt({threadId,turnId:ownerTurn,responseId:response,endTokens:number(payload.thread_token_usage?.total_tokens),timestamp:row.timestamp,
+        tokens:usageCounters(payload.usage),model:string(payload.model)||turns.get(ownerTurn)?.model||null,provider,
+        ...(guardianParent && guardianParent===payload.session_id && {rootThreadId:guardianParent,rootTurnId:uuid(payload.root_turn_id)}),
+        serviceTier:recordedTier(payload,payload.usage)??(ownerTurn===turnId?inFlightTier??turnTier:null)});
       if(!response||!ownerTurn||!receipt){invalidReceipt=true;continue;}
       if(scopedReceipts.has(response)){
         const prior=scopedReceipts.get(response);
         if(!prior||prior.turnId!==ownerTurn||prior.endTokens!==receipt.endTokens||JSON.stringify(prior.tokens)!==JSON.stringify(receipt.tokens)){
           scopedReceipts.set(response,null);invalidReceipt=true;
         }
-      }else scopedReceipts.set(response,receipt);
+      }else {scopedReceipts.set(response,receipt);firstResponseRecord=Math.min(firstResponseRecord,i+1);}
+      pendingResponse=scopedReceipts.get(response);
       continue;
     }
     // Forks can embed a complete parent transcript (even its session_meta). Only
@@ -79,7 +94,10 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
     }
     if (row.type === 'session_meta') {
       const id = uuid(payload?.id);
-      if(!metadataSeen)childFile=Boolean(uuid(payload?.parent_thread_id)||uuid(payload?.source?.subagent?.thread_spawn?.parent_thread_id));
+      if(!metadataSeen){
+        childFile=Boolean(uuid(payload?.parent_thread_id)||uuid(payload?.source?.subagent?.thread_spawn?.parent_thread_id));
+        if(payload?.source?.subagent?.other==='guardian')guardianParent=uuid(payload.parent_thread_id);
+      }
       if (metadataSeen) { diagnose('repeated-session-meta',i+1); blocked = true; identityBlocked = true; }
       metadataSeen = true;declaredVersion = string(payload?.cli_version);
       provider=typeof payload?.model_provider==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(payload.model_provider)?payload.model_provider:null;
@@ -113,6 +131,14 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
       continue;
     }
     if (row.type !== 'event_msg') continue; // Chat/tool payloads deliberately never retained.
+    if(payload?.type==='item_completed'){
+      const sample=replyTiming(payload,threadId,timedReplies);
+      if(sample){
+        const speed=turn(sample.turnId).speed??={decodeMs:0,decodeTokens:0};
+        speed.decodeMs+=sample.decodeMs;speed.decodeTokens+=sample.decodeTokens;
+      }
+      continue;
+    }
     if (payload?.type === 'thread_settings_applied') {
       if(payload.thread_id&&payload.thread_id!==threadId)continue;
       model=string(payload.thread_settings?.model);
@@ -141,6 +167,14 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
     if(payload.info==null&&!seen.size&&!baseline)continue;
     if (!total || typeof total !== 'object' || Array.isArray(total)) { diagnose('missing-cumulative-total',i+1);if(turnId)coverageGaps.add(turnId); baseline = null; continue; }
     const current = usageCounters(total), timestamp = string(row.timestamp);
+    // The live counter omits compaction, so its endpoint can differ from the
+    // response ledger for every subsequent request. Pair only the matching
+    // adjacent notification, using its own turn and all reported counters.
+    if(pendingResponse && pendingResponse.turnId===turnId && current.totalTokens!==null &&
+        JSON.stringify(pendingResponse.tokens)===JSON.stringify(usageCounters(payload.info?.last_token_usage))){
+      pendingResponse.liveEndTokens=current.totalTokens;
+    }
+    pendingResponse=null;
     if(declaredVersion==='0.157.1'&&!Object.hasOwn(total,'cache_write_input_tokens'))diagnose('declared-version-cache-write-default',i+1);
     if (firstTimestamp === null) firstTimestamp = timestamp;
     lastTimestamp = timestamp;
@@ -194,10 +228,10 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
   if (!metadataSeen) diagnose('session-meta-missing',0);
   if(awaitingOwnerSettings){diagnose('parent-baseline-unresolved',0);blocked=true;}
   let receiptCoverage;
-  if(childFile && scopedReceipts.size && !identityBlocked && !counts.has('excluded-non-codex-source')){
+  if(scopedReceipts.size && !identityBlocked && !counts.has('excluded-non-codex-source')){
     // Select one metering source. A token_count next to the response record
     // describes the same model call and must never be added a second time.
-    requests.length=0;increments.length=0;
+    const native=[];
     let through=0;
     receiptCoverage=!invalidReceipt&&!counts.has('record-limit')&&!counts.has('invalid-json')&&!counts.has('incomplete-tail');
     for(const receipt of [...scopedReceipts.values()].filter(Boolean).sort((a,b)=>a.endTokens-b.endTokens)){
@@ -205,11 +239,34 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
       if(start!==through)receiptCoverage=false;
       if(start<through)continue;
       through=receipt.endTokens;
+      native.push(receipt);
+    }
+    const paired=new Set(native.map(r=>r.liveEndTokens));
+    const prefix=increments.filter(r=>r.record<firstResponseRecord);
+    const prefixEnds=new Set(prefix.map(r=>r.endTokens));
+    if(childFile || requests.every(r=>paired.has(r.endTokens)||prefixEnds.has(r.endTokens))){
+      const oldRequests=childFile?[]:requests.filter(r=>prefixEnds.has(r.endTokens)&&!paired.has(r.endTokens));
+      requests.length=0;increments.length=0;
+      if(!childFile&&prefix.length){requests.push(...oldRequests);for(const increment of prefix)increments.push(increment);receiptCoverage=false;}
+      blocked=!native.length&&!increments.length;
+    }else{
+      // A rollout resumed by a newer engine can contain a legacy-only prefix.
+      // Retain its observed differences and add only separately proven calls.
+      receiptCoverage=false;
+    }
+    const keepLegacy=requests.some(r=>!prefixEnds.has(r.endTokens));
+    for(const receipt of native){
+      if(keepLegacy && !compactedResponses.has(receipt.responseId))continue;
+      if(keepLegacy && receipt.liveEndTokens!=null && requests.some(r=>r.endTokens===receipt.liveEndTokens))continue;
       requests.push(receipt);
       increments.push({...receipt,kind:'observed-model-response',modelAttribution:receipt.model?'observed-context':'unknown'});
     }
-    blocked=!requests.length;
-    if(receiptCoverage)for(const receipt of requests){coverageStarts.add(receipt.turnId);coverageGaps.delete(receipt.turnId);}
+    if(receiptCoverage){
+      for(const receipt of native){coverageStarts.add(receipt.turnId);coverageGaps.delete(receipt.turnId);}
+      // These diagnostics described the discarded legacy counter, not the verified receipts.
+      for(const code of ['parent-baseline-unresolved','initial-baseline-unattributed','increment-deferred'])counts.delete(code);
+      for(let j=diagnostics.length-1;j>=0;j--)if(!counts.has(diagnostics[j].code))diagnostics.splice(j,1);
+    }
   }
   // Ambiguity discovered late invalidates attribution for the whole supplied timeline.
   if (blocked && increments.length) { diagnose('timeline-attribution-deferred',0); increments.length = 0; }

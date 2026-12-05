@@ -1,5 +1,6 @@
 // Adapted from DeepSeek Harness TurnNavigator and turn-navigation (MIT).
 import { browserCompletionTitle } from './browser-activity.js';
+import {annotationSummary} from '../annotation-message.js';
 export function compactTimelineMedia(doc) {
   const query = doc.documentElement.dataset.mobileShell === 'android'
     ? 'all' : '(max-width:760px), (pointer:coarse) and (max-height:600px)';
@@ -141,7 +142,7 @@ export function mountTurnTimeline(rail, scroller, host, {jumpTo}) {
       const prompt = turn.segments[0]?.user;
       if (entry._prompt !== prompt || entry.dataset.index !== String(index)) {
         entry._prompt = prompt; entry.dataset.index = String(index);
-        entry.dataset.prompt=excerpt((prompt?.content||[]).filter(part=>part?.type==='text').map(part=>part.text),50);
+        entry.dataset.prompt=excerpt((prompt?.content||[]).filter(part=>part?.type==='text').map(part=>annotationSummary(part.text)),50);
         entry.setAttribute('aria-label','跳转到第 '+(index+1)+' 轮');
       }
       if (marks.children[index] !== entry) marks.insertBefore(entry, marks.children[index] || null);

@@ -21,6 +21,7 @@ export class MiniNode {
   get firstChild() { return this.children[0] || null; }
   get childNodes() { return this.children; }
   get firstElementChild() { return this.children[0] || null; }
+  get lastElementChild() { return this.children.at(-1) || null; }
   get childElementCount() { return this.children.length; }
   get isConnected() { return this.ownerDocument.body?.contains(this) || this===this.ownerDocument.documentElement; }
   get value() { return this._value!==undefined?this._value:this.tag==='select'?this.options[0]?.value||'':''; }

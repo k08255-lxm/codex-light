@@ -14,18 +14,16 @@ export function mountSessionSpeed(document,read){
   let threadId=null,value=null,pending=null,queued=null,timer=null,problem='';
   const popover=mountStatPopover(button,panel,{onOpen:()=>refresh()});
   function draw(){
-    const label=value?.tps!=null?speed(value.tps):value?.turnTps!=null?'均速 '+speed(value.turnTps):'会话速度';
+    const label=value?.tps!=null?speed(value.tps):'会话速度';
     get('speed-label').textContent=label;
     button.setAttribute('aria-label',label==='会话速度'?label:label+'，查看会话速度');
     get('speed-reply').textContent=duration(value?.replyMs);
     get('speed-tools').textContent=duration(value?.toolMs);
     get('speed-ttft').textContent=duration(value?.ttftMs);
     get('speed-tps').textContent=speed(value?.tps);
-    get('speed-turn').textContent=speed(value?.turnTps);
-    get('speed-turn-row').hidden=value?.tps!=null||value?.turnTps==null;
-    const known=value&&['replyMs','toolMs','ttftMs','tps','turnTps'].some(k=>value[k]!=null);
+    const known=value&&['replyMs','toolMs','ttftMs','tps'].some(k=>value[k]!=null);
     get('speed-status').textContent=problem||(pending&&!known?'正在读取…':!known?'此对话暂无速度记录。':
-      value.tps!=null?'TPS 按已报告的输出 token 和首段至消息结束的用时估算。':value.turnTps!=null?'整轮均速包含工具和等待时间。':'按有记录的时段统计。')+
+      value.tps!=null?'输出速度按可见回复的 token 数和输出时长计算。':'暂无可见回复的输出速度样本。')+
       (value?.partialHistory&&value.ttftMs!=null?' TTFT 取最近可读取的记录。':'')+
       (value?.replyMs!=null||value?.toolMs!=null?' 用时只累计本会话已完成且有计时的步骤，并行步骤分别累计。本轮经过时间见「正在工作」。':'');
   }

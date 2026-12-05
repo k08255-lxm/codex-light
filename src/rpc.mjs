@@ -29,12 +29,14 @@ export class RpcClient extends EventEmitter {
   }
   // Older engines may silently ignore unknown fork parameters. Check this executable's
   // protocol once before sending a mutation that could otherwise copy later turns.
-  async supportsTurnFork(toEnginePath = value => value) {
+  async supportsTurnFork(toEnginePath = value => value, field = 'lastTurnId') {
     if (!this.forkSchema) this.forkSchema = this.readTurnForkSchema(toEnginePath).catch(error => {
       this.forkSchema = null;
       throw error;
     });
-    return this.forkSchema;
+    const properties=await this.forkSchema;
+    const type=properties?.[field]?.type,expected=field==='ephemeral'?'boolean':'string';
+    return type===expected||(Array.isArray(type)&&type.includes(expected));
   }
   async readTurnForkSchema(toEnginePath) {
     const index = this.args.lastIndexOf('app-server');
@@ -44,8 +46,7 @@ export class RpcClient extends EventEmitter {
       const args = [...this.args.slice(0,index),'app-server','generate-json-schema','--experimental','--out',await toEnginePath(dir)];
       await promisify(execFile)(this.command,args,{cwd:this.cwd,env:this.env,windowsHide:true,timeout:15000,maxBuffer:256*1024});
       const schema = JSON.parse(await readFile(path.join(dir,'v2','ThreadForkParams.json'),'utf8'));
-      const type = schema.properties?.lastTurnId?.type;
-      return type === 'string' || (Array.isArray(type) && type.includes('string'));
+      return schema.properties;
     } catch (error) {
       if (error.code === 'ENOENT') return false;
       throw Object.assign(new Error('无法读取当前引擎的分支协议，请检查引擎后重试。'),{code:'FORK_SCHEMA_UNAVAILABLE',outcome:'notExecuted'});

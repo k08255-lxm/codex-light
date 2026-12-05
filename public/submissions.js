@@ -4,6 +4,7 @@ const METHODS = new Set(['thread/start', 'turn/start', 'turn/steer', 'thread/com
 METHODS.add('account/rateLimitResetCredit/consume');
 METHODS.add('skills/config/write');
 METHODS.add('turn/settings/update');
+METHODS.add('sideChat/start');METHODS.add('sideChat/send');
 METHODS.add('app-update/download');METHODS.add('app-update/install');
 const ATTACHMENT_METHODS = new Set(['turn/start', 'turn/steer']);
 const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;

@@ -55,6 +55,20 @@ test('only credential-free absolute HTTP(S) URLs become links', () => {
  const nodes = walk(renderMarkdown(document, '[safe](https://example.com) [unsafe](javascript:alert(1))'));
  const a = nodes.find(x => x.tag === 'a'); assert.equal(a.href, 'https://example.com/'); assert.equal(a.rel, 'noopener noreferrer'); assert.equal(a.target, '_blank'); assert.equal(nodes.filter(x => x.tag === 'a').length, 1);
 });
+test('GitHub link marks follow the destination host and preserve the visible link label', () => {
+ const source = '[**仓库**](HTTPS://GitHub.com/owner/repo) <http://gist.github.com/snippet> '
+   + '[文档](https://docs.github.com./en) [GitHub](https://github.com.example.com) '
+   + '[相似域名](https://notgithub.com) [项目站点](https://example.github.io) '
+   + '[跳转](https://example.org/?target=github.com) [凭据](https://github.com@example.org) '
+   + '[本地](README.md) `<https://github.com/code>`';
+ const links = walk(renderMarkdown(document, source)).filter(node => node.tag === 'a');
+ assert.deepEqual(links.filter(link => link.className === 'md-github-link').map(link => [link.textContent, link.href]), [
+   ['仓库', 'https://github.com/owner/repo'], ['http://gist.github.com/snippet', 'http://gist.github.com/snippet'],
+   ['文档', 'https://docs.github.com./en'],
+ ]);
+ assert.equal(links.length, 7);
+ assert.deepEqual(links[0].children.map(node => node.tag), ['strong']);
+});
 test('local image Markdown uses the preview button and external image sources remain inert', () => {
  const nodes = walk(renderMarkdown(document, '![截图](</C:/图%20片.PNG>) ![](C:/目录/B.png) ![远程](//other.test/a.png) ![远程](file://other.test/f/a.png) ![外部](https://other.test/a.png)'));
  assert.deepEqual(nodes.filter(node => node.tag === 'button').map(node => [node.textContent,node.attributes['data-path'],node.attributes['data-preview-image']]),[

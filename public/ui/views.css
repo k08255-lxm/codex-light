@@ -403,7 +403,7 @@
 @media (pointer: coarse) { .dshcfg-pick { min-height: 44px; } }
 /* Unified subagent inspector: the panel owns scrolling; rows and details never nest scrollers. */
 .agent-inspector{min-width:0}
-.agent-list-toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;color:var(--secondary);font-size:.8125rem}
+.inspector-head #details-title{margin-right:auto}
 .agent-inspector-content{min-width:0}
 .agent-row{display:flex;align-items:center;gap:9px;width:100%;padding:10px 4px;text-align:left;border:0;border-bottom:1px solid var(--border);background:transparent;color:inherit;cursor:pointer;border-radius:0}
 .agent-avatar{width:24px;height:24px;flex:0 0 24px}
@@ -421,7 +421,6 @@
 .agent-detail-toolbar .agent-state{padding-inline:5px}
 .inspector.agent-detail-mode:has(#dsh-panel:not(.hidden))>.inspector-head{display:none}
 .agent-detail-mode #dsh-panel{padding:0}
-.agent-detail-mode #dsh-panel .agent-list-toolbar{display:none}
 .agent-detail-mode .agent-detail-content{padding:12px}
 .agent-model-meta{display:block;font-size:.75rem;line-height:1.5;color:var(--tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
 .agent-detail-content>.agent-model-meta{margin-bottom:12px}

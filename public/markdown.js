@@ -95,7 +95,7 @@ function angledPath(value, context) {
 }
 // Link destinations allow one level of balanced parentheses, e.g. `Program Files (x86)`, or `<…>` with spaces.
 const DEST = '<[^<>\\n]{1,2048}>|(?:[^()\\n]|\\([^()\\n]{0,256}\\)){1,2048}';
-const INLINE = new RegExp(String.raw`\\([\\` + '`' + String.raw`*_\[\]()<>])|(` + '`' + String.raw`{1,3})([^` + '`' + String.raw`\n]{0,4096})\2|\*\*([^\n]{1,4096}?)\*\*|__([^\n]{1,4096}?)__|!?\[([^\]\n]{0,512})\]\((` + DEST + String.raw`)\)|<([^<>\n]{1,2048})>`, 'g');
+const INLINE = new RegExp(String.raw`\\([\\` + '`' + String.raw`*_\[\]()<>])|(` + '`' + String.raw`{1,3})([^` + '`' + String.raw`\n]{0,4096})\2|\*\*([^\n]{1,4096}?)\*\*|__([^\n]{1,4096}?)__|!?\[([^\]\n]{0,512})\]\((` + DEST + String.raw`)\)|<([^<>\n]{1,2048})>|:codex-annotation\{index="([1-9]\d{0,5})"(?: id="([^"\r\n]{1,256})")?\}`, 'g');
 
 function destination(raw) {
   let value = safeText(raw).trim();
@@ -117,6 +117,7 @@ function inline(source, context, depth = 0) {
     if (match[1] !== undefined) push({ type: 'text', text: match[1] });
     else if (match[2]) push({ type: 'code', text: match[3] });
     else if (match[4] || match[5]) push({ type: 'strong', children: inline(match[4] || match[5], context, depth + 1) });
+    else if (match[9]) push({ type: 'annotation', text: match[0], index: Number(match[9]), id: match[10] });
     else if (match[8] !== undefined) {
       const href = /^https?:\/\/[^\s]+$/i.test(match[8]) ? safeLink(match[8]) : null; const ref = href ? null : angledPath(match[8], context);
       if (href) push({ type: 'link', href, children: [{ type: 'text', text: match[8] }] });
@@ -245,14 +246,14 @@ async function copyText(document, value, onCopy) {
  * instead of a truncated formatted prefix, so no content is dropped (long messages are split into
  * segments that normally stay within the limits).
  */
-export function renderMarkdown(document, source, { onCopy, onLocalLink, cwd = '', complete = false } = {}) {
+export function renderMarkdown(document, source, { onCopy, onLocalLink, renderAnnotation, cwd = '', complete = false } = {}) {
   if (complete) {
     const parsed = parse(source, cwd);
-    const fragment = parsed.truncated ? null : renderAst(document, parsed.ast, { onCopy, onLocalLink });
+    const fragment = parsed.truncated ? null : renderAst(document, parsed.ast, { onCopy, onLocalLink, renderAnnotation });
     if (fragment && !fragment.exhausted) return fragment.node;
     return plainMarkdown(document, source);
   }
-  const result = renderAst(document, parseMarkdown(source, { cwd }), { onCopy, onLocalLink });
+  const result = renderAst(document, parseMarkdown(source, { cwd }), { onCopy, onLocalLink, renderAnnotation });
   if (result.exhausted) { const notice = document.createElement('p'); notice.textContent = TRUNCATED; result.node.append(notice); }
   return result.node;
 }
@@ -295,7 +296,7 @@ export function updateMarkdownSegment(document, target, source, options) {
   checkpoints.delete(target);
   target.replaceChildren(plainMarkdown(document, source));
 }
-function renderAst(document, ast, { onCopy, onLocalLink }, remaining = MARKDOWN_LIMITS.nodes) {
+function renderAst(document, ast, { onCopy, onLocalLink, renderAnnotation }, remaining = MARKDOWN_LIMITS.nodes) {
   const fragment = document.createDocumentFragment(); let exhausted = false;
   const create = (tag, className) => { if (--remaining < 0) { exhausted = true; return null; } const node = document.createElement(tag); if (className) node.className = className; return node; };
   const appendText = (parent, value) => { if (--remaining < 0) { exhausted = true; return; } parent.append(document.createTextNode(safeText(value))); };
@@ -308,7 +309,7 @@ function renderAst(document, ast, { onCopy, onLocalLink }, remaining = MARKDOWN_
     if (IMAGE_PATH.test(ref.path)) node.setAttribute('data-preview-image', '');
     if (ref.line !== null) node.setAttribute('data-line', String(ref.line));
     node.setAttribute('aria-label', `文件 ${ref.fullPath}${ref.location ? ' 第 ' + ref.location.slice(1) + ' 行' : ''}`);
-    appendInline(node, token.children || []);
+    appendInline(node, token.children || [], true);
     if (ref.location && !safeText(node.textContent).endsWith(ref.location)) { const line = create('span', 'md-file-line'); if (line) { appendText(line, ref.location); node.append(line); } }
     node.addEventListener('click', async event => {
       event?.preventDefault?.();
@@ -328,15 +329,25 @@ function renderAst(document, ast, { onCopy, onLocalLink }, remaining = MARKDOWN_
     }
     return node;
   }
-  function appendInline(parent, tokens) {
+  function appendInline(parent, tokens, insideControl = false) {
     for (const token of tokens) {
       if (remaining <= 0) { exhausted = true; break; }
       if (token.type === 'text') appendText(parent, token.text);
+      else if (token.type === 'annotation') {
+        // A directive inside an existing link is literal text, never a nested button.
+        const chip = !insideControl && renderAnnotation?.(token.index, token.id);
+        if (chip) { remaining--; parent.append(chip); }
+        else appendText(parent, token.text);
+      }
       else if (token.type === 'file') { const node = fileControl(token); if (!node) break; parent.append(node); }
       else {
         const tag = token.type === 'code' ? 'code' : token.type === 'strong' ? 'strong' : 'a'; const node = create(tag); if (!node) break;
-        if (tag === 'a') { node.href = token.href; node.target = '_blank'; node.rel = 'noopener noreferrer'; node.title = token.href; }
-        if (token.type === 'code') appendText(node, token.text); else appendInline(node, token.children || []);
+        if (tag === 'a') {
+          node.href = token.href; node.target = '_blank'; node.rel = 'noopener noreferrer'; node.title = token.href;
+          const host = new URL(token.href).hostname;
+          if (/(?:^|\.)github\.com\.?$/.test(host)) node.className = 'md-github-link';
+        }
+        if (token.type === 'code') appendText(node, token.text); else appendInline(node, token.children || [], insideControl || tag === 'a');
         parent.append(node);
       }
     }

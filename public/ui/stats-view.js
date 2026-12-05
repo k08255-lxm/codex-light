@@ -227,7 +227,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   const priceState=el(document,'p','page-status');priceState.setAttribute('role','status');
   const updateMode=()=>{manual.hidden=mode.value!=='manual';source.hidden=mode.value!=='catalog';if(source.parentElement)source.parentElement.hidden=mode.value!=='catalog';lookup.hidden=mode.value==='automatic';};mode.addEventListener('change',updateMode);updateMode();
   priceForm.append(field('模型',priceModel),lookup,field('计价方式',mode),field('价格源 / USD 每百万 tokens',source),manual,savePrice);
-  updateMode();pricePanel.append(priceForm,el(document,'p','page-sub','基础参考档按所选基础单价估算；不推断每次调用的上下文档位。空白单价保留未知。'),priceState);
+  updateMode();pricePanel.append(priceForm,el(document,'p','page-sub','各速度档均使用基础上下文单价，不加收长上下文费用。空白单价保留未知。'),priceState);
   let priceLookupGeneration=0,candidates=[],candidateIdentity=null,legacyProvider=null;
   priceModel.addEventListener('input',()=>{legacyProvider=null;candidateIdentity=null;++priceLookupGeneration;lookup.disabled=false;savePrice.disabled=false;});
   async function lookupPrices(){
@@ -313,7 +313,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     kpis.replaceChildren(
       kpi('tokens', 'Tokens', compact(t.totalTokens), io, `总计 ${integer(t.totalTokens)} tokens · 输入 ${integer(t.inputTokens)}（含缓存）· 输出 ${integer(t.outputTokens)}`),
       kpi('turns', '回合', integer(t.turnCount), `${integer(t.requestCount)} 次已计量请求 · ${integer(t.submissionCount)} 次提交`, '每次模型请求返回用量后计入；同一回合可以有多次请求。'),
-      kpi('cost', '费用', usd(t.estimatedCost?.usd), t.estimatedCost?.usd!=null&&!t.estimatedCost.complete?'部分记录小计':'USD', '按模型和记录的速度档位估算，可在费用明细查看参考单价。'),
+      kpi('cost', '费用', usd(t.estimatedCost?.usd), t.estimatedCost?.usd!=null&&!t.estimatedCost.complete?'部分记录小计':'USD', '按模型和速度档估算 API 等值费用，计入缓存折扣，不加收长上下文费用。'),
       kpi('cache', '缓存命中', percent(t.cacheHitRate,1), `缓存 ${compact(t.cachedInputTokens)} / 输入 ${compact(t.inputTokens)}`, '缓存输入 ÷ 输入'),
     );
   }
@@ -329,7 +329,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   function perfCell(label, stat, format, help) {
     const cell = el(document, 'div', 'perf-cell'); cell.title = help;
     const values = el(document, 'div', 'perf-values');
-    values.append(el(document, 'strong', '', stat?.count ? format(stat.p50) : UNKNOWN), el(document, 'span', '', stat?.count ? `p95 ${format(stat.p95)}` : '无样本'));
+    values.append(el(document, 'strong', '', stat?.count ? format(stat.weighted??stat.p50) : UNKNOWN), el(document, 'span', '', stat?.count ? `p95 ${format(stat.p95)}` : '无样本'));
     cell.append(el(document, 'span', 'perf-label', label), values, el(document, 'span', 'perf-n', stat?.count ? `n=${integer(stat.count)}` : ''));
     return cell;
   }
@@ -347,7 +347,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     perf.replaceChildren(
       perfCell('首次可见输出等待', p?.firstTextLatencyMs, seconds, '从回合开始到第一段可见文本；包含思考与工具时间，不是 API 首 token 延迟'),
       perfCell('回合总耗时', p?.durationMs, seconds, '原生回合时长或观测的开始到结束；包含工具与等待'),
-      perfCell('回合平均输出', p?.turnOutputTokensPerSecond, value => rate(value, 'tok/s'), '已完成回合的输出 tokens ÷ 整轮耗时（含思考、工具与等待），不是纯模型生成速度'),
+      perfCell('回复输出速度', p?.replyTokensPerSecond, value => rate(value, 'tok/s'), '可见回复的 token 总数除以这些回复的总输出时长。p95 按回合统计。工具和等待只计入回合耗时。'),
       outcome,
     );
   }
@@ -370,7 +370,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     ['output','输出',row=>compact(row.tokens?.outputTokens),row=>row.tokens?.outputTokens??-1,'num'],
     ['first','首次可见输出',row=>row.performance?.firstTextLatencyMs!=null?seconds(row.performance.firstTextLatencyMs):row.status==='inProgress'&&ui.scope==='light'?'待输出':'未采集',row=>row.performance?.firstTextLatencyMs??-1,'num'],
     ['duration','回合耗时',row=>row.performance?.durationMs!=null?seconds(row.performance.durationMs):row.status==='inProgress'?'进行中':'未采集',row=>row.performance?.durationMs??-1,'num'],
-    ['speed','回合 tok/s',row=>row.performance?.turnOutputTokensPerSecond!=null?rate(row.performance.turnOutputTokensPerSecond,'tok/s'):row.status==='inProgress'?'待结束':row.status==='completed'?'数据不足':UNKNOWN,row=>row.performance?.turnOutputTokensPerSecond??-1,'num'],
+    ['speed','回复 tok/s',row=>row.performance?.replyTokensPerSecond!=null?rate(row.performance.replyTokensPerSecond,'tok/s'):row.status==='inProgress'?'待采集':row.status==='completed'?'未采集':UNKNOWN,row=>row.performance?.replyTokensPerSecond??-1,'num'],
   ];
   const GROUP_COLUMNS = [
     ['turns', '回合', row => integer(row.turnCount), row => row.turnCount ?? -1, 'num'],
@@ -381,7 +381,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     ['cost', '费用', row => usd(row.estimatedCost?.usd), row => row.estimatedCost?.usd ?? -1, 'num'],
     ['success', '成功率', row => percent(row.successRate), row => row.successRate ?? -1, 'num'],
     ['p50', '耗时 p50', row => seconds(row.performance?.durationMs?.p50), row => row.performance?.durationMs?.p50 ?? -1, 'num'],
-    ['tps', '回合 tok/s p50', row => rate(row.performance?.turnOutputTokensPerSecond?.p50, 'tok/s'), row => row.performance?.turnOutputTokensPerSecond?.p50 ?? -1, 'num'],
+    ['tps', '回复 tok/s p50', row => rate(row.performance?.replyTokensPerSecond?.p50, 'tok/s'), row => row.performance?.replyTokensPerSecond?.p50 ?? -1, 'num'],
   ];
   function renderTabs() {
     const counts = { details: data?.totals?.rowCount, turns:data?.totals?.turnCount, models: data?.models?.length, accounts:data?.accounts?.length };
@@ -513,9 +513,9 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   function renderScope() {
     const c = data?.coverage; const pricing = data?.pricing;
     const lines = [];
-    lines.push(ui.scope === 'local' ? '导入日志：来自你选择的 Codex sessions 目录中的元数据与累计 token 差值；不包含首字延迟或流速。' : '本应用观测：只包括本窗口实际看到的回合；一个回合可能包含多次模型调用。');
+    lines.push(ui.scope === 'local' ? '导入日志：读取所选 Codex sessions 目录的模型请求、可见回复计时及旧版累计用量。' : '本应用观测：统计本应用的回合，以及日志中可归属到这些回合的请求和自动审核。');
     lines.push('两个范围可能重叠，界面不会相加。官方账户用量见“账户”。');
-    lines.push('“首次可见输出等待”包含思考与工具时间，不是 API 首 token。“回合平均输出 tok/s”= 已完成回合输出 tokens ÷ 整轮耗时（含思考、工具与等待），不是纯模型生成速度；当前协议不提供纯推理耗时，因此纯生成速度与 TTFT 不显示。');
+    lines.push('回复输出速度只统计有 token 数和时长的可见回复。首次可见输出等待从回合开始计时。');
     lines.push('费用按模型单价与已记录的 tokens 计算，单位为美元。实际扣款以服务商账单为准。');
     if(pricing?.available&&pricing.fetchedAt)lines.push('公开价格更新时间：'+localTime(pricing.fetchedAt));
     const coverage=costCoverage(data?.totals?.estimatedCost);if(coverage)lines.push(coverage);

@@ -28,7 +28,7 @@ export async function discoverLocalCodexUsageDirectories({env=process.env,home=o
  return {directory:directories[0]||null,directories};
 }
 /** Explicit, read-only scan. Never chooses a default directory or changes permissions. */
-export async function scanLocalCodexUsage(directory, {signal,cacheRoot,priorityThreads,onlyPriority=false} = {}) {
+export async function scanLocalCodexUsage(directory, {signal,cacheRoot,priorityThreads,onlyPriority=false,relatedRange} = {}) {
  if(typeof directory!=='string'||!path.isAbsolute(directory))throw new TypeError('Explicit absolute directory required');
  const diagnostics=[],counts={},results=[];
  let cacheHits=0,diskBytesRead=0;let partial=false,filesRead=0,bytesRead=0,expandedBytes=0,candidates=0,entriesVisited=0,stop=false;const files=[];
@@ -138,7 +138,16 @@ export async function scanLocalCodexUsage(directory, {signal,cacheRoot,priorityT
  if(priorityThreads?.size||onlyPriority)for(const file of files)file.threadId=/([0-9a-f-]{36})\.jsonl(?:\.(?:gz|zst))?$/i.exec(file.filename)?.[1];
  // Older/custom filenames do not carry a thread ID. Read those to establish
  // ownership, but skip identifiable native files unrelated to the pending repair.
- const selected=onlyPriority?files.filter(file=>!file.threadId||priority(file)>0):files;
+ // Guardian rollouts have independent filenames. Their creation or last write
+ // locates candidates; only native ownership metadata can attribute a request.
+ const from=Date.parse(relatedRange?.from),to=Date.parse(relatedRange?.to);
+ const inRange=time=>Number.isFinite(time)&&(!Number.isFinite(from)||time>=from)&&(!Number.isFinite(to)||time<to);
+ const related=file=>{
+  if(!relatedRange)return false;
+  const stamp=/rollout-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-/i.exec(path.basename(file.filename));
+  return inRange(file.mtime)||(stamp&&inRange(Date.parse(stamp[1]+':'+stamp[2]+':'+stamp[3])));
+ };
+ const selected=onlyPriority?files.filter(file=>!file.threadId||priority(file)>0||related(file)):files;
  candidates=selected.length;if(candidates>LOCAL_SCAN_LIMITS.files)issue('file-count-limit');
  for(const file of selected.sort((a,b)=>priority(b)-priority(a)||b.mtime-a.mtime||a.id.localeCompare(b.id)).slice(0,LOCAL_SCAN_LIMITS.files)){if(stop)break;await readFile(file.filename,file.id,priority(file)>0);}
  if(!signal?.aborted)await index?.finish({keepUnvisited:onlyPriority});
