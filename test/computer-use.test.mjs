@@ -80,6 +80,19 @@ test('failed background install can retry and legacy runtime is reused even afte
  assert.ok(migrated.launch({}).args.some(v=>v.includes(name)));
 });
 
+test('enabling a missing component installs it immediately while the current engine is disabled',async t=>{
+ const root=await temp(t);
+ await writeFile(path.join(root,'provider.json'),JSON.stringify({enabled:false,runtime:null}));
+ const manager=await openWindowsMcp(root,{installRuntime:installFixture});
+ assert.equal((await manager.status(rpc)).installed,false);
+ await manager.setEnabled(true);
+ await manager.prepare(assert.fail);
+ const pending=await manager.status(rpc);
+ assert.equal(pending.installed,true);assert.equal(pending.state,'restart');
+ const next=await openWindowsMcp(root,{installRuntime:assert.fail});
+ await next.prepare(assert.fail);assert.equal((await next.status(rpc)).state,'ready');
+});
+
 test('return control once at the end of desktop work, including an interrupted turn',async()=>{
  const rpc=new EventEmitter(),releases=[];
  rpc.call=async(method,params)=>{releases.push({method,...params});return {isError:false};};

@@ -1079,7 +1079,10 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      requireLocalManagement(requestAccess);
      const action=url.pathname.slice('/api/computer-use/'.length);
      if(!windowsMcp||!input||Array.isArray(input)||typeof input!=='object')throw new Error('当前环境不支持此电脑控制操作。');
-     if(action==='enable'&&Object.keys(input).join(',')==='enabled')await windowsMcp.setEnabled(input.enabled);
+     if(action==='enable'&&Object.keys(input).join(',')==='enabled'){
+      await windowsMcp.setEnabled(input.enabled);
+      if(input.enabled)void windowsMcp.prepare(reloadComputerTools);
+     }
      else if(action==='retry'&&!Object.keys(input).length)void windowsMcp.prepare(reloadComputerTools,{retry:true});
      else if(action!=='status'||Object.keys(input).length)throw new Error('当前环境不支持此电脑控制操作。');
      json(res,200,await windowsMcp.status(rpc));return;

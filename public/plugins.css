@@ -110,6 +110,3 @@
 .plugin-actions-controls .subtle { border-color:transparent;background:transparent; }
 .plugin-actions-controls .plugin-action-confirm { border-color:var(--control-border);background:var(--raised);font-weight:650; }
 .plugin-actions-controls .plugin-action-confirm:not(:disabled):hover { background:var(--selected); }
-.computer-use-settings h2 { margin: 0; font-size: 1rem; }
-.computer-use-settings p { color: var(--secondary); font-size: .875rem; }
-.computer-use-settings .plugins-action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

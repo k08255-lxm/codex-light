@@ -85,7 +85,7 @@ export function mountRuntimePanel(container,{read,check,upgrade,configure,queryP
  let active=false,pending=false,refreshTimer=null,activityGeneration=0;
  const el=(tag,value,className)=>{const node=doc.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;};
  const section=el('section',undefined,'settings-section runtime-panel');
- const header=el('header',undefined,'engine-header'),title=el('h1','引擎更新');
+ const header=el('header',undefined,'engine-header'),title=el('h1','引擎管理');
  const checkedAt=el('span','','engine-checked'),checkButton=el('button','检查更新','btn engine-check');
  checkButton.type='button';checkButton.prepend(icon(doc,'refresh',{size:15}));
  const toolbar=el('div',undefined,'engine-toolbar');toolbar.append(checkedAt,checkButton);header.append(title,toolbar);

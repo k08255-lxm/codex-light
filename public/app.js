@@ -313,7 +313,7 @@ const questionIgnores=createQuestionIgnores({scope:()=>state.serverInstance,
   onIgnored:(threadId,itemId)=>questionNotifications?.answered(threadId,itemId),
   onError:error=>notice('暂时无法读取已忽略的提问：'+error.message,true)});
 const conversation = mountConversation($('messages'), { scrollController:conversationScroll,questionIgnores,costCurrency,
-  computerUseRecovery:()=>canRecoverComputerUse()?()=>{openSettings('plugins');computerUsePanel.show(true);}:null,
+  computerUseRecovery:()=>canRecoverComputerUse()?()=>{openSettings('engines');$('computer-use-panel').scrollIntoView({block:'nearest'});}:null,
   onFork:(threadId,lastTurnId)=>forkCurrentThread(lastTurnId,threadId),
   readTurnUsage:(threadId,turnIds)=>api('/api/statistics/turns',{threadId,turnIds}),
   ensurePrices:()=>api('/api/pricing/ensure',{}),getContext:()=>state.contexts.get(state.thread?.id), onLocalLink: previewLocalFile, getCwd: () => state.thread?.cwd || state.cwd, getThreadId:()=>state.thread?.id, onAnswerAsync:payload=>answerAsync(payload), artifacts: artifactView, onOpenAgent:(id,kind)=>{showDetails(true);dshView.openAgent(id,kind);} });
@@ -396,7 +396,7 @@ async function pluginApi(path,body){
 }
 const pluginPanel = mountPluginsPanel($('settings-plugins'), {rpc,api:pluginApi,getContext:()=>({connected:state.connected,cwd:state.cwd,serverInstance:state.serverInstance})});
 function canRecoverComputerUse(){return state.desktop&&!state.lan&&!state.demo&&state.runtimeTarget==='native';}
-const computerUsePanel=mountComputerUse($('settings-plugins'),{api,available:canRecoverComputerUse});
+const computerUsePanel=mountComputerUse($('computer-use-panel'),{api,available:canRecoverComputerUse});
 function runtimePendingMarker(){return pendingMutations.values().find(row=>row.method==='runtime/upgrade')||null;}
 // runtime-pending:start
 async function queryRuntimePending(){
@@ -2224,7 +2224,8 @@ function selectSettingsSection(section = 'general') {
   if (page === 'providers') ready = providersView.activate(); else providersView.deactivate();
   if (page === 'archived') loadArchived().catch(e => notice(e.message, true));
   if (page === 'skills') ready = skillsView.activate(); else skillsView.deactivate();
-  if(page==='plugins'){pluginPanel.activate();computerUsePanel.show();}else{pluginPanel.deactivate();computerUsePanel.hide();}renderPluginPending();
+  if(page==='plugins')pluginPanel.activate();else pluginPanel.deactivate();renderPluginPending();
+  if(page==='engines')computerUsePanel.show();else computerUsePanel.hide();
   if(page==='configuration')configPanel.activate();
   if(page==='remote'&&!state.lan)lanView.activate();else lanView.deactivate();
   if(page==='about')ready=aboutView.activate();else aboutView.deactivate();

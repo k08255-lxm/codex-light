@@ -59,11 +59,17 @@ export async function openWindowsMcp(root,{installRuntime=install}={}){
  const active=enabled,dir=path.join(root,legacy||'windows-mcp-'+version);
  const marker=path.join(dir,'installed');
  let task=null,phase='checking',detail='',saving=false;
- const info=()=>({enabled,active,state:invalid?'settingsError':enabled!==active?'restart':!active?'disabled':phase,detail});
+ const installed=async()=>!!legacy||await exists(marker)&&await exists(python(dir));
+ function state(){
+  if(invalid)return 'settingsError';
+  if(enabled&&(task||phase==='installFailed'))return phase;
+  if(enabled!==active)return 'restart';
+  return active?phase:'disabled';
+ }
  async function prepare(reload,force){
   let needsReload=force;
   try{
-   if(!legacy&&(!await exists(marker)||!await exists(python(dir)))){
+   if(!await installed()){
     phase='installing';
     await mkdir(dir,{recursive:true});
     await installRuntime(dir);
@@ -72,14 +78,14 @@ export async function openWindowsMcp(root,{installRuntime=install}={}){
    }
   }catch(error){phase='installFailed';detail=error.message;return;}
   try{
-   if(needsReload&&enabled){phase='connecting';await reload();}
+   if(needsReload&&enabled&&active){phase='connecting';await reload();}
    phase='installed';
   }catch{phase='connectionFailed';}
  }
  return {
   active,
   prepare(reload,{retry=false}={}){
-   if(!active||!enabled||invalid)return Promise.resolve();
+   if(!enabled||invalid)return Promise.resolve();
    if(!task){
     detail='';phase='checking';
     task=prepare(reload,retry).finally(()=>{task=null;});
@@ -87,7 +93,7 @@ export async function openWindowsMcp(root,{installRuntime=install}={}){
    return task;
   },
   async status(rpc){
-   const result=info();
+   const result={enabled,active,state:state(),detail,installed:await installed()};
    if(result.state!=='installed')return result;
    if(!rpc.connected)return {...result,state:'engineOffline'};
    let cursor=null;

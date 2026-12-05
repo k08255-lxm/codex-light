@@ -580,6 +580,7 @@ input[type=checkbox]:disabled, .skills-switch[aria-disabled=true] { cursor: not-
 .runtime-actions button { height:30px; padding:0 11px; background:var(--raised); border:1px solid var(--border-strong); font-size:.8125rem; }
 #settings-engines { container-type:inline-size; }
 #settings-engines .runtime-panel { margin:0; }
+#settings-engines .computer-use-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .engine-header,.engine-toolbar,.engine-name,.engine-identity { display:flex; align-items:center; }
 .engine-header { justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:26px; }
 #settings-dialog .engine-header h1 { margin:0; }

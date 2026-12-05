@@ -23,13 +23,8 @@ const messages={
  settingsError:'无法读取上次保存的开关，电脑控制已停用。'
 };
 
-export function mountComputerUse(panel,{api,available}){
- const doc=panel.ownerDocument,card=doc.createElement('section'),title=doc.createElement('h2'),status=doc.createElement('p'),actions=doc.createElement('div');
- card.className='settings-card computer-use-settings';card.hidden=true;title.textContent='电脑控制';
- status.setAttribute('role','status');actions.className='plugins-action-buttons';
- const retry=doc.createElement('button'),toggle=doc.createElement('button');
- for(const button of [retry,toggle]){button.type='button';button.className='subtle';button.hidden=true;}
- actions.append(retry,toggle);card.append(title,status,actions);panel.firstElementChild.after(card);
+export function mountComputerUse(card,{api,available}){
+ const status=card.querySelector('[role="status"]'),retry=card.querySelector('#computer-use-retry'),toggle=card.querySelector('#computer-use-enable');
  let generation=0,timer,busy=false,last=null;
  function render(result){
   last=result;
@@ -37,7 +32,7 @@ export function mountComputerUse(panel,{api,available}){
    :result.state==='installFailed'?result.detail:messages[result.state]||'正在检查电脑控制…';
   retry.hidden=!['installFailed','connectionFailed','engineOffline'].includes(result.state);
   retry.textContent=result.state==='installFailed'?'重试安装':result.state==='engineOffline'?'检查连接':'重新连接';
-  toggle.hidden=false;toggle.textContent=result.enabled?'关闭电脑控制':'启用电脑控制';
+  toggle.hidden=false;toggle.textContent=result.enabled?'关闭电脑控制':result.installed?'启用电脑控制':'安装并启用';
  }
  async function run(method='status',body={}){
   if(!available()||card.hidden||busy)return;
