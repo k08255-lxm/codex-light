@@ -117,6 +117,7 @@ const sessionControls=createSessionControls({document,defaults:()=>sessionDefaul
 const queuedPreviews = new Map();
 let runtimePanel=null,pendingReconciler=null,pendingReconcilerSignature='',pendingReconcilerActive=false,pendingReconcileQueued=false;
 const projectsState={projects:[],selectedId:null,draftCwd:'',canPickFolder:false,busy:false,error:'',generation:0,dialogGeneration:0};
+let renderedProjectBusy = false;
 let navigationDepth=30, restoredOrder=null, savedOrder=null, desiredOrder=null, failedOrder=null, savingOrder=false;
 let projectsLoaded=false, normalThreadsLoaded=false, animateProjectOrder=false;
 async function saveProjectOrder(order) {
@@ -679,7 +680,16 @@ function updateControls() { syncSettingsFolderPicker();const availability=curren
  $('composer-hint').textContent=running?(canSteer?'Tab 排队 · Shift Enter 换行':'该任务不在本窗口运行，结束后自动刷新 · Tab 排队'):'Enter 发送 · Shift Enter 换行 · / 命令';
  $('prompt').placeholder=running?'补充说明，或排队下一条消息':state.thread?'继续对话':'描述要完成的任务';
  const reason=running||availability.quiet?'':availability.reason;$('send-state-text').textContent=reason;$('send-state').classList.toggle('hidden',!reason||(!availability.action&&reason==='输入消息，或添加图片 / 文件。'));const action=$('send-state-action');action.classList.toggle('hidden',running||!availability.action||availability.action==='stop');action.dataset.action=availability.action||'';action.textContent=({reconnect:'重新检查连接',cwd:'选择工作目录',pending:'查看消息状态'})[availability.action]||'';
- $('stop').classList.toggle('hidden', !state.busy); $('stop').disabled = state.loadingThread || !state.turnId || !state.connected || !state.serverInstance || state.interruptingTurns.has(state.turnId) || pendingMutations.has('turn/interrupt', state.thread?.id, state.turnId); $('new-thread').disabled = state.sending; $('add-project').disabled=state.sending||projectsState.busy; $('model').disabled = state.sending || state.loadingThread; $('effort').disabled = $('model').disabled; $('model-trigger').disabled = $('effort').disabled; if ($('effort').disabled) closeReasoning(false); updateAttachmentControls(); $('thread-menu-button').disabled = !state.thread || state.sending || state.loadingThread || state.busy || !!pendingMutations.storageError || threadPendingRecords().length>0;
+ $('stop').classList.toggle('hidden', !state.busy); $('stop').disabled = state.loadingThread || !state.turnId || !state.connected || !state.serverInstance || state.interruptingTurns.has(state.turnId) || pendingMutations.has('turn/interrupt', state.thread?.id, state.turnId); $('new-thread').disabled = state.sending; $('add-project').disabled=state.sending||projectsState.busy; $('model').disabled = state.sending || state.loadingThread; $('effort').disabled = $('model').disabled; $('model-trigger').disabled = $('effort').disabled; if ($('effort').disabled) closeReasoning(false); updateAttachmentControls();
+ if(renderedProjectBusy !== (state.sending || projectsState.busy))renderThreads();
+ $('thread-menu-button').disabled = !state.thread || state.loadingThread;
+ const idleActions = canManageThread();
+ $('rename-thread').disabled = !canManageThread(state.thread,'rename');
+ for(const id of ['fork-thread','archive-thread']){
+   $(id).disabled = !idleActions;
+   $(id).title = !idleActions && state.busy ? '当前任务结束后可用' : '';
+ }
+ if($('thread-menu-button').disabled)closeThreadMenu();
  syncSkillsContext();
  void questionNotifications?.flushOpen();
  taskNotifications?.reconcile();
@@ -794,7 +804,8 @@ function renderThreads() {
     desktopCompanion.tasks(state.connected,titles);
   }
   const searching=!!$('search').value.trim();
-  const order=projectNavigation.render({projects:projectsState.projects,threads:state.threads,selectedPath:state.cwd,activeThreadId:state.thread?.id||'',runningThreadIds,unreadThreadIds:threadCompletion.unread,searchStatus,searching,busy:projectsState.busy||state.sending,error:projectsState.error,
+  renderedProjectBusy = projectsState.busy || state.sending;
+  const order=projectNavigation.render({projects:projectsState.projects,threads:state.threads,selectedPath:state.cwd,activeThreadId:state.thread?.id||'',runningThreadIds,unreadThreadIds:threadCompletion.unread,searchStatus,searching,busy:renderedProjectBusy,error:projectsState.error,
     restoredOrder:!normalThreadsLoaded&&!searching?restoredOrder:null,animateOrder:animateProjectOrder&&!searching});
   if(!searching&&projectsLoaded&&normalThreadsLoaded){
     animateProjectOrder=true;
@@ -1952,7 +1963,7 @@ function applyThreadSessions(params) {
 }
 async function syncStatus() {
   const updateRevision=desktopAbout.revision;
-  const status = await api('/api/status'); applyAccessMode(state.lan || status.access === 'lan'); state.cliVersion = typeof status.version==='string'&&status.version ? boundedText(status.version,300) : null; state.desktop = status.desktop === true; state.canImportSkill = status.canImportSkill === true; state.runtimeTarget=status.runtimeTarget==='wsl'?'wsl':'native';applyRuntimeTarget(); if($('version-info'))$('version-info').textContent=state.cliVersion||'未知'; document.body.classList.toggle('native-desktop',state.desktop); $('runtime-close-info').textContent='停止服务会中断正在运行的本应用任务。'; $('reopen-info').textContent=state.desktop?'重新打开窗口可查看对话历史。':status.reopenAvailable===true?'可通过启动器重新打开本地界面。':status.reopenAvailable===false?'关闭后可能需要重新运行启动器。':''; if(!state.desktop&&status.reopenError)$('reopen-info').textContent+=' '+boundedText(status.reopenError,800); if(state.serverInstance !== (status.serverInstance || null)){resetContext();sessionControls.reset();deactivatePendingReconciler();historyCaps.unsupported.clear();pluginPanel.reset();configPanel.reset();resetUsage();resetRuntimePanel();dshLive.reset();if(state.serverInstance)remoteReset({statusMessage:'本地服务已切换。',pairMessage:'服务已切换，旧配对码已隐藏。',devicesMessage:'刷新后可查看当前服务的设备。'});}state.serverInstance = status.serverInstance || null; state.demo = !!status.demo; setConnected(status.connected, status.demo ? '演示模式 · 不调用模型' : undefined); if(state.desktop){await loadDesktopState();preferencesView.syncHostTheme();} preferencesView.offerFirstTheme(); $('mode-info').textContent = status.demo ? '演示模式，不消耗额度' : '本地 Codex app-server';
+  const status = await api('/api/status'); applyAccessMode(state.lan || status.access === 'lan'); state.cliVersion = typeof status.version==='string'&&status.version ? boundedText(status.version,300) : null; state.desktop = status.desktop === true; state.canSyncNativeTheme = status.canSyncNativeTheme ?? state.desktop; state.canImportSkill = status.canImportSkill === true; state.runtimeTarget=status.runtimeTarget==='wsl'?'wsl':'native';applyRuntimeTarget(); if($('version-info'))$('version-info').textContent=state.cliVersion||'未知'; document.body.classList.toggle('native-desktop',state.desktop); $('runtime-close-info').textContent='停止服务会中断正在运行的本应用任务。'; $('reopen-info').textContent=state.desktop?'重新打开窗口可查看对话历史。':status.reopenAvailable===true?'可通过启动器重新打开本地界面。':status.reopenAvailable===false?'关闭后可能需要重新运行启动器。':''; if(!state.desktop&&status.reopenError)$('reopen-info').textContent+=' '+boundedText(status.reopenError,800); if(state.serverInstance !== (status.serverInstance || null)){resetContext();sessionControls.reset();deactivatePendingReconciler();historyCaps.unsupported.clear();pluginPanel.reset();configPanel.reset();resetUsage();resetRuntimePanel();dshLive.reset();if(state.serverInstance)remoteReset({statusMessage:'本地服务已切换。',pairMessage:'服务已切换，旧配对码已隐藏。',devicesMessage:'刷新后可查看当前服务的设备。'});}state.serverInstance = status.serverInstance || null; state.demo = !!status.demo; setConnected(status.connected, status.demo ? '演示模式 · 不调用模型' : undefined); if(state.desktop){await loadDesktopState();preferencesView.syncHostTheme();} preferencesView.offerFirstTheme(); $('mode-info').textContent = status.demo ? '演示模式，不消耗额度' : '本地 Codex app-server';
   // Replace with the server's current set; unchanged instances keep their card and draft.
   if(aboutView===mobileAbout)mobileAbout.setHostVersion(status.appVersion);
   if(status.nodeUpdate&&aboutView===desktopAbout)updateNodeRuntime(status.nodeUpdate);
@@ -2179,7 +2190,7 @@ function selectSettingsSection(section = 'general') {
   if(page==='remote'&&!state.lan)lanView.activate();else lanView.deactivate();
   if(page==='about')ready=aboutView.activate();else aboutView.deactivate();
   if(page==='storage'&&!state.lan)storageView.activate();else storageView.deactivate();
-  if (page === 'remote'){if(state.connected)refreshRemote();else remoteReset({statusMessage:'尚未连接 Codex，无法读取远控状态。',pairMessage:'连接已断开，配对码已隐藏。',devicesMessage:'未连接时设备列表不可用；不会撤销旧环境设备。'});}
+  if (page === 'remote'){if(state.connected)refreshRemote();else remoteReset({statusMessage:'尚未连接 Codex，无法读取远控状态。',pairMessage:'连接已断开，配对码已隐藏。',devicesMessage:'连接后可查看设备。'});}
   syncRuntimePanelActivity();
   if(currentRoute==='settings')recordNavigation();
   return ready;
@@ -2256,23 +2267,24 @@ async function loadArchived(more = false) {
 function showMutationFailure(error, label) {
   const unknown = outcomeFromError(error) === 'unknown'; notice(`${label}${unknown ? '结果未知，正在自动同步原请求状态，不会自动重发。' : '未完成，没有自动重发。'} ${error.message}`, true);
 }
-function canManageThread(thread = state.thread) {
+function canManageThread(thread = state.thread, action) {
   if (!thread?.id || !state.connected || !state.serverInstance || state.sending || pendingMutations.storageError) return false;
   const id = thread.id, session = sessionFor(id), activeTurn = state.activeTurns.get(id);
-  return !(state.thread?.id === id && (state.loadingThread || state.busy)) &&
-    !(activeTurn && !state.terminalTurns.has(activeTurn)) && !session?.activeTurnId && session?.state !== 'unknown' &&
-    thread.status?.type !== 'active' && !threadPendingRecords(id).length && !scopedPending('chat',{threadId:id}).length;
+  if (state.thread?.id === id && state.loadingThread || session?.state === 'unknown' ||
+      threadPendingRecords(id).length || scopedPending('chat',{threadId:id}).length) return false;
+  return action === 'rename' || !(state.thread?.id === id && state.busy ||
+    activeTurn && !state.terminalTurns.has(activeTurn) || session?.activeTurnId || thread.status?.type === 'active');
 }
 function closeThreadMenu(restoreFocus = false) { $('thread-menu').classList.add('hidden'); $('thread-menu-button').setAttribute('aria-expanded', 'false'); if (restoreFocus) $('thread-menu-button').focus(); }
 function openRename(thread = state.thread) {
-  closeThreadMenu(); if (!canManageThread(thread)) return;
+  closeThreadMenu(); if (!canManageThread(thread,'rename')) return;
   $('rename-input').setCustomValidity('');
   state.renameTarget = { id: thread.id, name: thread.name || thread.preview || '' }; $('rename-input').value = state.renameTarget.name.slice(0,200); $('rename-dialog').showModal(); $('rename-input').focus(); $('rename-input').select();
 }
 async function renameThread(event) {
   event.preventDefault(); if (!state.renameTarget) return;
   const thread = state.threads.find(row => row.id === state.renameTarget.id) || (state.thread?.id === state.renameTarget.id ? state.thread : null);
-  if (!canManageThread(thread)) { $('rename-dialog').close(); notice('对话已变化，请刷新列表后再试。',true); return; }
+  if (!canManageThread(thread,'rename')) { $('rename-dialog').close(); notice('对话已变化，请刷新列表后再试。',true); return; }
   const name = $('rename-input').value.trim(); if (!name) { $('rename-input').setCustomValidity('请输入名称'); $('rename-input').reportValidity(); return; } $('rename-input').setCustomValidity('');
   const target = state.renameTarget; state.sending = true; $('rename-save').disabled = true; $('rename-input').disabled = true; updateControls();
   try {
@@ -2359,8 +2371,8 @@ $('rename-form').addEventListener('submit',renameThread); $('rename-input').addE
 for (const id of ['rename-close','rename-cancel']) $(id).addEventListener('click',()=>{if(!state.sending)$('rename-dialog').close();});
 $('rename-dialog').addEventListener('cancel',event=>{if(state.sending)event.preventDefault();});
 $('rename-dialog').addEventListener('close',()=>{if(!state.sending)state.renameTarget=null;});
-document.addEventListener('click',event=>{if(!$('thread-menu').contains(event.target)&&event.target.id!=='thread-menu-button')closeThreadMenu();});
-$('thread-menu').addEventListener('keydown',event=>{if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const buttons=[...$('thread-menu').querySelectorAll('button')],n=buttons.indexOf(document.activeElement);buttons[(n+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();}});
+document.addEventListener('click',event=>{if(!$('thread-menu').contains(event.target)&&!$('thread-menu-button').contains(event.target))closeThreadMenu();});
+$('thread-menu').addEventListener('keydown',event=>{if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const buttons=[...$('thread-menu').querySelectorAll('button:not(:disabled)')],n=buttons.indexOf(document.activeElement);buttons[(n+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();}});
 
 $('refresh-archived').addEventListener('click',()=>loadArchived()); $('more-archived').addEventListener('click',()=>loadArchived(true));
 const preferencesView = createPreferences({ document, window, state, $, el, api, notice, confirm: text => confirm(text), onChange:(preferences,appearance)=>{
@@ -2411,7 +2423,7 @@ desktopWebView?.addEventListener('message', async ({data})=>{
 });
 taskNotifications=mountTaskNotifications({document,window,notice,
   snapshot:()=>({connected:state.connected&&lastEventAt>0&&Date.now()-lastEventAt<60000,canOpen:taskNavigationReady&&state.connected&&!state.loadingThread&&!state.sending}),
-  title:id=>(state.thread?.id===id?state.thread:state.threads.find(thread=>thread.id===id))?.name||'Codex 任务',
+  title:id=>(state.thread?.id===id?state.thread:state.threads.find(thread=>thread.id===id))?.name||'新对话',
   resolveTarget:async threadId=>(await api('/api/mobile/task-target',{threadId})).threadId,
   openThread:openTaskConversation,
 });

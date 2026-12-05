@@ -1,5 +1,6 @@
 // Backend owner: synthetic Codex RPC and filesystem only; never registers the user's real MCP.
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import http from 'node:http';
+import {DshReadService} from '../src/dsh-read.mjs';
 import {BundledDshBridge,DshConnectionService} from '../src/dsh-connection.mjs';import {createServer} from '../src/server.mjs';
 test('only a connected bridge handshake can confirm the process-loaded version',async()=>{
  const version='0.8.0-light.2',row={name:'dsh_subagent',runtimeStatus:'connected',serverInfo:{version}};
@@ -57,30 +58,34 @@ test('WSL status identifies a registration owned by the other mode and can repor
  assert.deepEqual(status.runtime,{state:'disabled'});
 });
 
-test('immediate connection test uses fresh real Codex route and verifies reported tools without invoking them',async()=>{
- const f=fixture();f.cfg.config.mcp_servers.dsh_subagent={owned:true};
- const call=f.rpc.call, states=[
-  {runtimeStatus:'connected',tools:{dsh_start:{},dsh_wait:{}}},
-  {runtimeStatus:'connected',tools:{dsh_start:{}}},
-  {runtimeStatus:'connected'},
-  {runtimeStatus:'starting',tools:{dsh_start:{},dsh_wait:{}}},
-  {runtimeStatus:'authenticationRequired'},
- ];
+test('immediate connection test verifies an actual bounded list reply from the configured bridge',async()=>{
+ const f=fixture(),cwd=process.cwd(),call=f.rpc.call;
+ f.cfg.config.mcp_servers.dsh_subagent={owned:true};
+ let reply={structuredContent:{agents:[]}};
  f.rpc.call=async(method,params)=>{
-  if(method!=='mcpServerStatus/list')return call(method,params);
-  f.calls.push([method,params]);return {data:[{name:'dsh_subagent',...states.shift()}]};
+  if(!['thread/start','mcpServer/tool/call'].includes(method))return call(method,params);
+  f.calls.push([method,params]);
+  if(method==='thread/start')return {thread:{id:'probe'}};
+  if(reply instanceof Error)throw reply;
+  return reply;
  };
- for(const [outcome,reason] of [['passed','mcpAndTools'],['failed','missingTools'],['inconclusive','toolsUnreported'],['inconclusive','starting'],['failed','authenticationRequired']]){
-  const result=await f.service.testConnection();
-  assert.deepEqual([result.outcome,result.reason],[outcome,reason]);
-  assert.equal(f.calls.at(-1)[0],'mcpServerStatus/list',reason);
+ const reader=new DshReadService(f.rpc);
+ const service=new DshConnectionService({rpc:f.rpc,bundle:f.bundle,probeConnection:()=>reader.probeConnection(cwd)});
+ const first=service.testConnection();
+ assert.equal(service.testConnection(),first);
+ assert.equal((await first).reason,'toolReply');
+ assert.deepEqual(f.calls.map(row=>row[0]),['config/read','thread/start','mcpServer/tool/call']);
+ assert.equal(f.calls[1][1].sandbox,'read-only');
+ assert.deepEqual(f.calls[2][1],{threadId:'probe',server:'dsh_subagent',tool:'dsh_list',arguments:{cwd,limit:1,max_chars:256}});
+ for(const [value,reason] of [[{isError:true,structuredContent:{agents:[]}},'invalidReply'],[{},'invalidReply'],[Object.assign(Error(),{code:'RPC_TIMEOUT'}),'timeout'],[Object.assign(Error(),{code:-32601}),'unsupported'],[Error('private detail'),'callFailed']]){
+  reply=value;
+  const result=await service.testConnection();assert.equal(result.reason,reason);
+  assert.notEqual(result.outcome,'passed');assert.ok(!JSON.stringify(result).includes('private detail'));
  }
- assert.deepEqual(f.calls.map(([method])=>method),Array(5).fill(['config/read','mcpServerStatus/list']).flat());
- assert.equal(f.prepared.length,0);
  f.cfg.config.mcp_servers.dsh_subagent.enabled=false;
- assert.equal((await f.service.testConnection()).reason,'disabled');
- assert.equal(f.calls.at(-1)[0],'config/read');
- await assert.rejects(async()=>f.service.testConnection({tool:'dsh_start'}),{code:'INVALID_INPUT'});
+ assert.equal((await service.testConnection()).reason,'disabled');assert.equal(f.calls.at(-1)[0],'config/read');
+ await assert.rejects(async()=>service.testConnection({tool:'dsh_start'}),{code:'INVALID_INPUT'});
+ assert.equal(f.prepared.length,0);
 });
 
 test('immediate test does not inspect a runtime owned by another known bridge mode',async()=>{

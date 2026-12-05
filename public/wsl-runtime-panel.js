@@ -11,9 +11,8 @@ export function mountWslRuntimePanel(host, { read, discoverRunning, discover, se
   const doc = host.ownerDocument;
   const el = (tag, text, className = '') => { const node = doc.createElement(tag); node.className = className; if(text !== undefined)node.textContent = text; return node; };
   let active = false, generation = 0, busy = false, saving = false, autoChecked = false, snapshot = null, candidates = [], draft = null;
-  const root = el('section', undefined, 'runtime-panel wsl-runtime-panel');
+  const root = el('section', undefined, 'panel settings-card runtime-panel wsl-runtime-panel');
   const title = el('h2','Codex 运行环境','section-title');
-  const intro = el('p','Windows 与 WSL 使用各自的 Codex 登录、配置和会话。切换不会复制或覆盖它们。','runtime-intro');
   const facts = el('dl',undefined,'runtime-setting-rows wsl-runtime-facts');
   const compatibility = el('details',undefined,'wsl-compatibility');
   const limitations = el('ul');
@@ -22,16 +21,15 @@ export function mountWslRuntimePanel(host, { read, discoverRunning, discover, se
   const label = el('label','下次启动使用','field');
   const picker = el('select');picker.setAttribute('aria-label','下次启动使用的 Codex 环境');label.append(picker);
   const pathLabel = el('label','Linux Codex 路径（可选）','field');
-  const path = el('input');path.type='text';path.placeholder='/home/user/.nvm/versions/node/v24/bin/codex';path.autocomplete='off';path.spellcheck=false;path.setAttribute('aria-label','Linux Codex 绝对路径');pathLabel.append(path,el('small','留空自动检测。多个 nvm/fnm 版本并存时，可指定要使用的绝对路径。'));
+  const path = el('input');path.type='text';path.placeholder='留空自动查找';path.autocomplete='off';path.spellcheck=false;path.setAttribute('aria-label','Linux Codex 绝对路径');pathLabel.append(path);
   const actions = el('div',undefined,'runtime-actions');
-  const refresh = el('button','刷新状态','btn');
-  const scan = el('button','完整检测 WSL','btn');
+  const scan = el('button','检测 WSL','btn');
+  scan.title='查找各发行版中的 Codex，可能启动已停止的发行版';
   const save = el('button','保存环境','btn primary');
-  for(const b of [refresh,scan,save])b.type='button';
-  actions.append(refresh,scan,save);controls.append(label,pathLabel,actions);
-  const hint = el('p','自动检测不会主动启动已知停止的 WSL 发行版。若 Codex 依赖登录脚本设置 PATH，请用「完整检测 WSL」；这可能启动发行版，不调用模型。','runtime-intro');
+  scan.type=save.type='button';
+  actions.append(scan,save);controls.append(label,pathLabel,actions);
   const status = el('p','','runtime-status');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
-  root.append(title,intro,facts,compatibility,controls,hint,status);host.replaceChildren(root);
+  root.append(title,facts,controls,status,compatibility);host.replaceChildren(root);
   const say = text => { status.textContent=text; };
   const row = (title,text) => { const node=el('div',undefined,'setting-row');node.append(el('dt',title),el('dd',text));return node; };
   function targets(){
@@ -54,9 +52,10 @@ export function mountWslRuntimePanel(host, { read, discoverRunning, discover, se
     compatibility.hidden=notes.length===0;
     limitations.replaceChildren(...notes.map(note=>el('li',note)));
     if(snapshot){
-      facts.append(row('当前运行',runtimeTargetLabel(snapshot.current)),row('下次启动',runtimeTargetLabel(snapshot.selected)));
+      facts.append(row('当前运行',runtimeTargetLabel(snapshot.current)));
+      if(snapshot.restartRequired)facts.append(row('下次启动',runtimeTargetLabel(snapshot.selected)));
       if(snapshot.current.target==='wsl'&&snapshot.engineVersion)facts.append(row('当前引擎版本',String(snapshot.engineVersion)));
-      if(snapshot.restartRequired)facts.append(row('重启后生效','环境已保存。请先完成当前任务，再完全退出并重新打开码舱；最小化到托盘不会切换环境。'));
+      if(snapshot.restartRequired)facts.append(row('重启后生效','完全退出并重新打开码舱。'));
       if(snapshot.current.target==='wsl'||snapshot.selected.target==='wsl')facts.append(row('WSL 引擎更新','在所选发行版内使用原安装方式更新 Linux Codex CLI，例如该 Linux 用户自己的 npm。'));
       for(const candidate of candidates)facts.append(row(`${candidate.distribution} · ${candidate.user || '默认用户'}`,candidate.available ? `${candidate.codexPath || '已找到 Codex'}${candidate.codexHome ? ` · 配置：${candidate.codexHome}` : ''}` : candidate.diagnostic || '未发现可用 Codex。请在此发行版内检查安装与 PATH。'));
     }
@@ -65,7 +64,7 @@ export function mountWslRuntimePanel(host, { read, discoverRunning, discover, se
     picker.value=key(draft||snapshot?.selected);
     pathLabel.hidden=draft?.target!=='wsl';path.value=draft?.codexPath||'';path.disabled=busy||!local||!snapshot?.canSelect;
     const allowed=local&&snapshot?.canSelect===true;
-    picker.disabled=busy||!allowed;refresh.disabled=busy||!local;scan.disabled=busy||!allowed;
+    picker.disabled=busy||!allowed;scan.disabled=busy||!local;
     save.disabled=!canSave();
   }
   function matchesSelection(selection,target){
@@ -83,7 +82,7 @@ export function mountWslRuntimePanel(host, { read, discoverRunning, discover, se
       if(mode==='auto')autoChecked=true;
       const checked=mode!=='status';
       if(saveAttempt)say(matchesSelection(next.selected,saveAttempt.target)?'运行环境已保存。':'运行环境未保存：'+saveAttempt.message);
-      else say(!checked?'':next.diagnostic|| (candidates.some(c=>c.available)?'已发现可用的 WSL Codex。当前运行环境未改变。':candidates.some(c=>c.probePending)?'自动检测未确认可用的 WSL Codex；未运行的发行版需要手动检测。':'未检测到可用的 WSL Codex。当前环境未改变。'));
+      else say(!checked?'':next.diagnostic||(mode==='auto'?'':candidates.some(c=>c.available)?'已找到 WSL 中的 Codex。':'未找到 WSL 中的 Codex。'));
     }catch(error){if(mine===generation){if(mode==='status')snapshot=null;say(saveAttempt?'保存后读取运行环境失败：'+message(error):message(error));}}
     finally{if(mine===generation){busy=false;render();}}
   }
@@ -100,7 +99,8 @@ export function mountWslRuntimePanel(host, { read, discoverRunning, discover, se
   }
   picker.addEventListener('change',()=>{draft=targets().find(value=>key(value)===picker.value)||snapshot?.selected;pathLabel.hidden=draft?.target!=='wsl';path.value=draft?.codexPath||'';save.disabled=!canSave();});
   path.addEventListener('input',()=>{if(draft?.target!=='wsl')return;draft={...draft};if(path.value.trim())draft.codexPath=path.value.trim();else delete draft.codexPath;save.disabled=!canSave();});
-  refresh.addEventListener('click',()=>load(discoverRunning?'auto':'status'));scan.addEventListener('click',()=>load('manual'));save.addEventListener('click',saveSelection);
+  scan.addEventListener('click',()=>load(snapshot?.canSelect?'manual':discoverRunning?'auto':'status'));
+  save.addEventListener('click',saveSelection);
   render();
   return {
     setActive(value){const next=!!value&&isLocal();if(next===active)return;active=next;if(!active){generation++;busy=saving;return;}if(!saving){busy=false;void load(discoverRunning&&!autoChecked?'auto':'status');}},

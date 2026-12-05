@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {mountConfigSettingsPanel} from '../public/config-settings-panel.js';
 class El{constructor(tag,doc){this.tag=tag;this.ownerDocument=doc;this.children=[];this.listeners={};this.textContent='';this.value='';this.checked=false;this.classList={add(){}};}append(...x){this.children.push(...x);}replaceChildren(...x){this.children=x;}setAttribute(){}addEventListener(k,f){this.listeners[k]=f;}focus(){}set innerHTML(_){throw Error('HTML forbidden');}}
-const doc={createElement:t=>new El(t,doc)},all=e=>[e,...e.children.flatMap(all)],text=e=>all(e).map(n=>n.textContent).join(' '),button=(e,s)=>all(e).find(n=>n.tag==='button'&&n.textContent===s);
+const doc={createElement:t=>new El(t,doc),createElementNS:(_,t)=>new El(t,doc)},all=e=>[e,...e.children.flatMap(all)],text=e=>all(e).map(n=>n.textContent).join(' '),button=(e,s)=>all(e).find(n=>n.tag==='button'&&(n.textContent===s||n.title===s));
 const view=()=>({fields:Object.fromEntries(['model','model_reasoning_effort','web_search','approval_policy','sandbox_mode'].map(k=>[k,{value:'old',label:'old',source:'用户层',readonly:false,options:['old','new']}]))});
 
 test('per-model window controls display, save and clear the chosen model independently',async()=>{

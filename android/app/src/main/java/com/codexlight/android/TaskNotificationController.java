@@ -221,7 +221,8 @@ final class TaskNotificationController {
         if (!TaskNotificationState.validId(threadId) || !TaskNotificationState.validId(turnId)
                 || !TaskNotificationState.validState(state)) return;
         TaskNotificationState.Entry previous = tasks.entries.get(threadId);
-        String title = previous == null ? "Codex 任务" : previous.title;
+        String title = task.optString("title", "");
+        if (!TaskNotificationState.validTitle(title)) title = previous == null ? "新对话" : previous.title;
         try {
             update(new JSONObject().put("threadId",threadId).put("turnId",turnId)
                 .put("state",state).put("phase",task.opt("phase")).put("details",task.optJSONObject("details")).put("title",title).toString());
@@ -250,7 +251,7 @@ final class TaskNotificationController {
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
             ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
         builder.setSmallIcon(R.drawable.ic_task_notification)
-            .setContentTitle("waiting".equals(entry.state) ? "Codex " + entry.phaseLabel() : entry.title).setContentText(text)
+            .setContentTitle(entry.title).setContentText(text)
             .setStyle(new Notification.BigTextStyle().bigText(text))
             .setCategory(running ? Notification.CATEGORY_PROGRESS : Notification.CATEGORY_STATUS)
             .setVisibility(Notification.VISIBILITY_PRIVATE)

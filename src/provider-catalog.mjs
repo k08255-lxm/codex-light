@@ -87,8 +87,7 @@ export async function prepareProviderSave(store,input,options={}) {
  return {...input,modelMetadata:matched.modelMetadata,modelMetadataOverrides};
 }
 
-export async function availableProviderModels(store,input,fetcher=fetch,options={}){
- if(!input||Array.isArray(input)||Object.keys(input).some(k=>!['id','baseUrl','apiKey'].includes(k)))throw new Error('读取模型的参数无效');
+async function connectionEndpoint(store,input){
  const endpoint=apiEndpoint(input);
  if(input.id!==undefined){
   const saved=await store.resolve(input.id);
@@ -98,6 +97,10 @@ export async function availableProviderModels(store,input,fetcher=fetch,options=
    endpoint.apiKey=saved.apiKey;
   }
  }
+ return endpoint;
+}
+
+async function readModelRows(endpoint,fetcher){
  const headers={Accept:'application/json'};
  if(endpoint.apiKey)headers.Authorization='Bearer '+endpoint.apiKey;
  const timeout=AbortSignal.timeout(12000);
@@ -126,5 +129,56 @@ export async function availableProviderModels(store,input,fetcher=fetch,options=
   if(rows.size>10000)throw new Error('接口返回的模型超过 10000 个，请手动指定需要使用的模型。');
  }
  if(!rows.size)throw new Error('接口没有返回可用的模型 ID。');
- return discoverCapabilities(rows,endpoint.baseUrl,options);
+ return rows;
+}
+
+export async function availableProviderModels(store,input,fetcher=fetch,options={}){
+ if(!input||Array.isArray(input)||Object.keys(input).some(k=>!['id','baseUrl','apiKey'].includes(k)))throw new Error('读取模型的参数无效');
+ const endpoint=await connectionEndpoint(store,input);
+ return discoverCapabilities(await readModelRows(endpoint,fetcher),endpoint.baseUrl,options);
+}
+
+export async function testProviderConnection(store,input,fetcher=fetch) {
+ const {mode,model,...connection}=input;
+ if(!['models','response'].includes(mode)||Object.keys(connection).some(k=>!['id','baseUrl','apiKey'].includes(k)))throw new Error('连接测试参数无效。');
+ const endpoint=await connectionEndpoint(store,connection);
+ if(mode==='models')return {count:(await readModelRows(endpoint,fetcher)).size};
+ if(typeof model!=='string'||!model||model.length>256||/[\x00-\x20\x7f]/.test(model))throw new Error('请输入有效的测试模型 ID。');
+ const timeout=AbortSignal.timeout(45000);
+ const headers={'Content-Type':'application/json',Accept:'text/event-stream, application/json'};
+ if(endpoint.apiKey)headers.Authorization='Bearer '+endpoint.apiKey;
+ const payload={model,instructions:'Reply with OK.',input:[{role:'user',content:'Ping'}],store:false,stream:true};
+ let response,body='';
+ try {
+  response=await fetcher(endpoint.baseUrl+'/responses',{method:'POST',headers,redirect:'error',signal:timeout,body:JSON.stringify(payload)});
+  if(response.ok){
+   let size=0;const chunks=[];
+   for await(const chunk of response.body){
+    size+=chunk.length;
+    if(size>1024*1024)throw new Error();
+    chunks.push(chunk);
+   }
+   body=Buffer.concat(chunks).toString('utf8');
+  }else await response.body?.cancel();
+ }catch{throw new Error(timeout.aborted?'模型测试超时。':'无法读取模型响应，请检查服务地址或网络。');}
+ if(!response.ok)throw new Error('模型测试失败（HTTP '+response.status+'）。');
+ const hasText=result=>result?.status==='completed' && Array.isArray(result.output) && result.output.some(
+  item=>item?.type==='message' && item.content?.some?.(part=>part?.type==='output_text' && typeof part.text==='string' && part.text.trim()));
+ let answered=false;
+ try {
+  if(body.trimStart().startsWith('{'))answered=hasText(JSON.parse(body));
+  else {
+   let text=false;
+   for(const block of body.split(/\r?\n\r?\n/)){
+    const data=block.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
+    if(!data||data==='[DONE]')continue;
+    const event=JSON.parse(data);
+    if(event.type==='response.output_text.delta' && typeof event.delta==='string' && event.delta.trim())text=true;
+    if(event.type==='response.completed')answered=hasText(event.response)||(text&&event.response?.status==='completed');
+    if(['error','response.failed','response.incomplete'].includes(event.type)){answered=false;break;}
+   }
+  }
+ }catch{throw new Error('接口返回了无法识别的 Responses 数据。');}
+ if(!answered)throw new Error('模型未返回已完成的文本回复。');
+ return {model};
 }

@@ -208,13 +208,25 @@ function backupProfile(entry) {
   // Older versions let users filter an official account's native model menu.
   return {...row, name:label(entry.name)};
 }
+function subscriptionInfo(auth) {
+  const info = claims(auth?.tokens?.id_token)?.['https://api.openai.com/auth'];
+  if (!info || typeof info !== 'object') return {};
+  const details = {};
+  if (string(info.chatgpt_plan_type, 64)) details.planType = info.chatgpt_plan_type;
+  for (const [field, key] of [['subscriptionStart','chatgpt_subscription_active_start'],
+    ['subscriptionUntil','chatgpt_subscription_active_until'], ['subscriptionCheckedAt','chatgpt_subscription_last_checked']]) {
+    const date = info[key];
+    if (typeof date === 'string' && Number.isFinite(Date.parse(date))) details[field] = new Date(date).toISOString();
+  }
+  return details;
+}
 function snapshot(state, current) {
   return {activeId:state.activeId, profiles:state.profiles.map(row => {
     const {id, name, kind, models} = row;
     return {id, name, kind, models:[...models], ...(kind === 'api'
       ? {baseUrl:row.baseUrl, hasApiKey:!!row.apiKey,...(row.modelMetadata?{modelMetadata:structuredClone(row.modelMetadata)}:{}),
         ...(row.modelMetadataOverrides?{modelMetadataOverrides:structuredClone(row.modelMetadataOverrides)}:{})}
-      : {email:row.email, currentLogin:id === current.id})};
+      : {email:row.email, currentLogin:id === current.id, ...subscriptionInfo(row.auth)})};
   }), ...(current.warning ? {warning:current.warning} : {})};
 }
 

@@ -1,4 +1,5 @@
 import { createAccessPairing } from './access-pairing-view.js';
+import { icon } from '../icons.js';
 import { el, switchInput, onAsyncSwitchChange } from './format.js';
 
 const TUNNEL_API = '/api/lan/tunnel/';
@@ -56,7 +57,8 @@ export function mountTunnelAccess(host, { api, onIdentity = () => {} }) {
   const request = (action, body) => api(TUNNEL_API + action, body);
 
   const panel = el(document, 'section', 'panel tunnel-panel');
-  const heading = el(document, 'h3', '', '公网访问');
+  const heading = el(document, 'h3', 'card-title');
+  heading.append(icon(document,'globe',{size:16}),document.createTextNode('公网访问'));
   const intro = el(document, 'p', 'fine access-description', '离开家里的 Wi-Fi 后，手机可通过 HTTPS 连接这台电脑。');
   const state = el(document, 'p', 'tunnel-state');
   state.setAttribute('role', 'status');
@@ -92,9 +94,8 @@ export function mountTunnelAccess(host, { api, onIdentity = () => {} }) {
   const rotate = button(document, '轮换公网令牌');
   const retry = button(document, '重试读取状态');
   const actions = el(document, 'div', 'work-row');
-  const options=el(document,'details','access-options'), advancedActions=el(document,'div','work-row');
+  const advancedActions=el(document,'div','work-row');
   advancedActions.append(rotate,disable);
-  options.append(el(document,'summary','','端口与访问管理'),control(document,'本机端口',port),advancedActions);
   actions.append(enable);
   form.append(fields,originDescription,actions);
   const quickActions=el(document,'div','work-row access-quick');quickActions.append(pair,configure,retry);
@@ -127,7 +128,7 @@ export function mountTunnelAccess(host, { api, onIdentity = () => {} }) {
     option.value = value;
     provider.append(option);
   }
-  fields.append(control(document,'连接方式',provider),control(document,'公网地址',origin));
+  fields.append(control(document,'连接方式',provider),control(document,'公网地址',origin),control(document,'本机端口',port));
   try { const stored=document.defaultView.localStorage?.getItem('codecang.tunnelProvider');if(['ssh','cloudflare','frp'].includes(stored)){provider.value=stored;providerSelected=true;} } catch {}
   try { origin.value=parseOrigin(document.defaultView.localStorage?.getItem('codecang.tunnelOrigin') || '')?.origin || ''; } catch {}
   const target = el(document, 'code', 'lan-url');
@@ -174,7 +175,7 @@ export function mountTunnelAccess(host, { api, onIdentity = () => {} }) {
   installer.append(installHint,command,installActions,source);
   sshGuide.append(el(document,'summary','','首次使用？配置 Linux 服务器'),randomOption,sshActions,installer,sshFeedback);
   guide.append(guideHeading,sshRequirements,sshInstall,manualGuide);
-  setup.append(form,sshGuide,guide,options);
+  setup.append(form,sshGuide,guide,advancedActions);
   panel.append(header,sshMessage,intro,quickActions,pairing.element,setup,message);
   configure.addEventListener('click',()=>{configuring=!configuring;render();if(configuring&&!origin.disabled)origin.focus();});
   copyCommand.addEventListener('click',async()=>{
@@ -374,7 +375,7 @@ export function mountTunnelAccess(host, { api, onIdentity = () => {} }) {
     const publicOrigin = parseOrigin(origin.value);
     const localPort = selectedPort();
     if (!publicOrigin) { origin.setAttribute('aria-invalid','true');say('请输入固定公网域名，例如 remote.example.com。', true); origin.focus(); return; }
-    if (!localPort) { options.open=true;port.setAttribute('aria-invalid','true');say('本机端口须为 1 至 65535 的整数。', true); port.focus(); return; }
+    if (!localPort) { port.setAttribute('aria-invalid','true');say('本机端口须为 1 至 65535 的整数。', true); port.focus(); return; }
     origin.removeAttribute('aria-invalid');
     return { publicOrigin: publicOrigin.origin, port: localPort };
   }

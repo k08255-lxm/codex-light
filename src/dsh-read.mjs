@@ -33,6 +33,10 @@ function validateCursor(value){
 export class DshReadService {
  constructor(rpc){this.rpc=rpc;this.reader=new DshReaderSession(rpc);this.changes=new DshChangeReader();this.threads=new Map();this.bindings=new Map();this.observed=new Map();this.provenance=new Map();this.pending=new Map();this.generation=0;this.sequence=0;}
  get releaseError(){return this.reader.releaseError?.message||null;}
+ async probeConnection(cwd){
+  const reply=await this.reader.call(cwd,'dsh_list',{cwd,limit:1,max_chars:256});
+  return !dshResultError(reply) && dshListSnapshot(reply).available;
+ }
  isReaderThread(id){return this.reader.isReaderThread(id);}
  _store(threadId){
   let store=this.threads.get(threadId);

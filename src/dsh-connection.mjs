@@ -114,7 +114,7 @@ export class DshConnectionService {
   if(input.dismiss){await this.bundle.dismissModelReminder();return {needed:false};}
   return {needed:!(await this.bundle.modelStatus()).acknowledged};
  }
- constructor({rpc,bundle=new BundledDshBridge(),bundles=null,callbackStatus=()=>null,clock=()=>Date.now(),demo=false}={}){this.rpc=rpc;this.bundle=bundle;this.bundles=bundles;this.callbackStatus=callbackStatus;this.clock=clock;this.demo=demo;this.plans=new Map();this.pending=false;this.connectionTests=new Map();}
+ constructor({rpc,probeConnection,bundle=new BundledDshBridge(),bundles=null,callbackStatus=()=>null,clock=()=>Date.now(),demo=false}={}){this.rpc=rpc;this.probeConnection=probeConnection;this.bundle=bundle;this.bundles=bundles;this.callbackStatus=callbackStatus;this.clock=clock;this.demo=demo;this.plans=new Map();this.pending=false;this.connectionTests=new Map();}
  selectBundle(mode){if(!this.bundles){if(mode!==undefined)throw error('INVALID_INPUT','Bridge mode is only available with WSL');return this.bundle;}if(typeof mode!=='string'||!Object.hasOwn(this.bundles,mode))throw error('DSH_MODE_REQUIRED','Select the Windows or WSL DSH bridge explicitly');return this.bundles[mode];}
  async read(){let result;try{result=await this.rpc.call('config/read',{includeLayers:true});}catch{throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);}if(!plain(result?.config))throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);const user=result.layers?.find(layer=>layer?.name?.type==='user'),table=result.config.mcp_servers,exists=plain(table)&&Object.hasOwn(table,SERVER),value=exists?table[SERVER]:null,origin=result.origins?.['mcp_servers.'+SERVER]?.name?.type;return {exists,value,version:user?.version,writable:typeof user?.version==='string'&&user.version.length>0&&user.disabledReason==null&&!managed.has(origin)};}
  async runtime(){
@@ -180,8 +180,7 @@ export class DshConnectionService {
    return {...base,checkedAt:this.clock(),registration:{state:'unknown',serverName:SERVER},runtime:{state:null},canConnect:false,error:{code:'CODEX_CONFIG_UNAVAILABLE',message:'无法读取 Codex MCP 配置'}};
   }
  }
- // Re-read the active Codex app-server's MCP status and tools. Do not
- // launch a process independently, reload MCP, invoke a tool, or start a turn.
+ // Only a user-triggered test invokes dsh_list through the app-server's read-only session.
  testConnection(input={}){
   strict(input,['mode']);
   const bundle=this.selectBundle(input.mode);
@@ -206,14 +205,18 @@ export class DshConnectionService {
     }
    }
   }catch{return checked('inconclusive','unavailable');}
-  const runtime=await this.runtime();
-  if(runtime.state==='connected'){
-   if(runtime.toolsUnavailable||runtime.tools?.subagent===false)return checked('failed','missingTools',runtime);
-   if(runtime.tools?.subagent!==true)return checked('inconclusive','toolsUnreported',runtime);
-   return checked('passed','mcpAndTools',runtime);
+  try{
+   if(await this.probeConnection())return checked('passed','toolReply',{state:'connected'});
+   return checked('failed','invalidReply');
+  }catch(cause){
+   if(cause?.code==='RPC_TIMEOUT')return checked('failed','timeout');
+   if(cause?.code==='DSH_READER_START_UNKNOWN')return checked('inconclusive','readerStartTimeout');
+   if(cause?.code===-32601)return checked('inconclusive','unsupported');
+   if(cause?.code==='NOT_CONNECTED'||cause?.code==='DSH_READER_STALE')return checked('inconclusive','codexDisconnected');
+   const runtime=await this.runtime();
+   const reason=['failed','cancelled','authenticationRequired','disabled'].includes(runtime.state)?runtime.state:'callFailed';
+   return checked('failed',reason,runtime);
   }
-  if(['failed','cancelled','authenticationRequired','disabled'].includes(runtime.state))return checked('failed',runtime.state,runtime);
-  return checked('inconclusive',runtime.state||runtime.observation||'unavailable',runtime);
  }
  async plan(input={}){strict(input,['executablePath','mode']);const bundle=this.selectBundle(input.mode);if(this.demo)throw error('DSH_DEMO_DISABLED','演示模式不注册 MCP');const bundled=await bundle.bundled();if(!bundled.available||!bundled.dependenciesReady)throw error('DSH_COMPONENT_UNAVAILABLE','随包 DSH 桥或依赖未就绪',503);const config=await this.read();if(config.exists)throw error('MCP_ALREADY_CONFIGURED','已存在 DSH MCP 配置，已保留，不会覆盖',409);if(!config.writable)throw error('CODEX_CONFIG_READONLY','Codex 用户配置不可写',409);const candidate=input.executablePath??(await bundle.detect()).executablePath,probe=await bundle.probe(candidate),id=randomUUID(),expiresAt=this.clock()+300000;for(const [key,plan] of this.plans)if(plan.expiresAt<this.clock())this.plans.delete(key);if(this.plans.size>=8)throw error('TOO_MANY_PLANS','已有过多连接计划，请稍后再试',429);this.plans.set(id,{mode:input.mode,version:config.version,probe,expiresAt,state:'prepared'});return {planId:id,mode:input.mode,capabilities:await bundle.capabilities?.()??null,expiresAt,serverName:SERVER,dsh:{executablePath:probe.executablePath,version:probe.version},scope:'user',preservesExisting:true};}
  async connect(input){strict(input,['planId','confirmed']);if(input.confirmed!==true||typeof input.planId!=='string')throw error('CONFIRMATION_REQUIRED','请明确确认连接操作');const plan=this.plans.get(input.planId);if(!plan||plan.expiresAt<this.clock())throw error('PLAN_EXPIRED','连接计划已失效，请重新检查',409);if(plan.state!=='prepared')throw error('CONNECTION_ALREADY_ATTEMPTED','这次连接请求已经处理，请刷新连接状态',409);if(this.pending)throw error('CONNECTION_BUSY','已有 DSH 连接操作正在处理',409);this.pending=true;const bundle=this.selectBundle(plan.mode);let writeStarted=false;try{const fresh=await this.read();if(fresh.exists)throw error('MCP_ALREADY_CONFIGURED','已有 DSH MCP 配置，已保留，不会覆盖',409);if(!fresh.writable||fresh.version!==plan.version)throw error('REVISION_CONFLICT','Codex 配置已变化，请重新检查连接',409);const bundled=await bundle.bundled();if(!bundled.available||!bundled.dependenciesReady)throw error('DSH_COMPONENT_UNAVAILABLE','Bundled DSH component verification failed',503);await bundle.prepare(plan.probe);plan.state='attempted';writeStarted=true;const written=await this.rpc.call('config/batchWrite',{edits:[{keyPath:'mcp_servers.'+SERVER,value:await bundle.registration(plan.probe.executablePath,plan.probe),mergeStrategy:'replace'}],expectedVersion:fresh.version,reloadUserConfig:false});if(!['ok','okOverridden'].includes(written?.status))throw Error('unknown write status');if(written.status==='okOverridden')return {registered:true,registration:{state:'unknown',serverName:SERVER},reload:{queued:false,error:{code:'MCP_CONFIG_OVERRIDDEN',message:'用户配置已写入，但被更高优先级配置覆盖'}},runtime:{state:null},warning:'已保存但未生效，请检查 Codex 管理配置'};let queued=false;try{await this.rpc.call('config/mcpServer/reload');queued=true;}catch{}return {registered:true,registration:{state:'bundled',serverName:SERVER},reload:{queued,error:queued?null:{code:'MCP_RELOAD_PENDING',message:'已注册；此客户端暂未完成 MCP 刷新，请重新打开会话'}},runtime:{state:null},warning:queued?null:'配置已写入，尚未确认运行时连接'};}catch(e){if(writeStarted)throw error('CONNECTION_OUTCOME_UNKNOWN','未收到配置写入结果，请刷新连接状态',500,'unknown');throw e;}finally{this.pending=false;}}

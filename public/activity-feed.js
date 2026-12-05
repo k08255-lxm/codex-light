@@ -1,5 +1,6 @@
 import { historyViewport } from './history-viewport.js';
 import { mountTurnTimeline } from './ui/turn-timeline.js';
+import { browserCompletionTitle, renderBrowserCompletion } from './ui/browser-activity.js';
 import {createTurnActions,createTurnUsageSource} from './ui/turn-actions.js';
 // Conversation view: one keyed DOM tree per turn built from state.buildTurns().
 // Messages and compaction stay visible; consecutive operations form collapsible groups.
@@ -161,7 +162,9 @@ export function describeItem(item,now=Date.now()) {
       const path = change?.path || '';
       return {icon:'edit', verb:(itemState(item)==='done'?'已':'')+verb, target:path.split(/[\\/]/).at(-1), title:change?.kind?.move_path ? path+' → '+change.kind.move_path : path};
     }
-    case 'mcpToolCall': return { icon: 'plug', verb: done ? '已调用' : '调用', target: [firstLine(item.server), firstLine(item.tool)].filter(Boolean).join(' / ') };
+    case 'mcpToolCall':
+      if (item.server === 'cua_repl' && item.tool === 'js') return {icon:'computer',verb:'电脑操作',target:firstLine(item.arguments?.title)};
+      return { icon: 'plug', verb: done ? '已调用' : '调用', target: [firstLine(item.server), firstLine(item.tool)].filter(Boolean).join(' / ') };
     case 'dynamicToolCall': return { icon: 'plug', verb: done ? '已调用' : '调用', target: firstLine(item.tool) || '工具' };
     case 'webSearch': return { icon: 'globe', verb: done ? '已搜索' : '搜索', target: firstLine(item.query) };
     case 'reasoning': {
@@ -659,6 +662,21 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       else input.update(item, options);
       if (view.asyncInput !== input) { view.asyncInput?.node.remove(); view.asyncInput = input; view.node.append(input.node); }
     } else { view.asyncInput?.pause(); view.asyncInput?.node.remove(); view.asyncInput = null; }
+    const browserTitle = browserCompletionTitle(item);
+    if (browserTitle !== null) {
+      if (view.browserTitle !== browserTitle) {
+        releaseImageStrips(view.inlineImages);
+        view.text = null; view.long = null; view.browserTitle = browserTitle;
+        view.node.classList.remove('streaming');
+        view.body.classList.remove('markdown-body');
+        view.node.hidden = !browserTitle;
+        view.body.hidden = false;
+        view.body.replaceChildren(...(browserTitle ? [renderBrowserCompletion(document, browserTitle)] : []));
+      }
+      return;
+    }
+    view.browserTitle = null;
+    view.node.hidden = false;
     // Full body: equal-length corrections repaint because the strings differ.
     const text = asyncInputBodyText(item, String(itemText(item) ?? ''));
     view.body.hidden = !text.trim();

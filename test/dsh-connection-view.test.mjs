@@ -113,7 +113,7 @@ test('one click runs plan then connect once; registered and queued are not shown
   assert.equal(h.paths().filter(p => p.endsWith('/connect')).length, 1, 'a double click never connects twice');
   assert.deepEqual(h.calls[2][1], { planId: 'p1', confirmed: true });
   const text = h.host.textContent;
-  assert.match(text, /已配置 · 正在启动/); assert.match(text, /已排队（不等于已连接）/); assert.match(text, /正在启动/);
+  assert.match(text, /已配置 · 正在启动/); assert.match(text, /已排队/); assert.match(text, /正在启动/);
   assert.doesNotMatch(text, /随包桥已在 Codex 中注册并连接/);
   assert.equal(h.paths().filter(p => p.endsWith('/status')).length, 4, 'runtime status is re-read a bounded number of times');
   assert.equal(h.changes(), 1);
@@ -153,7 +153,7 @@ test('an existing external MCP is kept; no connect or replace action is offered'
 test('missing DSH is optional: path input is required and sent only when DSH was not detected', async () => {
   const h = harness([status({ dsh: { installed: false, executablePath: null } }), fail('INVALID_EXECUTABLE', '不是 DSH 本体', 'notExecuted'), status({ dsh: { installed: false, executablePath: null } })]);
   h.view.activate(); await settle();
-  assert.match(h.host.textContent, /不影响普通聊天/);
+  assert.match(h.host.textContent, /选择程序所在位置/);
   assert.equal(h.byText('连接 DSH').disabled, true);
   const input = h.host.querySelectorAll('input')[0]; input.value = 'D:/DSH/DeepSeek Harness.exe'; input.dispatch('input');
   assert.equal(h.byText('连接 DSH').disabled, false);
@@ -179,7 +179,7 @@ test('an unknown connect outcome is reported as unknown and never resent', async
 
 test('unavailable bundle or config limits only this feature', () => {
   assert.equal(describeConnection(status({ bundled: { available: false, dependenciesReady: false } })).action, null);
-  assert.match(describeConnection(status({ error: { code: 'CODEX_CONFIG_UNAVAILABLE', message: '无法读取 Codex MCP 配置' } })).detail, /普通聊天不受影响/);
+  assert.match(describeConnection(status({ error: { code: 'CODEX_CONFIG_UNAVAILABLE', message: '无法读取 Codex MCP 配置' } })).detail, /无法读取 Codex MCP 配置/);
   assert.equal(describeConnection(status({ canConnect: false })).action, null);
 });
 
@@ -229,7 +229,7 @@ test('callback state reports account pause and error rather than treating capabi
  h.view.activate();await settle();assert.match(h.host.textContent,/尚未核对当前账户/);assert.doesNotMatch(h.host.textContent,/当前账户已核对/);
  assert.match(describeCallbackStatus({automaticWakeup:true,accountVerified:true,error:{message:'<script>bad</script>'}}),/自动唤醒暂停/);
  assert.match(describeCallbackStatus({automaticWakeup:true,accountVerified:true,pendingBindings:2}),/待处理绑定 2 个/);
- assert.match(describeCallbackStatus({automaticWakeup:true,accountVerified:true,pendingBindings:0}),/以实际结果为准/);
+ assert.match(describeCallbackStatus({automaticWakeup:true,accountVerified:true,pendingBindings:0}),/待处理绑定 0 个/);
  assert.match(describeCallbackStatus({automaticWakeup:false,accountVerified:true}),/未启用/);
 });
 
@@ -241,11 +241,11 @@ test('callback error is rendered as bounded text',async()=>{
 
 test('health explains observations and never treats merely listed tools or a different bridge mode as connected',()=>{
  const as = runtime => describeConnection({...bundled(null),runtime});
- assert.equal(as({state:null,observation:'listed',tools:{count:10,subagent:true}}).tone,'warn');
+ assert.equal(as({state:null,observation:'listed',tools:{count:10,subagent:true}}).tone,'idle');
  assert.match(as({state:null,observation:'missing'}).label,/未报告/);
  assert.match(as({state:null,observation:'unavailable'}).detail,/无法读取/);
  assert.match(as({state:'connected',tools:{count:1,subagent:false}}).label,/工具未就绪/);
- assert.match(as({state:'connected',tools:{count:2,subagent:true}}).detail,/未运行子代理/);
+ assert.match(as({state:'connected',tools:{count:2,subagent:true}}).label,/已连接/);
  assert.match(as({state:'failed'}).next,/检查/);
  assert.match(as({state:'disabled'}).next,/启用 dsh_subagent/);
  const different = describeConnection({...bundled('connected'),registration:{state:'otherMode',mode:'native-wsl'}});
@@ -257,7 +257,7 @@ test('health is visible while the separate optional model directory request is p
  let finish;
  const h=harness([{...bundled('connected'),checkedAt:Date.now(),modelStatusAvailable:true},new Promise(resolve=>{finish=resolve;})]);
  await h.view.activate();
- assert.match(h.host.textContent,/Codex 报告 MCP 已连接/);
+ assert.match(h.host.textContent,/已连接/);
  assert.match(h.host.textContent,/检查于/);
  assert.equal(h.host.querySelector('.dsh-default-model'),null);
  assert.deepEqual(h.paths(),['/api/dsh/connection/status','/api/dsh/connection/modelStatus']);
@@ -273,9 +273,9 @@ test('immediate test reports scoped fresh verification and never submits twice w
  action.click();action.click();
  assert.equal(h.byText('正在测试…').disabled,true);
  assert.deepEqual(h.paths(),['/api/dsh/connection/status','/api/dsh/connection/testConnection']);
- finish({outcome:'passed',reason:'mcpAndTools'});await settle();
+ finish({outcome:'passed',reason:'toolReply'});await settle();
  assert.match(h.host.textContent,/连接测试通过/);
- assert.match(h.host.textContent,/未运行子代理/);
+ assert.match(h.host.textContent,/DSH 已响应只读查询/);
  assert.equal(h.byText('立即测试').disabled,false);
 });
 

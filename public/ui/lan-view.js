@@ -3,6 +3,7 @@
 import { confirmLanPersistence } from '../lan-confirm-dialog.js';
 import { createAccessPairing } from './access-pairing-view.js';
 import { el, switchInput, onAsyncSwitchChange } from './format.js';
+import { icon } from '../icons.js';
 import { mountTunnelAccess } from './tunnel-view.js';
 
 const ALL_ADDRESSES = 'auto';
@@ -14,7 +15,8 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
   const intro = el(document, 'p', 'fine access-description', '同一网络内直接扫码连接。请在可信网络中开启 HTTP 访问。');
   const panel = el(document, 'div', 'panel lan-panel');
   const state = el(document, 'label', 'pref-row');
-  const stateText = el(document, 'div'); const stateTitle = el(document, 'strong', '', '局域网访问'); const stateSub = el(document, 'small', 'fine');
+  const stateText = el(document, 'div'); const stateTitle = el(document, 'strong', 'card-title'); const stateSub = el(document, 'small', 'fine');
+  stateTitle.append(icon(document,'computer',{size:16}),document.createTextNode('局域网访问'));
   stateText.append(stateTitle, stateSub);
   const toggle = switchInput(document); toggle.setAttribute('aria-label', '局域网访问');
   state.append(stateText, toggle);
@@ -59,13 +61,13 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
   });
   linkActions.append(show, copy, rotate);
   linkRow.append(qrButton, pairing.element);
-  const options = el(document,'details','access-options');
+  const linkOptions = el(document,'details','access-options');
   const linkDetails=el(document,'div','lan-link-settings');
   linkDetails.append(link, linkActions);
-  options.append(el(document,'summary','','网卡与访问链接'),addressRow,linkDetails);
+  linkOptions.append(el(document,'summary','','访问链接'),linkDetails);
   const retry=el(document,'button','btn','立即重试');retry.type='button';retry.classList.add('hidden');retry.addEventListener('click',async()=>{try{await call('/api/lan/restore',{});}catch{}});
   const message = el(document, 'p', 'fine'); message.setAttribute('role', 'status');
-  panel.append(state, intro, linkRow, retry, options, message);
+  panel.append(state, addressRow, intro, linkRow, retry, linkOptions, message);
 
   const identityPanel = el(document, 'section', 'panel lan-identity hidden');
   const identityName = el(document, 'h3');
@@ -173,7 +175,7 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
     select.disabled = !!consent || busy || !rows.length || (enabled && endpoints.length < 2);
     toggle.disabled = !!consent || busy || !!status?.restoring || !status || (!desired && !select.value);
     linkRow.classList.toggle('hidden', !endpoint?.url);
-    linkDetails.hidden=!endpoint?.url;
+    linkOptions.hidden=!endpoint?.url;
     link.textContent = endpoint?.url ? (reveal ? endpoint.url : masked(endpoint.url)) : '';
     show.textContent = reveal ? '隐藏链接' : '显示链接';
     for (const button of [show, copy, rotate]) button.disabled = busy;

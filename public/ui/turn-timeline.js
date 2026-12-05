@@ -1,4 +1,5 @@
 // Adapted from DeepSeek Harness TurnNavigator and turn-navigation (MIT).
+import { browserCompletionTitle } from './browser-activity.js';
 export function compactTimelineMedia(doc) {
   const query = doc.documentElement.dataset.mobileShell === 'android'
     ? 'all' : '(max-width:760px), (pointer:coarse) and (max-height:600px)';
@@ -23,6 +24,8 @@ function responsePreview(turn){
   for(let i=items.length-1;i>=0;i--){
     const item=items[i];
     if(item.type!=='agentMessage')continue;
+    const title=browserCompletionTitle(item);
+    if(title!==null){if(title)return excerpt([title],120);continue;}
     const parts=typeof item.text==='string'?[item.text]:Array.isArray(item.content)
       ?item.content.filter(block=>block?.type==='text').map(block=>block.text):[item.content];
     const text=excerpt(parts,120);

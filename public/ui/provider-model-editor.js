@@ -111,7 +111,7 @@ export function mountProviderModelEditor(form,{readModels,connection,showModels,
         else{draft.auto[key]=info[key];draft.sources[key]='saved';}
       }
     }
-    $('provider-manual-ids').open=false;feedback('');draw();
+    $('provider-manual-ids').open=!menu.length;feedback('');draw();
   }
   function connectionChanged(){
     v++;pending=null;dirtyAddress=true;remote=[];feedback('');draw(true);
@@ -135,7 +135,8 @@ export function mountProviderModelEditor(form,{readModels,connection,showModels,
       return true;
     })().catch(error=>{
       if(v!==ticket)return false;
-      feedback('未能获取模型。'+error.message+' 可手动填写模型 ID。',true);throw error;
+      $('provider-manual-ids').open=true;
+      feedback('未能获取模型：'+error.message,true);throw error;
     }).finally(()=>{if(v===ticket)pending=null;});
     pending=work;return work;
   }

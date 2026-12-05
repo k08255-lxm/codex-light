@@ -220,10 +220,14 @@ export class MobileNotificationFeed {
       if (!validId(turnId)) continue;
       tasks.set(threadId,{threadId,turnId,state:'waiting',phase:notice.kind,...(details && {details:{...task?.details,...noticeDetails(notice)}})});
     }
-    const running = [...tasks.values()].slice(-32);
+    const withTitle=task=>{
+      const title=details && this.routes.nameOf(task.threadId);
+      return title?{...task,title:Array.from(title).slice(0,40).join('')}:task;
+    };
+    const running = [...tasks.values()].slice(-32).map(withTitle);
     return {
       connected, serverInstance, running,
-      finished:connected ? [...this.#finished.values()].filter(task => tasks.get(task.threadId)?.turnId!==task.turnId && this.routes.isRoot(task.threadId)).map(({threadId,turnId,state}) => ({threadId,turnId,state})) : [],
+      finished:connected ? [...this.#finished.values()].filter(task => tasks.get(task.threadId)?.turnId!==task.turnId && this.routes.isRoot(task.threadId)).map(({threadId,turnId,state}) => withTitle({threadId,turnId,state})) : [],
       pending:pending.slice(-128).map(({id,threadId,kind})=>({id,threadId:threadId||'',kind})),
     };
   }

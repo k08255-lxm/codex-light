@@ -31,6 +31,10 @@
 .media-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--secondary); font-size: .75rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .agentMessage .message-text { white-space: normal; color:var(--text); }
 .agentMessage.streaming .message-text { white-space: pre-wrap; }
+.browser-completion { display:flex; align-items:baseline; gap:6px; color:var(--secondary); font-size:.8125rem; line-height:1.5; }
+.browser-completion > svg { flex:none; align-self:flex-start; margin-top:2px; }
+.browser-completion > span:first-of-type { flex:none; }
+.browser-completion > span:last-child { min-width:0; overflow-wrap:anywhere; }
 
 /* Consecutive operations between visible utterances; collapsed by default, including live work. */
 .turn-process { min-width: 0; color: var(--tertiary); font-size: .8125rem; line-height: 1.5; }

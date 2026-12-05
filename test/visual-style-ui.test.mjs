@@ -11,7 +11,7 @@ test('all four codex/claude light/dark token sets use the fixed palette',()=>{
   [':root {',['#18191a','#151617','#1f2021','#27292a','#303234','#cfd0d1','#bcbebe','#b2b4b5','#b4c2cc'],'#22292e'],
   [':root[data-visual-style="claude"]',['#262624','#2d2c29','#232320','#32312d','#383730','#403c32','#eceae2','#c2beb1','#aaa597','#d99b79'],'#252420'],
   [':root[data-theme="light"]',['#fcfcfd','#f3f5f7','#f5f6f8','#ffffff','#e3e9ef','#232931','#4f5865','#606b78','#435e80'],'#ffffff'],
-  [':root[data-theme="light"][data-visual-style="claude"]',['#faf9f5','#f0eee6','#e9e6dc','#f4f2eb','#ffffff','#e7e3d7','#30302b','#5c5a51','#716e62','#a24c31'],'#ffffff'],
+  [':root[data-theme="light"][data-visual-style="claude"]',['#faf9f5','#f3f2ee','#f7f6f2','#eeede8','#e5e3dd','#30302b','#5c5a51','#716e62','#a24c31'],'#ffffff'],
  ];
  for(const [selector,values,contrast] of sets){const source=block(selector);for(const value of values)assert.ok(source.includes(value),`${value} missing from ${selector}`);assert.ok(source.includes(`--accent-contrast:${contrast}`),selector);}
  for(const selector of [':root {', ':root[data-theme="light"]']) assert.ok(block(selector).includes('--rail:var(--sidebar)'));

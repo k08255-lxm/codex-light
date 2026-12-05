@@ -1,14 +1,62 @@
 import { confirmApp } from '../app-confirm-dialog.js';
 import {el} from './format.js';
+import {icon,refreshButton} from '../icons.js';
 const labels={cache:'缓存',images:'图片数据',install:'安装临时数据'};
 export const storageBytes=n=>`${(Number(n||0)/1048576).toFixed(2)} MiB`;
 export function mountStorageView(host,{api,confirm=message=>confirmApp(host.ownerDocument,message)}={}){
  host.classList.add('storage-settings');
  const d=host.ownerDocument;let busy=false,generation=0;
- const heading=el(d,'h1','','存储空间');const intro=el(d,'p','fine','仅管理这台电脑中可确认归属 码舱 CodeCang 的数据。不会清理 Codex 配置、会话、项目、系统安装器缓存或恢复备份。');
- const refresh=el(d,'button','btn','重新统计');refresh.type='button';const rows=el(d,'div','storage-categories');const message=el(d,'p','fine');message.setAttribute('role','status');host.replaceChildren(heading,intro,refresh,rows,message);
+ const heading=el(d,'h1','','存储空间');
+ const refresh=refreshButton(d,'重新统计存储用量');
+ const toolbar=el(d,'div','section-head');toolbar.append(heading,refresh);
+ const rows=el(d,'div','storage-categories'),message=el(d,'p','fine');message.setAttribute('role','status');
+ host.replaceChildren(toolbar,rows,message);
  const say=t=>{message.textContent=t;};
- async function activate(){if(busy)return;busy=true;host.setAttribute('aria-busy','true');refresh.disabled=true;const mine=++generation;try{const r=await api('/api/storage/scan',{});if(mine!==generation)return;rows.replaceChildren();for(const c of r.categories){const panel=el(d,'section','panel');const line=el(d,'div','pref-row');const text=el(d,'div');text.append(el(d,'strong','',labels[c.category]),el(d,'small','fine',`已识别 ${storageBytes(c.bytes)} · 可处理 ${storageBytes(c.cleanableBytes)} · 暂不处理 ${storageBytes(c.protectedBytes)}`));const button=el(d,'button','btn danger','清理');button.type='button';button.disabled=r.cleanupAvailable===false||!(c.category==='install'?c.deleteFileCount:c.fileCount);button.onclick=()=>prepare(c.category);line.append(text,button);panel.append(line,el(d,'p','fine',c.impact));if(c.protectedReasons?.length){const details=el(d,'details','storage-protected');details.append(el(d,'summary','','查看暂不处理的原因'));for(const reason of c.protectedReasons){details.append(el(d,'p','fine',`${reason.reason} · ${reason.fileCount} 个文件 · ${storageBytes(reason.bytes)}`));if(reason.files?.length){const list=el(d,'ul','storage-protected-files');for(const file of reason.files)list.append(el(d,'li','fine',`${file.relative} · ${storageBytes(file.bytes)}`));details.append(list);}}panel.append(details);}if(c.category==='install')panel.append(el(d,'p','fine','可删除旧安装日志和过期未完成下载。旧 MSI 仅核验码舱已知产品家族在当前用户和本机的安装记录，并在删除前单独确认；保留最后一次日志、待应用更新及现有恢复资料。'));for(const w of c.warnings)panel.append(el(d,'p','fine',w));rows.append(panel);}say(r.cleanupAvailable===false?'清理暂不可用：正在修复与更新并发时的文件安全问题；未删除任何文件。'+r.note:r.note);}catch(e){say(e.message);}finally{busy=false;host.setAttribute('aria-busy','false');refresh.disabled=false;}}
+ function categoryCard(category,cleanupAvailable){
+  const {category:id,impact,warnings,protectedReasons}=category;
+  const panel=el(d,'section','panel settings-card storage-card');
+  const header=el(d,'div','storage-card-heading'), title=el(d,'h2','card-title',labels[id]);
+  const glyph=icon(d,{cache:'storage',images:'image',install:'download'}[id],{size:16});
+  title.insertBefore(glyph,title.firstChild);
+  const button=el(d,'button','btn danger','清理');button.type='button';
+  button.disabled=cleanupAvailable===false || !(id==='install'?category.deleteFileCount:category.fileCount);
+  button.onclick=()=>prepare(id);header.append(title,button);
+  const facts=el(d,'dl','card-facts');
+  for(const [label,bytes] of [['已识别',category.bytes],['可处理',category.cleanableBytes],['暂不处理',category.protectedBytes]]){
+   const metric=el(d,'div');metric.append(el(d,'dt','',label),el(d,'dd','',storageBytes(bytes)));facts.append(metric);
+  }
+  panel.append(header,facts,el(d,'p','fine',impact));
+  if(protectedReasons?.length){
+   const details=el(d,'details','storage-protected');
+   details.append(el(d,'summary','','查看暂不处理的原因'));
+   for(const reason of protectedReasons){
+    details.append(el(d,'p','fine',`${reason.reason} · ${reason.fileCount} 个文件 · ${storageBytes(reason.bytes)}`));
+    if(reason.files?.length){
+     const list=el(d,'ul','storage-protected-files');
+     for(const file of reason.files)list.append(el(d,'li','fine',`${file.relative} · ${storageBytes(file.bytes)}`));
+     details.append(list);
+    }
+   }
+   panel.append(details);
+  }
+  if(id==='install'&&category.deleteFileCount>0){
+   const scope=el(d,'details','storage-protected');
+   scope.append(el(d,'summary','','安装文件清理范围'),el(d,'p','fine','清理旧安装日志和过期下载；删除旧 MSI 会单独确认。保留最近一次日志、待安装更新和恢复资料。'));
+   panel.append(scope);
+  }
+  for(const warning of warnings)panel.append(el(d,'p','fine',warning));
+  return panel;
+ }
+ async function activate(){
+  if(busy)return;
+  busy=true;host.setAttribute('aria-busy','true');refresh.disabled=true;const mine=++generation;
+  try{
+   const r=await api('/api/storage/scan',{});if(mine!==generation)return;
+   rows.replaceChildren(...r.categories.map(category=>categoryCard(category,r.cleanupAvailable)));
+   say(r.cleanupAvailable===false?'此环境暂不支持清理。':'');
+  }catch(e){say(e.message);}
+  finally{busy=false;host.setAttribute('aria-busy','false');refresh.disabled=false;}
+ }
  async function prepare(category,mode='delete'){if(busy)return;busy=true;host.setAttribute('aria-busy','true');refresh.disabled=true;try{const mine=generation;const p=await api('/api/storage/plan',{category,mode});if(!p.fileCount){say('没有可安全处理的文件。');return;}const accepted=await confirm(`确认清理「${labels[category]}」？\n\n本次仅处理 ${p.fileCount} 个文件，共 ${storageBytes(p.bytes)}。\n${p.impact}\n\n本次将永久删除预览中的文件，不创建归档，删除后不可恢复。${p.partial?'\n数量较多，本次仅处理清单内的一部分。':''}\n\n是否执行本次清单？`);if(!accepted){say('已取消，没有清理文件。');return;}if(mine!==generation)return;let msiConfirmed=false;if(p.msiFileCount>0){msiConfirmed=await confirm(`单独确认删除旧 MSI 安装源\n\n本次包含 ${p.msiFileCount} 个 MSI，共 ${storageBytes(p.msiBytes)}。\n只核验码舱自有安装包及其已知产品家族，在当前用户和本机的安装记录；不检查其他用户，也不覆盖被其他产品通过自定义安装改造（transform）引用的情况。核验反映当时状态，不能保证其他安装程序此后不会改变记录；执行前会再次核验，有安装活动则拒绝清理。\n\n删除后无法恢复，今后修复或重新安装可能需要重新下载安装包。确定删除这些安装源吗？`);if(!msiConfirmed){say('已取消，未删除任何文件。');return;}}if(mine!==generation)return;const r=await api('/api/storage/apply',{id:p.id,manifestDigest:p.manifestDigest,confirmed:true,...(msiConfirmed?{msiConfirmed:true}:{})});say(`${r.outcome==='partial'?'部分完成':'处理完成'}：移出 ${r.removedFiles} 个文件，原文件 ${storageBytes(r.removedBytes)}。${r.note} ${r.failures.join('；')}`);}catch(e){say(e.message);}finally{busy=false;host.setAttribute('aria-busy','false');refresh.disabled=false;}}
  refresh.onclick=activate;return{activate,deactivate(){generation++;}};
 }

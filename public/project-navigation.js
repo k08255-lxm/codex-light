@@ -83,7 +83,8 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
       item.setAttribute('role', 'menuitem');
       item.tabIndex = -1;
       item.append(icon(document, glyph, { size: 18 }), document.createTextNode(label));
-      item.disabled = busy || !canManageThread(row.thread);
+      item.dataset.action = action;
+      item.disabled = busy || !canManageThread(row.thread, action);
       item.addEventListener('click', () => {
         const target = row.thread;
         closeMenu(true);
@@ -308,7 +309,8 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
       const motion=node.animate?.([{transform:`translateY(${delta}px)`},{transform:'none'}],{duration:200,easing:'cubic-bezier(0.22,1,0.36,1)'});
       if(motion)reorderAnimations.set(node,motion);
     }
-    if (menuOwner && (!keys.has((menuOwner.view || menuOwner).group.key) || (menuOwner.view && (busy || !canManageThread(menuOwner.thread)) && !menu.querySelector('button')?.disabled))) closeMenu(true);
+    if (menuOwner && !keys.has((menuOwner.view || menuOwner).group.key)) closeMenu(true);
+    if (menuOwner?.view) for (const item of menu.querySelectorAll('button')) item.disabled = busy || !canManageThread(menuOwner.thread, item.dataset.action);
     for (const key of views.keys()) if (!keys.has(key)) views.delete(key);
     setText(errorNode, error);
     errorNode.hidden = !error;

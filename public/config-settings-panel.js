@@ -1,3 +1,5 @@
+import {refreshButton} from './icons.js';
+
 const THREAD_LIMIT='agents.max_concurrent_threads_per_session';
 const labels={model:'默认模型',model_reasoning_effort:'思考强度',web_search:'网页搜索',approval_policy:'批准策略',sandbox_mode:'沙盒模式',[THREAD_LIMIT]:'并发线程上限'};
 const text=value=>value==null?'引擎默认':String(value).slice(0,2000);
@@ -8,25 +10,30 @@ export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWi
  const node=(tag,label,cls)=>{const n=doc.createElement(tag);if(label!==undefined)n.textContent=label;if(cls)n.className=cls;return n;};
  const button=(label,cls='btn')=>{const b=node('button',label,cls);b.type='button';return b;};
  const heading=node('h2','Codex 用户默认配置','section-title');
+ heading.id='config-defaults-heading';
  const note=node('p','保存后用于新会话。','fine');
  const status=node('p','','fine config-settings-status');status.setAttribute('role','status');
  const fields=node('div',undefined,'config-settings-fields'),diff=node('div',undefined,'config-settings-diff');
- const refresh=button('重新读取'),save=button('保存更改','btn primary'),confirm=button('确认更改','btn primary'),cancel=button('取消修改');
- const controls=node('div',undefined,'config-settings-controls');controls.append(refresh,cancel,save,confirm);
- container.replaceChildren(heading,note,fields,diff,status,controls);container.classList.add('config-settings-panel');
+ const refresh=refreshButton(doc,'重新读取'),save=button('保存更改','btn primary'),confirm=button('确认更改','btn primary'),cancel=button('取消修改');
+ const controls=node('div',undefined,'config-settings-controls');controls.append(cancel,save,confirm);
+ const defaultsPanel=node('div',undefined,'config-settings-panel');
+ const head=node('div',undefined,'settings-card-head');head.append(heading,refresh);
+ defaultsPanel.append(head,note,fields,diff,status,controls);container.replaceChildren(defaultsPanel);
  let snapshot=null,prepared=null,busy=false,unknown=false,generation=0,disposed=false;
- const windowPanel=node('section'),windowModel=node('select'),windowSize=node('input'),windowStatus=node('p','','fine');
- const windowSave=button('保存窗口大小','btn primary'),windowClear=button('恢复引擎默认'),catalogRefresh=button('重新读取模型目录');
+ const windowPanel=node('section',undefined,'config-settings-panel'),windowModel=node('select'),windowSize=node('input'),windowStatus=node('p','','fine');
+ const windowSave=button('保存窗口大小','btn primary'),windowClear=button('恢复引擎默认'),catalogRefresh=refreshButton(doc,'重新读取模型目录');
  const windowMode=node('strong'),catalogInfo=node('p','','fine');
  if(setContextWindow){
   const modelLabel=node('label','模型'),sizeLabel=node('label','上下文大小（tokens）');
   modelLabel.append(windowModel);sizeLabel.append(windowSize);
   windowSize.type='number';windowSize.min='1';windowSize.step='1';windowSize.inputMode='numeric';windowSize.placeholder='引擎默认';
   windowStatus.setAttribute('role','status');
-  const controls=node('div',undefined,'config-settings-controls');controls.append(windowSave,windowClear);if(readWindowCatalog)controls.append(catalogRefresh);
+  const controls=node('div',undefined,'config-settings-controls');controls.append(windowClear,windowSave);
   const fields=node('div',undefined,'config-settings-fields');
   for(const label of [modelLabel,sizeLabel]){const row=node('div',undefined,'config-settings-field');row.append(label);fields.append(row);}
-  windowPanel.append(node('h2','模型上下文窗口','section-title'),node('p','按模型设置，下次开始一轮时生效。','fine'),fields,windowMode,catalogInfo,controls,windowStatus);
+  const windowHead=node('div',undefined,'settings-card-head');windowHead.append(node('h2','模型上下文窗口','section-title'));
+  if(readWindowCatalog)windowHead.append(catalogRefresh);
+  windowPanel.append(windowHead,node('p','按模型设置，下轮生效。','fine'),fields,windowMode,catalogInfo,controls,windowStatus);
   container.append(windowPanel);
  }
  function showWindowInfo(){
@@ -147,7 +154,7 @@ export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWi
    const data=await read();if(!current(version))return;
    if(!data?.fields||typeof data.fields!=='object')throw Error();
    snapshot=data;unknown=false;renderFields();if(setContextWindow){showModels();windowStatus.textContent='';}
-   status.textContent=message||(inputs.size?'已读取当前配置。':'已读取当前配置，当前环境没有可修改的选项。');
+   status.textContent=message||(inputs.size?'':'当前环境没有可修改的选项。');
   }catch{if(current(version))status.textContent='配置读取失败，可重新读取。';}
   finally{if(current(version)){busy=false;sync();}}
  }

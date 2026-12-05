@@ -29,6 +29,46 @@ export function mountProvidersView(root, { api, paired }) {
     return node;
   };
   const quotas = mountProviderQuotas({ make, read: id => call('quota', { id }) });
+  const testDialog = $('provider-test-dialog'), testMode = $('provider-test-mode'), testModel = $('provider-test-model');
+  let testTarget, testGeneration = 0;
+  function testOptions() {
+    const inference = testMode.value === 'response' && !testTarget?.account;
+    $('provider-test-model-field').hidden = !inference;
+    testModel.required = inference;
+    $('provider-test-result').textContent = '';
+  }
+  function openTest(profile, connection, menu = []) {
+    testGeneration++;
+    testTarget = { account:profile.kind === 'official', connection };
+    $('provider-test-target').textContent = profile.name || connection.baseUrl;
+    testMode.parentElement.hidden = testTarget.account;
+    testMode.value = 'models';
+    testModel.value = menu[0] || '';
+    $('provider-test-models').replaceChildren(...menu.map(id => {const option=doc.createElement('option');option.value=id;return option;}));
+    $('provider-test-run').disabled = false;
+    testMode.disabled = testModel.disabled = false;
+    testOptions();
+    testDialog.showModal();
+  }
+  testMode.addEventListener('change',testOptions);
+  testModel.addEventListener('input',testOptions);
+  testDialog.addEventListener('close',()=>{testGeneration++;testTarget=null;});
+  $('provider-test-form').addEventListener('submit',async event=>{
+    event.preventDefault();
+    const run=$('provider-test-run'),result=$('provider-test-result');
+    if(!testTarget||run.disabled)return;
+    const ticket=testGeneration,mode=testTarget.account?'account':testMode.value;
+    const input={...testTarget.connection,mode,...(mode==='response'?{model:testModel.value.trim()}:{})};
+    run.disabled=testMode.disabled=testModel.disabled=true;
+    result.classList.remove('error');result.textContent='正在测试…';
+    try{
+      const answer=await call('test',input);
+      if(ticket!==testGeneration)return;
+      if(mode==='account') { quotas.update(input.id,answer); result.textContent='已连接，账号额度已刷新。'; }
+      else result.textContent=mode==='models'?'已连接，读取到 '+answer.count+' 个模型。':answer.model+' 已返回文本回复。';
+    }catch(error){if(ticket===testGeneration){result.textContent=error.message;result.classList.add('error');}}
+    finally{if(ticket===testGeneration)run.disabled=testMode.disabled=testModel.disabled=false;}
+  });
   function button(label, action) {
     const node = make('button', label, 'btn small');
     node.type = 'button';
@@ -72,6 +112,8 @@ export function mountProvidersView(root, { api, paired }) {
   function row(profile) {
     const current = snapshot.activeId === profile.id;
     const item = make('div', '', 'provider-row');
+    item.dataset.kind=profile.kind;
+    item.dataset.current=String(current);
     const mark = make('span', '', 'provider-mark');
     mark.append(icon(doc, profile.kind === 'official' ? 'user' : profile.kind === 'api' ? 'terminal' : 'computer'));
     const copy = make('div', '', 'provider-copy');
@@ -79,8 +121,20 @@ export function mountProvidersView(root, { api, paired }) {
     copy.append(name);
     let detail = profile.kind === 'api' ? profile.baseUrl : profile.email !== profile.name ? profile.email : '';
     if (profile.kind === 'official') detail = [detail, profile.currentLogin && '本机已登录'].filter(Boolean).join(' · ');
-    if (profile.id === null) detail = snapshot.defaultAccount?.email || '跟随本机 Codex 的供应商和登录状态。';
+    if (profile.id === null) detail = '本机已登录';
     if (detail) copy.append(make('small', detail, 'fine'));
+    if (profile.subscriptionUntil || profile.subscriptionStart || profile.subscriptionCheckedAt) {
+      const date = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'short',day:'numeric'});
+      const details=make('details','','provider-dates'),summary=make('summary','','provider-subscription');
+      summary.append(icon(doc,'calendar',{size:14}),doc.createTextNode(profile.subscriptionUntil
+        ? '订阅有效至 '+date.format(Date.parse(profile.subscriptionUntil)) : '订阅详情'),icon(doc,'down',{size:12}));
+      details.append(summary);
+      const stamp=new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'});
+      for(const [label,value] of [['本期开始',profile.subscriptionStart],['本期到期',profile.subscriptionUntil],['账号记录更新',profile.subscriptionCheckedAt]]) {
+        if(value)details.append(make('div',label+' · '+stamp.format(Date.parse(value))));
+      }
+      copy.append(details);
+    }
     if (profile.kind==='api' && profile.models?.length) {
       const id=profile.models[0],info=profile.modelMetadata?.[id];
       copy.append(make('small',profile.models.length+' 个模型 · 默认模型：'+(info?.displayName||id),'provider-menu-summary'));
@@ -92,6 +146,8 @@ export function mountProvidersView(root, { api, paired }) {
       item.classList.add('provider-account-row');
     }
     const actions = make('div', '', 'provider-actions');
+    const test = button('测试',()=>openTest(profile,profile.kind==='official'?{id:profile.id}:{id:profile.id,baseUrl:profile.baseUrl},profile.models));
+    test.classList.add('ghost');test.prepend(icon(doc,'activity',{size:15}));test.setAttribute('aria-label','测试'+profile.name+'的连接');
     if (current) {
       const flag = make('span', '使用中', 'provider-current');
       flag.prepend(icon(doc, 'check', { size: 15 })); actions.append(flag);
@@ -101,10 +157,12 @@ export function mountProvidersView(root, { api, paired }) {
         if (here()) { render(result); status('正在使用' + profile.name + '。'); }
       }));
       use.setAttribute('aria-label', '切换到' + profile.name);
-      actions.append(use);
+      use.classList.add('provider-switch');actions.append(use);
     }
+    actions.append(test);
     if (profile.id !== null) {
       const edit = button('编辑', () => openEditor(profile));
+      edit.classList.add('ghost','icon-only');edit.replaceChildren(icon(doc,'edit',{size:15}));edit.title='编辑'+profile.name;
       edit.setAttribute('aria-label', '编辑' + profile.name); actions.append(edit);
     }
     item.append(mark, copy);
@@ -116,10 +174,13 @@ export function mountProvidersView(root, { api, paired }) {
     quotas.clear();
     snapshot = data;
     $('provider-warning').textContent = data.warning || '';
-    $('provider-default').replaceChildren(row({ id: null, name: '跟随本机配置' }));
+    const selected=data.profiles.find(p=>p.id===data.activeId);
+    $('provider-source').textContent=selected?'当前使用 · '+selected.name:'当前使用 Codex 本机设置';
+    $('provider-use-local').hidden=data.activeId===null;
     for (const kind of ['official', 'api']) {
       const list = $('provider-' + kind + '-list');
       const profiles = data.profiles.filter(p => p.kind === kind);
+      if(kind==='official'&&data.defaultAccount)profiles.unshift({id:null,kind,name:data.defaultAccount.email||'本机登录账号',...data.defaultAccount});
       list.replaceChildren(...profiles.map(row));
       if (!profiles.length && !(kind === 'official' && data.defaultAccount)) list.append(make('p', kind === 'api' ? '尚未添加自定义API。' : '尚未添加官方账号。', 'provider-empty'));
     }
@@ -141,19 +202,28 @@ export function mountProvidersView(root, { api, paired }) {
     $('provider-model-tab').setAttribute('aria-pressed',String(models));
     form.querySelector('.provider-editor-body').scrollTop=0;
   }
-  const models = mountProviderModelEditor(form,{
-    readModels:params=>call('models',params),
-    connection:()=>{
+  function draftConnection() {
       const key=fields.apiKey.value.trim();
       return {baseUrl:fields.baseUrl.value.trim(),...(editing?.id?{id:editing.id}:{}),
         ...(fields.clearKey.checked||key?{apiKey:fields.clearKey.checked?'':key}:{})};
-    },
+  }
+  const models = mountProviderModelEditor(form,{
+    readModels:params=>call('models',params),
+    connection:draftConnection,
     showModels:()=>showPanel(true),
     feedback:(message,error=false)=>{
       const node=$('provider-discovery-status');node.textContent=message;node.classList.toggle('error',error);
     },
   });
   $('provider-connection-tab').addEventListener('click',()=>showPanel(false));
+  $('provider-editor-test').addEventListener('click',()=>{
+    if(!fields.baseUrl.reportValidity())return;
+    openTest({kind:'api',name:fields.name.value.trim()},draftConnection(),fields.models.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean));
+  });
+  $('provider-use-local').addEventListener('click',()=>mutate(async here=>{
+    const result=await call('activate',{id:null});
+    if(here()){render(result);status('已恢复 Codex 本机设置。');}
+  }));
   $('provider-model-tab').addEventListener('click',()=>{showPanel(true);models.auto();});
   for(const field of [fields.baseUrl,fields.apiKey,fields.clearKey])field.addEventListener('input',models.connectionChanged);
   const endpointFields=$('provider-endpoint-fields');
@@ -163,7 +233,7 @@ export function mountProvidersView(root, { api, paired }) {
     if(endpointFields.contains(event.relatedTarget)||event.relatedTarget?.closest?.('[data-provider-close],#provider-remove'))return;
     // Showing feedback resizes the centered dialog. Let the pointer's click
     // reach its original target before starting a read on focus departure.
-    automaticRead=setTimeout(()=>{if(editor.open&&doc.hasFocus()&&!endpointFields.contains(doc.activeElement))models.auto();},200);
+    automaticRead=setTimeout(()=>{if(editor.open&&!testDialog.open&&doc.hasFocus()&&!endpointFields.contains(doc.activeElement))models.auto();},200);
   });
   form.addEventListener('invalid',event=>{if($('provider-connection-panel').contains(event.target))showPanel(false);},true);
   function openEditor(profile = { kind: 'api', models: [] }) {
@@ -313,6 +383,7 @@ export function mountProvidersView(root, { api, paired }) {
       quotas.clear();
       confirmation?.abort(); confirmation = null;
       if (editor.open) editor.close();
+      if (testDialog.open) testDialog.close();
       if (pasteDialog.open) pasteDialog.close();
       if (loginDialog.open) loginDialog.close();
       login.deactivate();

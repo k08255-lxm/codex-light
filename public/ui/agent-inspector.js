@@ -1,6 +1,7 @@
 import {nativeAgents,agentLifecycle,agentAvatar,agentDisplayMetadata,agentGroupThreshold,agentGroupKey,agentGroupLabels} from './agents.js';
 import {dshStatusLabel} from '../dsh.js';
 import {renderMarkdown} from '../markdown.js';
+import {browserCompletionTitle,renderBrowserCompletion} from './browser-activity.js';
 import {boundedText,ItemStore} from '../store.js';
 import {icon} from '../icons.js';
 import {renderActivityRecord,activityItems,fileBatchLabel,createFileBatch,updateOperationBatch,collapseChildrenOnClose,renderCompactionRecord,describeItem,itemState} from '../activity-feed.js';
@@ -246,6 +247,11 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    if(item.type==='contextCompaction'){flush(false);part(itemKey,()=>renderCompactionRecord(document,item),JSON.stringify(item));continue;}
    if(!['agentMessage','userMessage'].includes(item.type)){operations.push(item);continue;}
    flush(false);
+   const browserTitle=browserCompletionTitle(item);
+   if(browserTitle!==null){
+    if(browserTitle)part(itemKey,()=>renderBrowserCompletion(document,browserTitle),JSON.stringify(['browser',browserTitle]));
+    continue;
+   }
    const text=item.type==='agentMessage'?asyncInputBodyText(item,item.text):(item.content||[]).filter(part=>part.type==='text').map(part=>part.text).join('\n');
    if(text)part(itemKey,()=>{const content=markdown(text,cwd,threadId||state.thread?.id);if(item.type==='userMessage')content.classList.add('agent-user-input');content.dataset.itemId=itemKey;return content;},JSON.stringify([item.type,cwd,text]));
    if(asyncInputDefinition(item)){

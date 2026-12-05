@@ -34,7 +34,7 @@ import {PluginActionService} from './plugin-actions.mjs';
 import {FileAttachmentStore,FILE_ATTACHMENT_REFERENCE_PREFIX} from './file-attachments.mjs';
 import {AccountLoginService} from './account-login.mjs';
 import {ProviderProfiles} from './provider-profiles.mjs';
-import {availableProviderModels,matchProviderModelIds,prepareProviderSave} from './provider-catalog.mjs';
+import {availableProviderModels,matchProviderModelIds,prepareProviderSave,testProviderConnection} from './provider-catalog.mjs';
 import {metadataFields} from './model-capabilities.mjs';
 import {parseProviderImport} from './provider-import.mjs';
 import {ProviderQuota} from './provider-quota.mjs';
@@ -125,6 +125,8 @@ publicFiles['/wsl-runtime-panel.js']='wsl-runtime-panel.js';
 publicFiles['/reasoning-timing.js']='reasoning-timing.js';
 publicFiles['/async-answer.js']='async-answer.js';
 publicFiles['/ui/async-input.js']='ui/async-input.js';
+publicFiles['/ui/browser-activity.js']='ui/browser-activity.js';
+publicFiles['/ui/settings-cards.css']='ui/settings-cards.css';
 publicFiles['/ui/agent-avatar.js']='ui/agent-avatar.js';
 publicFiles['/account-identity.js']='account-identity.js';
 publicFiles['/ui/title-settings.js']='ui/title-settings.js';
@@ -495,7 +497,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }
  const titleSummary=new TitleSummaryService(rpc,{root:metadataRoot,demo,...(wslCandidate?{
   codexHome:wslCandidate.codexHome,scratchRoot:wslPathToHost('/tmp',wslCandidate.distribution),toHost:value=>wslPathToHost(value,wslCandidate.distribution),
- }:{ }),onEvent:message=>broadcast(message)});await titleSummary.load();
+ }:{ }),onEvent:message=>{mobileNotifications.observe(message);broadcast(message);}});await titleSummary.load();
  let accountIdentityGeneration=0,accountIdentityPending=null;
  let quotaEstimateRead=null;
  async function readQuotaEstimate(){
@@ -581,7 +583,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const dshConfigSources=dshConfigSourcesService||new DshConfigSourcesService({demo});
  let dshWakeup=null,dshWakeupError=null;
  if(wslCandidate&&!demo){try{dshWakeup=new DshWakeup({root:path.join(wslSelectionStore.root,'wsl-profiles',runtimeProfile,'callbacks'),targetIdentity:runtimeProfile,rpc,sessions,onEvent:broadcast,beforeSend:()=>{if(stopping||engineStopped)throw Object.assign(new Error('Application is stopping'),{code:'CLIENT_CLOSING',outcome:'notExecuted'});updateReservation.assertOpen();if(storage.running)throw Object.assign(new Error('Storage maintenance is active'),{code:'STORAGE_BUSY',outcome:'notExecuted'});if(runtime.upgrading)throw Object.assign(new Error('Runtime upgrade is active'),{code:'RUNTIME_BUSY',outcome:'notExecuted'});}});}catch{dshWakeupError='Automatic DSH wakeup could not initialize; use dsh_wait until callback state is repaired.';}}
- const dshConnection=dshConnectionService||new DshConnectionService({rpc,demo,callbackStatus:()=>dshWakeup?{...dshWakeup.status(),...(dshWakeupError?{error:dshWakeupError}:{})}:null,...(wslCandidate?{bundles:{'native-wsl':new WslNativeDshBridge({candidate:wslCandidate,runtime:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath}),windows:new WslWindowsDshBridge({candidate:wslCandidate,wsl:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath})}}:{})});
+ const dsh=new DshReadService(rpc);
+ const probeConnection=()=>dsh.probeConnection(wslCandidate?.home||cwd||os.homedir());
+ const dshConnection=dshConnectionService||new DshConnectionService({rpc,demo,probeConnection,callbackStatus:()=>dshWakeup?{...dshWakeup.status(),...(dshWakeupError?{error:dshWakeupError}:{})}:null,...(wslCandidate?{bundles:{'native-wsl':new WslNativeDshBridge({candidate:wslCandidate,runtime:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath}),windows:new WslWindowsDshBridge({candidate:wslCandidate,wsl:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath})}}:{})});
  const requestTokens=new WeakMap();
  function availableRequests(access){return [...rpc.requests].filter(([,request])=>access==='local'||!localManagement(request.method));}
  function presentRequest(request){let bridgeRequestToken=requestTokens.get(request);if(!bridgeRequestToken){bridgeRequestToken=randomBytes(24).toString('hex');requestTokens.set(request,bridgeRequestToken);}return {...request,bridgeRequestToken};}
@@ -597,7 +601,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(typeof onDesktopLaunchInstaller!=='function')throw Object.assign(new Error('当前桌面宿主不支持启动应用安装程序'),{outcome:'notExecuted',code:'APP_UPDATE_HOST_UNAVAILABLE'});
   return onDesktopLaunchInstaller(file,metadata);
  }}:{})});
- const dsh=new DshReadService(rpc);const uploads=new UploadStore();const streams=new Map();const operations=new OperationStore();const runtime=runtimeManager||new RuntimeManager({currentPath:runtimeStartupError?'':command,currentSource:runtimeSource,operations,rpc,...(process.platform==='win32'&&!client?{occupancy:windowsRuntimeOccupied}:{})});let origin;let stopping=false;let closing;let serviceShutdown;let shutdownError=null;let engineStopped=false;let reopener;let reopenError=null;let remoteEnvironment=null;const remoteClients=new Set();let remotePairing=null;let pairingTimer;let stopAutomaticUpdates;
+ const uploads=new UploadStore();const streams=new Map();const operations=new OperationStore();const runtime=runtimeManager||new RuntimeManager({currentPath:runtimeStartupError?'':command,currentSource:runtimeSource,operations,rpc,...(process.platform==='win32'&&!client?{occupancy:windowsRuntimeOccupied}:{})});let origin;let stopping=false;let closing;let serviceShutdown;let shutdownError=null;let engineStopped=false;let reopener;let reopenError=null;let remoteEnvironment=null;const remoteClients=new Set();let remotePairing=null;let pairingTimer;let stopAutomaticUpdates;
  const desktopSleep=desktop&&onDesktopKeepAwake?new DesktopSleep({apply:onDesktopKeepAwake,sessions,streams,readDsh:(threadId,agentId)=>dsh.read({threadId,agentId,kind:'status'})}):null;
  const updateWork={rpc,sessions,terminal,dsh,operations,runtime};
  function assertProviderIdle(){
@@ -678,7 +682,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname==='/api/status' && req.method==='GET'){
      const identity=await remoteIdentity(requestAccess!=='local');
      if(identity.remoteHostId)res.setHeader('X-CodeCang-Remote-Host-Id',identity.remoteHostId);
-     json(res,200,{...identity,appVersion,connected:rpc.connected,runtimeTarget:wslActive?'wsl':'native',runtimeUnsupported:wslActive?['gitWrite','dshConfigSources','runtimeUpgrade',...(!wslCandidate?['dshConnection','gitRead']:[])]:[],demo,desktop:requestDesktop,access:requestAccess,canImportSkill:requestDesktop&&!!skillImporter,stopping,engineStopped,shutdownError,threadSessions:sessions.snapshot(),persistenceWarning:desktopState?.persistenceWarning||null,version:rpc.version||null,error:rpc.lastError||null,dshError:dsh.releaseError||dshResetError,dshWakeup:dshWakeup?.status()||{automaticWakeup:false,error:dshWakeupError},pendingRequests:availableRequests(requestAccess).map(([,request])=>presentRequest(request)),serverInstance:operations.serverInstance,operationRetentionMs:operations.retentionMs,reopenAvailable:requestAccess==='local'&&!!reopener,reopenError:requestAccess==='local'?reopenError:null,...(requestDesktop?{appUpdate:{...appUpdates.status(),demo},nodeUpdate:nodeUpdates?.status}:{})});return;
+     json(res,200,{...identity,appVersion,connected:rpc.connected,runtimeTarget:wslActive?'wsl':'native',runtimeUnsupported:wslActive?['gitWrite','dshConfigSources','runtimeUpgrade',...(!wslCandidate?['dshConnection','gitRead']:[])]:[],demo,desktop:requestDesktop,canSyncNativeTheme:requestDesktop&&typeof onDesktopTheme==='function',access:requestAccess,canImportSkill:requestDesktop&&!!skillImporter,stopping,engineStopped,shutdownError,threadSessions:sessions.snapshot(),persistenceWarning:desktopState?.persistenceWarning||null,version:rpc.version||null,error:rpc.lastError||null,dshError:dsh.releaseError||dshResetError,dshWakeup:dshWakeup?.status()||{automaticWakeup:false,error:dshWakeupError},pendingRequests:availableRequests(requestAccess).map(([,request])=>presentRequest(request)),serverInstance:operations.serverInstance,operationRetentionMs:operations.retentionMs,reopenAvailable:requestAccess==='local'&&!!reopener,reopenError:requestAccess==='local'?reopenError:null,...(requestDesktop?{appUpdate:{...appUpdates.status(),demo},nodeUpdate:nodeUpdates?.status}:{})});return;
     }
     if(url.pathname==='/api/lan/tunnel/status'&&req.method==='GET'){
      if(requestAccess!=='local')throw Object.assign(new Error('此操作仅限本机窗口'),{status:403});
@@ -1020,6 +1024,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      }
      else if(action==='save')result=await profiles.save(await prepareProviderSave(profiles,input,providerCatalogSources()));
      else if(action==='models')result=await availableProviderModels(profiles,input,fetch,providerCatalogSources());
+     else if(action==='test')result=input.mode==='account'&&fields==='id,mode'
+       ? await providerQuota.read(input.id,{fresh:true}) : await testProviderConnection(profiles,input);
      else if(action==='quota'&&fields==='id')result=await providerQuota.read(input.id);
      else if(action==='activate'&&fields==='id')result=await activateProvider(input.id);
      else if(action==='remove'&&fields==='id')result=await profiles.remove(input.id);
@@ -1246,6 +1252,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       const output=input.method==='thread/list'?await threadList.http(req,res,params):MUTATING_METHODS.has(input.method)?await threadList.mutate(forward):await forward();statistics.acknowledge(input.method,effective,output);if(output?.thread){artifacts.bindThread(output.thread);files.bindThread(output.thread);}
       if(identityGeneration===accountIdentityGeneration){
        if(output?.thread)childUsage.remember(output.thread);
+       if(input.method==='thread/name/set')mobileNotifications.routes.rename(params.threadId,params.name);
        if(input.method==='account/rateLimitResetCredit/consume')providerQuota.invalidate();
        if(input.method==='thread/list'&&!params.archived)for(const thread of output?.data||[])mobileNotifications.rememberThread(thread,true);
        else if(output?.thread)mobileNotifications.rememberThread(output.thread,['thread/start','thread/fork'].includes(input.method));
@@ -1276,7 +1283,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      const dshGeneration=dsh.generation;
      const result = MUTATING_METHODS.has(input.method)
        ? await operations.execute(input.requestId,input.method,input.permissionMode?{...params,permissionMode:input.permissionMode}:params,()=>{
-        if(['thread/name/set','thread/archive','thread/delete','thread/summary'].includes(input.method))return sessions.runIdle(params.threadId,run);
+        if(['thread/name/set','thread/archive','thread/delete','thread/summary'].includes(input.method))return sessions.manage(params.threadId,run,{allowActive:input.method==='thread/name/set'});
         return run();
        })
        : await run();

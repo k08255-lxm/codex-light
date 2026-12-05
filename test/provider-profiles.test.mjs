@@ -16,6 +16,16 @@ function credentials(user, generation = 1) {
   }};
 }
 const api = name => ({kind:'api', name, models:['example/model','example/model'], baseUrl:'https://api.example.test/v1/', apiKey:'synthetic-secret'});
+test('official cards expose subscription dates from the account record independently of token expiration',async()=>{
+ const auth=credentials('member');
+ const payload=JSON.parse(Buffer.from(auth.tokens.id_token.split('.')[1],'base64url'));
+ payload.exp=1;
+ Object.assign(payload['https://api.openai.com/auth'],{chatgpt_plan_type:'prolite',chatgpt_subscription_active_until:'2026-12-08T09:36:16Z'});
+ auth.tokens.id_token='test.'+Buffer.from(JSON.stringify(payload)).toString('base64url')+'.test';
+ const store=new ProviderProfiles();const snapshot=await store.importData(auth);
+ assert.equal(snapshot.profiles[0].subscriptionUntil,'2026-12-08T09:36:16.000Z');assert.equal(snapshot.profiles[0].planType,'prolite');
+ assert.ok(!JSON.stringify(snapshot).includes(auth.tokens.id_token));
+});
 async function directory(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'codecang-profile-test-'));
   t.after(() => rm(dir, {recursive:true, force:true}));

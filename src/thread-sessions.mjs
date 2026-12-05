@@ -5,15 +5,15 @@ const workMethods=new Set(['turn/start','review/start','thread/compact/start']);
 export class ThreadSessions {
  constructor(rpc,{onEvent=()=>{},onThreadLoaded=()=>{},contextWindows=null,closeTimeout=1000}={}){Object.assign(this,{rpc,onEvent,onThreadLoaded,contextWindows,closeTimeout});this.entries=new Map();this.queues=new Map();this.closed=false;}
  serial(id,run){const previous=this.queues.get(id)||Promise.resolve();const current=previous.catch(()=>{}).then(run);this.queues.set(id,current);current.finally(()=>{if(this.queues.get(id)===current)this.queues.delete(id);}).catch(()=>{});return current;}
- runIdle(id,run){return this.serial(id,async()=>{
+ manage(id,run,{allowActive=false}={}){return this.serial(id,async()=>{
   if(this.closed)throw fail('Light 正在关闭，此请求未发送','CLIENT_CLOSING');
-  const check=()=>{const entry=this.entries.get(id);if(entry?.activeTurnId||entry?.unknown)throw fail('对话正在运行或等待引擎确认，请稍后再试','TURN_ACTIVE');};
+  const check=()=>{const entry=this.entries.get(id);if(entry?.unknown||(!allowActive&&entry?.activeTurnId))throw fail('对话正在运行或等待引擎确认，请稍后再试','TURN_ACTIVE');};
   check();
   let current;
   try{current=await this.rpc.call('thread/read',{threadId:id,includeTurns:false});}
   catch(error){error.outcome='notExecuted';throw error;}
   if(current?.thread?.id!==id)throw fail('未能确认目标对话，请刷新列表后重试','THREAD_NOT_CONFIRMED');
-  if(current.thread.status?.type==='active')throw fail('对话正在运行，请稍后再试','TURN_ACTIVE');
+  if(!allowActive&&current.thread.status?.type==='active')throw fail('对话正在运行，请稍后再试','TURN_ACTIVE');
   check();
   return run(current.thread);
  });}

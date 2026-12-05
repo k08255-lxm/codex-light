@@ -37,6 +37,33 @@ function mount() {
 }
 const q = (host, selector) => host.querySelectorAll(selector);
 
+test('Computer Use completion is a plain-text activity in streaming and reopened conversations', () => {
+  const {host, view} = mount(), ledger = new TurnLedger();
+  const title = 'Checked desktop control availability';
+  const marker = '::browser-complete{title="' + title + '"}';
+  ledger.merge({id:'t', status:'inProgress'});
+  const message = text => agent('browser', 't', text, 'commentary', false);
+  const render = items => view.render(buildTurns(items, ledger, {activeTurnId:'t'}));
+  render([message(':')]);
+  for (const length of [2, 10, marker.length - 2, marker.length - 1, marker.length]) {
+    assert.equal(view.updateStreamingAnswer(message(marker.slice(0, length))), true);
+    assert.doesNotMatch(host.textContent, /::browser|\{title=/);
+  }
+  assert.match(host.querySelector('.browser-completion').textContent, /电脑操作.*Checked desktop control availability/);
+  assert.equal(view.updateStreamingAnswer(message(marker + ' 只是示例')), true);
+  assert.equal(host.querySelector('.browser-completion'), null);
+  assert.match(host.textContent, /只是示例/);
+
+  ledger.merge({id:'t', status:'completed'});
+  const reopened = mount();
+  reopened.view.render(buildTurns([user('u', 't', marker), agent('browser','t',marker,'commentary'),
+    agent('a','t',marker,'final_answer')], ledger));
+  assert.equal(reopened.host.querySelectorAll('.browser-completion').length, 1);
+  assert.ok(reopened.host.querySelector('.turn-work-body').querySelector('.browser-completion'));
+  assert.equal(reopened.host.querySelector('.userMessage').textContent, marker);
+  assert.equal(reopened.host.querySelector('[data-item-id="a"]').textContent, marker);
+});
+
 test('live agent events, attributed results, partial replies and questions fold in order with the completed turn', () => {
   const {host,view}=mount(),ledger=new TurnLedger();
   ledger.merge({id:'t',status:'inProgress'});

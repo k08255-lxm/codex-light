@@ -1,7 +1,7 @@
 import { codexQuotaBucket, sidebarQuotaWindows, usageReadFailure } from '../public/account-quota.js';
 
 const ttl = 5 * 60_000;
-const fail = message => Object.assign(new Error(message), { status: 409, outcome: 'notExecuted' });
+const fail = message => Object.assign(new Error(message), { status: 409, outcome: 'notExecuted', quotaReason: true });
 const readIdentity = async rpc => {
   const { account, workspaceRouting } = await rpc.call('account/read', { refreshToken: false });
   if (account?.type !== 'chatgpt') throw fail('当前没有可读取额度的官方账号。');
@@ -28,7 +28,7 @@ export class ProviderQuota {
   }
   invalidate() { this.cache.clear(); }
 
-  async read(id) {
+  async read(id, {fresh=false}={}) {
     if (this.closed) throw fail('额度读取已关闭。');
     const profile = await this.store.resolve(id);
     const activeId = () => this.rpc.activeProfile?.id ?? null;
@@ -41,7 +41,7 @@ export class ProviderQuota {
     }
     const key = JSON.stringify([id, profile ? profile.credentialVersion : identity(local)]);
     const cached = this.cache.get(key);
-    if (cached?.until > this.now()) return cached.value;
+    if (!fresh && cached?.until > this.now()) return cached.value;
     if (this.pending.has(key)) return this.pending.get(key);
     const run = async () => {
       if (this.closed) throw fail('额度读取已关闭。');
@@ -60,8 +60,12 @@ export class ProviderQuota {
             cacheKey = JSON.stringify([id, renewed.credentialVersion]);
           }
         }
-      } catch {
-        throw fail('暂时无法读取此账号的额度。请检查网络或重新授权该账号。');
+      } catch (error) {
+        const {httpStatus,rpcCode,kind} = usageReadFailure(error);
+        const reason = httpStatus ? 'HTTP ' + httpStatus : kind === 'timeout' ? '请求超时' :
+          kind === 'connection' ? '引擎未连接' : error?.code === 'EBUSY' ? '查询进程尚未释放临时目录' :
+          error?.quotaReason ? error.message : '查询失败';
+        throw fail('暂时无法读取此账号的额度（' + reason + (reason === '查询失败' && rpcCode ? ' '+rpcCode : '') + '）。');
       }
       if (live && activeId() !== id) throw fail('当前账号已切换，请重新读取。');
       const future = value.windows.map(w => w.resetsAt * 1000).filter(t => t > this.now());

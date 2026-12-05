@@ -1,5 +1,5 @@
 const validId=value=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(value);
-const titleText=value=>Array.from(String(value||'Codex 任务').replace(/[\x00-\x1f\x7f]/g,' ')).slice(0,40).join('');
+const titleText=value=>Array.from((String(value||'').replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim()||'新对话')).slice(0,40).join('');
 
 // Foreground and background consume the same server-confirmed task projection.
 export function createTaskMonitor({post,title=()=>''}){
@@ -9,7 +9,7 @@ export function createTaskMonitor({post,title=()=>''}){
   const valid=task=>validId(task?.threadId)&&validId(task?.turnId);
   function send(task){
     if(!enabled)return;
-    const data={threadId:task.threadId,turnId:task.turnId,title:titleText(title(task.threadId)),state:task.state};
+    const data={threadId:task.threadId,turnId:task.turnId,title:titleText(task.title||title(task.threadId)),state:task.state};
     if(task.phase)data.phase=task.phase;
     if(task.details && ['running','waiting'].includes(task.state))data.details=task.details;
     post(data);known.add(task.threadId);
@@ -43,7 +43,7 @@ export function createTaskMonitor({post,title=()=>''}){
     for(const task of results.values())send(task);
     for(const [threadId,task] of next){
       const previous=active.get(threadId);
-      if(!connected||previous?.turnId!==task.turnId||previous.state!==task.state||previous.phase!==task.phase||JSON.stringify(previous.details)!==JSON.stringify(task.details))send(task);
+      if(!connected||previous?.turnId!==task.turnId||previous.state!==task.state||previous.phase!==task.phase||previous.title!==task.title||JSON.stringify(previous.details)!==JSON.stringify(task.details))send(task);
     }
     active.clear();for(const [id,task] of next)active.set(id,task);
     connected=true;
@@ -94,10 +94,10 @@ export function mountTaskNotifications({document,window,snapshot,title,resolveTa
     status.textContent=labels[result.reason]||result.taskSummary||'任务通知已开启。';failed=false;
     if(promotion){
       const messages = {
-        promoted: 'Android 已将运行中的任务提升为实时通知。显示位置由手机系统决定。',
-        standard: '运行中的任务已发到通知栏，系统暂未将它提升为实时通知。',
+        promoted: '正在显示实时通知。',
+        standard: '当前显示为普通通知。',
         ineligible: '运行中的任务已发到通知栏，当前系统判定这条通知不符合实时通知条件。',
-        ready: '系统允许实时通知。开始任务后可在这里查看它是否已被提升。',
+        ready: '实时通知已就绪。',
         blocked: '系统暂不允许码舱发送实时通知，可在「实时通知设置」中查看。',
         channel_min: '「任务状态」通知类别的重要性为最低，无法显示实时通知。可在「系统通知设置」中调整。',
         unsupported: 'Android 16 以下仅支持普通任务通知。'
@@ -109,7 +109,7 @@ export function mountTaskNotifications({document,window,snapshot,title,resolveTa
     }
     if(backgroundPanel){
       backgroundPanel.hidden=typeof bridge.setBackgroundNotifications!=='function';
-      const backgroundMessages={off:'后台同步已停止。深度休眠或离开可访问电脑的网络时，系统可能暂停同步。',connecting:'正在连接配对电脑…',active:'后台同步已连接。',engine_offline:'已连接电脑，等待 Codex 恢复。',network_error:'暂时无法访问配对电脑，正在重试。',unauthorized:'配对授权已失效，请重新连接电脑。',incompatible:'电脑版本不支持后台同步，请更新电脑端。',permission_required:'请先允许应用发送系统通知。',unavailable:'系统暂未启动后台同步，请回到应用后重试。',expired:'本次后台同步已结束，可再次开启。'};
+      const backgroundMessages={off:'后台同步已停止。',connecting:'正在连接配对电脑…',active:'后台同步已连接。',engine_offline:'已连接电脑，等待 Codex 恢复。',network_error:'暂时无法访问配对电脑，正在重试。',unauthorized:'配对授权已失效，请重新连接电脑。',incompatible:'电脑版本不支持后台同步，请更新电脑端。',permission_required:'请先允许应用发送系统通知。',unavailable:'系统暂未启动后台同步，请回到应用后重试。',expired:'本次后台同步已结束，可再次开启。'};
       backgroundStatus.textContent=backgroundMessages[result.background]||backgroundMessages.off;
       background.checked=['connecting','active','engine_offline','network_error'].includes(result.background);
     }

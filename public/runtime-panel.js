@@ -68,7 +68,7 @@ export function mountRuntimePanel(container,{read,check,upgrade,configure,queryP
  const autoCheck=switchInput(doc),autoInstall=switchInput(doc);
  preferences.append(preference('下次启动的来源',null,source),preference('自动检查 npm 更新',null,autoCheck),preference('下次启动前安装 npm 更新','完全退出再打开时安装，托盘模式仍在运行。',autoInstall));
  const automaticStatus=el('p','','runtime-intro');automaticStatus.setAttribute('role','status');preferences.append(automaticStatus);
- const options=el('details',undefined,'engine-options');options.append(el('summary','启动与自动更新设置'),preferences);
+ const options=el('section',undefined,'engine-options');options.append(el('h2','启动与自动更新','section-title'),preferences);
  section.append(header,tableHead,rows,status,options);container.replaceChildren(section);
  const now=()=>{try{const value=clock();return Number.isFinite(value)?value:Date.now();}catch{return Date.now();}};
  const latestFresh=latest=>!!latest&&!latest.stale&&validLatest(latest)&&(()=>{const age=now()-Date.parse(latest.checkedAt);return Number.isFinite(age)&&age>=0&&age<=CHECK_TTL;})();

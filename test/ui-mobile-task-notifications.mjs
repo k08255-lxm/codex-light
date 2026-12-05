@@ -34,7 +34,6 @@ client.call = async (method, params) => {
     redemptions.push(params);sampleCredits.find(c=>c.id===params.creditId).status='redeemed';return {outcome:'reset'};
   }
   const result = await engineCall(method, params);
-  if (method === 'thread/items/list') contentReads.push(params.threadId);
   if (method === 'thread/list') return {...result, data:result.data.filter(thread => !hidden.includes(thread.id))};
   return result;
 };
@@ -90,12 +89,17 @@ try {
       updateTaskNotification:json => window.taskCalls.push(JSON.parse(json)),
       taskNotificationOpened:id => window.taskOpened.push(id)};
   },token);
-  const feed = () => page.evaluate(async () => {
-    const response = await fetch('/api/mobile/notification-state',{
+  page.on('request',request=>{
+    if(request.method()!=='POST'||new URL(request.url()).pathname!=='/api/rpc')return;
+    const {method,params}=request.postDataJSON();
+    if(method==='thread/items/list'||(method==='thread/read'&&params.includeTurns)||(method==='thread/turns/list'&&params.itemsView==='full'))contentReads.push(params.threadId);
+  });
+  const feed = (details=false) => page.evaluate(async details => {
+    const response = await fetch('/api/mobile/notification-state'+(details?'?details=1':''),{
       headers:{Authorization:'Bearer ' + window.CodexLightNative.getToken()}});
     if (!response.ok) throw new Error('Feed status ' + response.status);
     return response.json();
-  });
+  },details);
   const waitForTask = (thread,state) => page.waitForFunction(([id,value]) =>
     window.taskCalls.some(call => call.threadId === id && call.state === value),[thread.id,state]);
   const open = async thread => {
@@ -119,7 +123,9 @@ try {
   sameIds((await feed()).running,[root]);
   start(other);
   await waitForTask(other,'running');
-  sameIds((await feed()).running,[root,other]);
+  const simple=(await feed()).running;
+  sameIds(simple,[root,other]);assert.ok(simple.every(task=>!('title' in task)));
+  assert.deepEqual((await feed(true)).running.map(task=>task.title).sort(),[root.name,other.name].sort());
   await open(other);
   assert.equal(await page.locator('#thread-title').textContent(),other.name);
   await open(second);

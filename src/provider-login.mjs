@@ -12,7 +12,9 @@ import {isolateProviderLaunch,officialBackend} from './provider-runtime.mjs';
 // must not replace the shared CLI login or the engine serving a conversation.
 export async function openProviderAuthSession({command,wslRuntime,wslCandidate,initialAuth}){
  let home,launch;
- const overrides=['-c','cli_auth_credentials_store="file"','-c','model_provider="openai"',
+ // Login and quota reads do not need the plugin marketplace. A background
+ // Git clone can otherwise retain the temporary home after the engine exits.
+ const overrides=['-c','features.plugins=false','-c','features.remote_plugin=false','-c','cli_auth_credentials_store="file"','-c','model_provider="openai"',
    '-c','chatgpt_base_url='+JSON.stringify(officialBackend),'-c','openai_base_url='+JSON.stringify(officialBackend+'codex')];
  const clear=['CODEX_SQLITE_HOME','CODEX_HOME'];
  if(wslCandidate){
@@ -26,7 +28,9 @@ export async function openProviderAuthSession({command,wslRuntime,wslCandidate,i
   launch={...base,args};
  }else{
   home=await mkdtemp(path.join(os.tmpdir(),'codecang-auth-'));
-  const base=isolateProviderLaunch({command,cwd:home},{clear});
+  // Native subprocesses may outlive the RPC pipe. Their working directory must
+  // not keep the short-lived credential directory locked on Windows.
+  const base=isolateProviderLaunch({command,cwd:os.tmpdir()},{clear});
   launch={...base,env:{...base.env,CODEX_HOME:home},args:[...base.args,...overrides]};
  }
  const rpc=new RpcClient(launch);

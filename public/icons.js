@@ -8,6 +8,7 @@ const ICONS = {
   // Brand: an open aperture with a point of light.
   brand: [['path', { d: 'M16.6 7.5A6.4 6.4 0 1 0 16.6 16.5' }], ['circle', { cx: '18.6', cy: '12', r: '1.5', fill: DOT }]],
   // Navigation
+  providers: [['rect', {x:'4',y:'4.5',width:'16',height:'6',rx:'1.8'}],['rect',{x:'4',y:'13.5',width:'16',height:'6',rx:'1.8'}],['path',{d:'M7.5 7.5h.8m-.8 9h.8'}]],
   home: [['path', { d: 'M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H11l-4 3.5v-3.5h-.5a2 2 0 0 1-2-2z' }]],
   compose: [['path', { d: 'M11.5 5H6.5a2 2 0 0 0-2 2v10.5a2 2 0 0 0 2 2H17a2 2 0 0 0 2-2v-5' }], ['path', { d: 'M16.8 4.2a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L13 14l-3 .8.8-3z' }]],
   chart: [['path', { d: 'M4.5 4.5v13a2 2 0 0 0 2 2h13' }], ['path', { d: 'M8.5 14.5l3.2-3.6 2.8 2.3 4.5-5.7' }]],
@@ -80,3 +81,12 @@ export function icon(document, name, { size = 18 } = {}) {
   return svg;
 }
 export function hydrateIcons(document, root = document) { for (const node of root.querySelectorAll('[data-icon]')) node.replaceWith(icon(document, node.dataset.icon)); }
+export function refreshButton(document, label) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn icon-only ghost';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.append(icon(document, 'refresh', {size:16}));
+  return button;
+}

@@ -97,6 +97,22 @@ test('a failed desktop preference read uses defaults explicitly instead of brows
  assert.equal(h.document.documentElement.dataset.theme,'dark');assert.match(h.$('preference-status').textContent,/无法读取本机偏好.*默认外观/);assert.equal(h.notices.at(-1)[1],true);
 });
 
+test('appearance refresh retries a failed caption sync and clears the icon feedback after acknowledgement',async()=>{
+ let fail=true;
+ const h=await view({desktop:true,api:async path=>{
+  if(path==='/api/desktop/preferences')return {preferences:DEFAULT_PREFERENCES};
+  if(path==='/api/desktop/theme'&&fail)throw new Error('caption unavailable');
+  return {};
+ }});
+ await h.prefs.loadDesktopState();await h.settle();
+ const refresh=h.$('preference-native-reload');
+ assert.equal(refresh.dataset.syncFailed,'true');
+ assert.equal(h.$('preference-status').textContent,'');
+ fail=false;const before=h.calls.length;refresh.click();await h.settle();
+ assert.deepEqual(h.calls.slice(before).map(([path])=>path),['/api/desktop/preferences','/api/desktop/theme']);
+ assert.equal(refresh.dataset.syncFailed,'false');assert.equal(refresh.title,'刷新外观设置');
+});
+
 test('companion slider previews continuously and preserves the latest release across a slow or failed save',async()=>{
  const messages=[],sizes=[];
  let saved={...DEFAULT_PREFERENCES,desktopCompanion:'lulu'},resume,fail=false;

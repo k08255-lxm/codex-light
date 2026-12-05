@@ -70,8 +70,7 @@ async function sendDraft(page, message) {
   await page.locator('#prompt').fill(message);
   const sent = page.waitForResponse(response => response.url().endsWith('/api/rpc') &&
     response.request().postDataJSON()?.method === 'turn/start');
-  await page.locator('#send').click();
-  const response = await sent;
+  const [response] = await Promise.all([sent, page.locator('#send').click()]);
   assert.ok(response.ok(), await response.text());
   return response.request().postDataJSON().params;
 }
@@ -298,4 +297,42 @@ test('provider switch refreshes an open thread and the next draft sends the edit
   assert.equal(client.modelTurns.at(-1).model, 'custom-secondary');
   const items=client.items.get(selected.threadId);
   assert.ok(items.some(({item})=>item.type==='userMessage'&&item.content.some(part=>part.type==='image'&&part.url.startsWith('data:image/png;base64,'))));
+});
+
+test('running conversations keep the action menu and another project’s new-chat button available', async t => {
+  const page = await open(t);
+  await chooseProject(page, 'Active');
+  await page.locator('#project-dialog').waitFor({state:'hidden'});
+  let releaseList;
+  const listGate = new Promise(resolve => { releaseList = resolve; });
+  await page.route('**/api/rpc', async route => {
+    if (route.request().postDataJSON()?.method === 'thread/list') await listGate;
+    await route.continue();
+  });
+  try {
+    const sent = await sendDraft(page, 'Keep this task running');
+    const turn = client.turns.get(sent.threadId).at(-1);
+    for (const timer of client.timers.get(turn.id) || []) clearTimeout(timer);
+    await page.locator('#new-thread:enabled').waitFor();
+    const pencil = page.getByRole('region', { name: 'Older', exact: true }).getByRole('button', { name: '新建聊天' });
+    assert.equal(await pencil.isEnabled(), true, 'send acknowledgement should unlock the sidebar without a thread-list refresh');
+    releaseList();
+    const menu = page.locator('#thread-menu-button');
+    assert.equal(await menu.isEnabled(), true);
+    await menu.locator('svg').click();
+    assert.equal(await page.locator('#thread-menu').isVisible(), true);
+    assert.equal(await page.locator('#rename-thread').isEnabled(), true);
+    assert.equal(await page.locator('#archive-thread').isDisabled(), true);
+    await page.locator('#rename-thread').click();
+    await page.locator('#rename-input').fill('Renamed during the task');
+    await page.locator('#rename-save').click();
+    await page.locator('#rename-dialog').waitFor({state:'hidden'});
+    assert.equal(client.threads.get(sent.threadId).name,'Renamed during the task');
+    await pencil.click();
+    await page.waitForFunction(() => document.querySelector('#cwd-label').textContent === 'Older');
+    const next = await sendDraft(page, 'Start in the other project');
+    assert.equal(next.cwd, path.join(root, 'Older'));
+    assert.notEqual(next.threadId, sent.threadId);
+    assert.equal(turn.status, 'inProgress');
+  } finally { releaseList(); }
 });

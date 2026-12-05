@@ -19,7 +19,7 @@ test('pendingRestart is stated explicitly; saving never claims the running bridg
   const h = harness([status(), status({ revision: 'r2', selectedSourceIds: ['profile:desktop', 'profile:work'] })]);
   h.view.activate(); await settle();
   const text = h.host.textContent;
-  assert.match(text, /待重启生效/); assert.match(text, /当前运行的 DSH 桥尚未加载此功能/); assert.match(text, /仅影响之后新建的 runtime/);
+  assert.match(text, /待重启生效/); assert.match(text, /重启 DSH 桥后，新建任务将使用这些来源/); assert.match(text, /新任务生效/);
   assert.match(text, /包含 inline secret，已拒绝/); assert.doesNotMatch(text, /apiKey|Authorization|headers/i);
   assert.equal(h.boxes()[2].disabled, true, 'an invalid source cannot be newly selected');
   assert.equal(h.byText('保存选择').disabled, true, 'nothing to save before a change');
@@ -34,7 +34,7 @@ test('pendingRestart is stated explicitly; saving never claims the running bridg
 test('active state, drift with autoFollow off, and manual snapshot refresh', async () => {
   const h = harness([status({ activation: { state: 'active', restartRequired: false }, autoFollow: false, drift: true }), status({ activation: { state: 'active' }, autoFollow: false })]);
   h.view.activate(); await settle();
-  assert.match(h.host.textContent, /已启用/); assert.match(h.host.textContent, /自动跟随已关闭：新 runtime 仍使用冻结快照/);
+  assert.match(h.host.textContent, /已启用/); assert.match(h.host.textContent, /自动跟随已关闭，可手动更新快照/);
   assert.equal(h.toggle().checked, false);
   h.byText('立即更新快照').click(); await settle();
   assert.deepEqual(h.calls[1], ['/api/dsh/config-sources/refresh', {}]);
@@ -78,7 +78,7 @@ const builtinRadio = h => h.host.querySelectorAll('input').find(i => i.type === 
 test('built-in only: deselecting every source saves sourceIds [] instead of demanding a source', async () => {
   const h = harness([status(), status({ revision: 'r2', selectedSourceIds: [], effective: { revision: 'snapB', generatedAt: '2026-11-12T07:00:00Z', sourceIds: [], mode: 'builtin', sourceHashes: {}, providerCount: 0 } })]);
   h.view.activate(); await settle();
-  assert.match(h.host.textContent, /内置 provider \+ 所选来源导入/);
+  assert.match(h.host.textContent, /DSH 内置及所选来源/);
   assert.equal(builtinRadio(h).checked, false);
   h.boxes()[0].checked = false; h.boxes()[0].dispatch('change');
   assert.equal(builtinRadio(h).checked, true, 'empty selection is shown as the built-in-only choice');
@@ -87,7 +87,7 @@ test('built-in only: deselecting every source saves sourceIds [] instead of dema
   assert.deepEqual(h.calls[1], ['/api/dsh/config-sources/configure', { sourceIds: [], autoFollow: true, expectedRevision: 'r1' }]);
   assert.doesNotMatch(h.host.textContent, /至少选择/);
   assert.match(h.host.textContent, /已保存为使用 DSH 默认服务配置；重启 DSH 桥后才会对新 runtime 生效/);
-  assert.match(h.host.textContent, /仅 DSH 内置 provider（不额外导入）/);
+  assert.match(h.host.textContent, /DSH 内置/);
   assert.equal(h.host.querySelector('.dshcfg-activation').dataset.mode, 'builtin');
   assert.equal(h.byText('立即更新快照').disabled, true, 'no source file to re-read');
 });
@@ -103,7 +103,7 @@ test('a fresh install (no sources, builtin effective mode) is usable and shows t
   const h = harness([status({ selectedSourceIds: [], sources: [], effective: { revision: 'snap0', generatedAt: '2026-11-12T06:00:00Z', sourceIds: [], mode: 'builtin', providerCount: 0 } })]);
   h.view.activate(); await settle();
   assert.equal(builtinRadio(h).checked, true);
-  assert.match(h.host.textContent, /使用 DSH 默认服务配置/); assert.match(h.host.textContent, /可只使用内置模型/);
+  assert.match(h.host.textContent, /使用 DSH 默认服务配置/); assert.match(h.host.textContent, /尚未发现其他配置文件/);
   assert.doesNotMatch(h.host.textContent, /个导入 provider/);
 });
 test('a broken explicitly selected source still reports its backend error and blocks saving it', async () => {

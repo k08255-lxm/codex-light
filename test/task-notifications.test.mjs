@@ -22,6 +22,12 @@ test('task notifications require opt-in and report each authoritative transition
  monitor.apply(view([],[terminal()]));assert.equal(sent.at(-1).state,'completed');
  const count=sent.length;monitor.refresh();monitor.apply(view([],[terminal()]));assert.equal(sent.length,count);
 });
+test('a rename updates the running notification even when its phase stays the same',()=>{
+ const {monitor,sent}=fixture();monitor.setEnabled(true);
+ for(const title of ['前一个标题','新标题','新标题'])monitor.apply(view([{...active(),title}]));
+ assert.deepEqual(sent.map(task=>task.title),['前一个标题','新标题']);
+});
+
 test('past terminal states are silent on cold start and never replace a newer task',()=>{
  const {monitor,sent}=fixture();monitor.setEnabled(true);
  monitor.apply(view([],[terminal('previous')],true));assert.deepEqual(sent,[]);
@@ -112,12 +118,12 @@ test('mobile settings distinguish Android promotion and ordinary delivery', () =
   const text = document.getElementById('mobile-task-promotion-status');
   const settings = document.getElementById('mobile-task-promotion-settings');
   const refresh = () => window.dispatchEvent(new Event('codexlight-task-notification-status'));
-  assert.match(text.textContent, /已发到通知栏，系统暂未/);
+  assert.match(text.textContent, /普通通知/);
   settings.dispatch('click');
   assert.equal(opened, 1);
 
   for (const [promotion, expected] of [
-    ['ready', /开始任务后/], ['promoted', /Android 已将/], ['ineligible', /不符合实时通知条件/],
+    ['ready', /实时通知已就绪/], ['promoted', /正在显示实时通知/], ['ineligible', /不符合实时通知条件/],
     ['channel_min', /重要性为最低/], ['blocked', /系统暂不允许/]
   ]) {
     result.promotion = promotion;

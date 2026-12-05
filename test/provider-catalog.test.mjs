@@ -1,7 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {availableProviderModels,matchProviderModelIds,prepareProviderSave} from '../src/provider-catalog.mjs';
+import {availableProviderModels,matchProviderModelIds,prepareProviderSave,testProviderConnection} from '../src/provider-catalog.mjs';
 import {PricingService} from '../src/pricing.mjs';
+
+test('connection tests bind stored credentials, distinguish listing from inference and require a completed text response',async()=>{
+ const baseUrl='https://provider.example/v1',store={resolve:async()=>({kind:'api',baseUrl,apiKey:'saved-key'})};
+ const input={id:'saved',baseUrl};
+ assert.deepEqual(await testProviderConnection(store,{...input,mode:'models'},async(url,options)=>{
+  assert.equal(url,baseUrl+'/models');assert.equal(options.headers.Authorization,'Bearer saved-key');
+  return Response.json({data:[{id:'one'}]});
+ }),{count:1});
+ const probe={...input,mode:'response',model:'one'};
+ await assert.rejects(testProviderConnection(store,{...probe,baseUrl:'https://another.example/v1'},()=>assert.fail()),/地址已变更/);
+ const completed={status:'completed',output:[{type:'message',content:[{type:'output_text',text:'OK'}]}]};
+ for(const body of [JSON.stringify(completed),'data: '+JSON.stringify({type:'response.completed',response:completed})+'\n\n']){
+  const result=await testProviderConnection(store,probe,async(url,options)=>{
+   assert.equal(url,baseUrl+'/responses');assert.equal(options.redirect,'error');
+   assert.equal(JSON.parse(options.body).model,'one');assert.equal(options.headers.Authorization,'Bearer saved-key');
+   return new Response(body);
+  });
+  assert.deepEqual(result,{model:'one'});
+ }
+ for(const body of ['{}','data: {"type":"response.output_text.delta","delta":"OK"}\n\n','data: {"type":"response.failed"}\n\n']){
+  await assert.rejects(testProviderConnection(store,probe,async()=>new Response(body)),/未返回已完成/);
+ }
+ await assert.rejects(testProviderConnection(store,probe,async()=>new Response('private diagnostic',{status:401})),e=>e.message.includes('401')&&!e.message.includes('private'));
+});
 
 test('model discovery keeps the saved key bound to the original endpoint and never returns upstream error text',async()=>{
  const baseUrl='https://example.test/v1';

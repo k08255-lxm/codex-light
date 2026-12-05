@@ -37,10 +37,14 @@ const emit = (method, data) => client.emit('event', { method, params: { threadId
 try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe' });
   const width = Number(process.env.SCROLL_VIEWPORT_WIDTH) || 1280, mobile = width < 760;
-  page = await browser.newPage({ viewport: { width, height: 850 }, isMobile: mobile, hasTouch: mobile }); page.setDefaultTimeout(8000); page.on('pageerror', error => errors.push(error.message));
+  page = await browser.newPage({ viewport: { width, height: mobile?849:850 }, deviceScaleFactor:mobile ? 1220/390 : 1, isMobile: mobile, hasTouch: mobile }); page.setDefaultTimeout(8000); page.on('pageerror', error => errors.push(error.message));
   if (mobile) await page.addInitScript(() => { window.CodexLightNative = { isNativeApp: () => true, setToolbarIntegrated() {} }; });
   const openThread = async name => { const sidebar=page.locator('#rail-sidebar');if(mobile&&await sidebar.getAttribute('aria-expanded')!=='true')await sidebar.click();await page.locator('.project-group-thread').filter({hasText:name}).click(); };
   await page.goto(app.url); await page.getByRole('button',{name:'使用此主题'}).click(); await openThread(thread.name);
+  const pill=page.locator('.composer-overlays #live-changes .changes-pill');
+  await pill.locator('.pill-text').filter({hasText:'2 个文件正在更改'}).waitFor();
+  const pillBox=await pill.boundingBox(),promptBox=await page.locator('#prompt').boundingBox();
+  assert.ok(pillBox.y+pillBox.height<=promptBox.y,'full diff pill is above the prompt');
   await page.locator('.turn-process > summary').click();
   const batch=page.locator('.turn-process .file-batch');
   assert.equal(await batch.getAttribute('open'),null);
@@ -77,6 +81,24 @@ try {
   await page.waitForTimeout(220); await check(completed, completedSaved, 'corrected completed diff'); assert.ok((await completed.textContent()).includes('corrected final diff'), 'final correction is rendered');
   checks.push('completed file-summary diff retains node and both scroll axes after correction');
 
+  emit('turn/started',{turnId:'next-turn',turn:{id:'next-turn',status:'inProgress'}});
+  await pill.locator('.pill-text').filter({hasText:'2 个文件已更改'}).waitFor();
+  await pill.click();
+  await page.locator('#changes-panel .changes-file').filter({hasText:'fixture.js'}).waitFor();
+  const jump=page.locator('.scroll-to-bottom');
+  if(await jump.isVisible()){
+    await page.waitForFunction(()=>{
+      const jump=document.querySelector('.scroll-to-bottom').getBoundingClientRect();
+      return [...document.querySelectorAll('#live-changes > *')].every(el=>{
+        const box=el.getBoundingClientRect();
+        return box.right<=jump.left||box.left>=jump.right||box.bottom<=jump.top||box.top>=jump.bottom;
+      });
+    });
+  }
+  const screenshot=await page.screenshot({path:path.join(out,`composer-diff-${width}.png`)});
+  if(width===390)assert.deepEqual([screenshot.readUInt32BE(16),screenshot.readUInt32BE(20)],[1220,2656]);
+  await page.locator('#changes-panel button[aria-label="关闭"]').click();
+  checks.push('a new turn with no edits retains the preceding diff above the prompt');
   await openThread(evidenceThread.name);
   const evidenceRow=page.locator('.changes-file').filter({hasText:evidencePath});
   const evidenceEvent=(method,params)=>client.emit('event',{method,params:{threadId:evidenceThread.id,turnId:evidenceTurn.id,...params}});

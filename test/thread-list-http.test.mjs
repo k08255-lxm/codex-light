@@ -43,7 +43,8 @@ test('explicit title summary and confirmed deletion affect only the requested id
  assert.equal(f.client.modelTurns.length,0);
  const unconfirmed=await f.post('thread/delete',target);assert.equal(unconfirmed.status,400);assert.ok(f.client.threads.has(threadId));
  f.client.threads.get(threadId).status={type:'active'};
- for(const [method,params] of [['thread/summary',target],['thread/name/set',{...target,name:'blocked'}],['thread/archive',target],['thread/delete',target]]){
+ assert.equal((await f.post('thread/name/set',{...target,name:'Renamed while running'})).status,200);
+ for(const [method,params] of [['thread/summary',target],['thread/archive',target],['thread/delete',target]]){
   const blocked=await f.post(method,params,undefined,{confirmed:true});assert.equal(blocked.status,409);assert.equal(blocked.body.code,'TURN_ACTIVE');
  }
  delete f.client.threads.get(threadId).status;

@@ -1,18 +1,17 @@
 // Composer-top live changes pill: "7 个文件已更改 +163 -34". Opens a panel with the real diffs.
-// Scope: the running turn, or the most recent turn that edited files. Unknown counts stay unknown.
 import { el } from './format.js';
 import { icon } from '../icons.js';
 import {summarizeFileRows} from '../change-stats.js';
 import {statsNode} from '../activity-feed.js';
 
 /**
- * The pill shows the file changes of ONE turn: the running turn, otherwise the latest turn that
- * edited files. Per-turn net diffs each use their own starting state, so summing or cancelling them
+ * Keep the most recent turn with edits visible until another turn edits a file.
+ * Per-turn net diffs each use their own starting state, so summing or cancelling them
  * across turns would fabricate a workspace diff. Earlier turns keep their own cards in the transcript.
  */
 export function pillChanges(turns) {
   const list = Array.isArray(turns) ? turns : [];
-  const turn = [...list].reverse().find(row => row.status==='running') || [...list].reverse().find(row=>row.files?.count) || null;
+  const turn = [...list].reverse().find(row => row.files?.count);
   if (!turn?.files?.count) return { count: 0, rows: [], running: false, added: null, removed: null, turnId: turn?.id||null };
   // Files whose net change in this turn is zero (e.g. edited then restored) are not "changed".
   const rows = turn.files.rows.filter(row => row.net !== 'unchanged');
@@ -39,7 +38,6 @@ export function mountLiveChanges(host, { renderDiff }) {
     host.classList.toggle('hidden', !summary.count);
     if (!summary.count) { open = false; panel.classList.add('hidden'); pill.setAttribute('aria-expanded','false'); return; }
     pill.replaceChildren(icon(document, 'diff', { size: 14 }), el(document, 'span', 'pill-text', `${summary.count} 个文件${summary.running ? '正在更改' : '已更改'}`), stats(summary));
-    pill.dataset.count=summary.count>99?'99+':String(summary.count);
     pill.setAttribute('aria-label',pill.textContent);
     pill.dataset.running = String(!!summary.running);
     pill.setAttribute('aria-expanded', String(open));
@@ -89,6 +87,7 @@ export function mountScrollToBottom(conversation, { onBottom = null } = {}) {
   const button=el(document,'button','scroll-to-bottom');button.type='button';button.hidden=true;
   button.setAttribute('aria-label','回到底部');button.title='回到底部';button.append(icon(document,'down',{size:17}));
   parent.append(button);
+  const diffControls=document.querySelectorAll('#live-changes > .changes-pill, #live-changes > .changes-panel');
   let frame=null;
   function update(){
     frame=null;
@@ -97,8 +96,15 @@ export function mountScrollToBottom(conversation, { onBottom = null } = {}) {
     button.hidden=!visible||gap<=160;
     if(button.hidden)return;
     const viewport=conversation.getBoundingClientRect(),container=parent.getBoundingClientRect();
-    button.style.left=(viewport.right-container.left-button.offsetWidth/2-12)+'px';
-    button.style.bottom=Math.max(12,container.bottom-viewport.bottom+12)+'px';
+    const right=viewport.right-12;
+    let bottom=viewport.bottom-12;
+    for(const control of diffControls){
+      const rect=control.getBoundingClientRect();
+      if(rect.width && rect.right>right-button.offsetWidth && rect.left<right &&
+          rect.top<bottom && rect.bottom>bottom-button.offsetHeight) bottom=rect.top-6;
+    }
+    button.style.left=(right-container.left-button.offsetWidth/2)+'px';
+    button.style.bottom=Math.max(12,container.bottom-bottom)+'px';
   }
   function schedule(){if(frame===null)frame=window.requestAnimationFrame(update);}
   button.addEventListener('click',()=>{
@@ -110,6 +116,7 @@ export function mountScrollToBottom(conversation, { onBottom = null } = {}) {
   });
   conversation.addEventListener('scroll',schedule,{passive:true});window.addEventListener('resize',schedule);
   const resize=new window.ResizeObserver(schedule);resize.observe(conversation);
+  for(const control of diffControls)resize.observe(control);
   const mutation=new window.MutationObserver(schedule);
   mutation.observe(conversation,{childList:true,subtree:true,characterData:true});
   mutation.observe(parent,{attributes:true,attributeFilter:['class','hidden']});

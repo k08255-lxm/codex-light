@@ -37,7 +37,7 @@ await page.route('**/api/title-summary/status', route => route.fulfill({json:{en
 await page.route('**/api/title-summary/models', route => route.fulfill({json:{data:models}}));
 await page.route('**/api/title-summary/test', route => route.fulfill({json:{title:'检查会话配置'}}));
 await page.route('**/api/config-settings/read', route => route.fulfill({json:{fields:{model:{readonly:false,value:models[0].model,label:models[0].displayName,options:models.map(row=>row.model)}}}}));
-try{await page.goto(app.url);await page.locator('#connection-text').filter({hasText:'演示模式'}).waitFor();await page.locator('#rail-settings').click();await page.locator('[data-settings-section="appearance"]').click();let active=await page.locator('#settings-appearance').evaluate(n=>n.getAnimations().map(a=>({duration:a.effect.getTiming().duration,frames:a.effect.getKeyframes()})));assert(active.length>0,'pointer section entrance animates');assert(active.every(a=>a.duration<=200));checks.push('pointer settings entrance <= 200ms');
+try{await page.goto(app.url);await page.getByRole('button',{name:'使用此主题'}).click();await page.locator('#connection-text').filter({hasText:'演示模式'}).waitFor();await page.locator('#rail-settings').click();await page.locator('[data-settings-section="appearance"]').click();let active=await page.locator('#settings-appearance').evaluate(n=>n.getAnimations().map(a=>({duration:a.effect.getTiming().duration,frames:a.effect.getKeyframes()})));assert(active.length>0,'pointer section entrance animates');assert(active.every(a=>a.duration<=200));checks.push('pointer settings entrance <= 200ms');
 const search=page.getByRole('searchbox',{name:'搜索设置'});
 await search.fill('工作目录');
 await page.locator('#settings-search-results').getByRole('button',{name:'工作目录 连接与运行',exact:true}).click();
@@ -68,11 +68,12 @@ assert.deepEqual(await dshGroups(),[
 ]);
 assert.equal(await dshModel.inputValue(),'["retired","removed-model"]');
 await dshModel.focus();
+const picker=await dshModel.evaluate(select=>getComputedStyle(select).appearance==='base-select');
+if(picker)await page.keyboard.press('Space');
 await page.keyboard.press('Home');
-assert.equal(await dshModel.inputValue(),'["team-z","same-model"]');
 await page.keyboard.press('ArrowDown');
-assert.equal(await dshModel.inputValue(),'["team-z","alpha"]');
 await page.keyboard.press('ArrowDown');
+if(picker)await page.keyboard.press('Enter');
 assert.equal(await dshModel.inputValue(),'["team-a","same-model"]');
 const dshSave=page.getByRole('button',{name:'保存默认模型',exact:true});
 await page.keyboard.press('Tab');
@@ -149,8 +150,11 @@ async function verifySettingsLayout(narrow) {
 await verifySettingsLayout(false);
 await page.locator('[data-settings-section="general"]').focus();await page.keyboard.press('Enter');assert((await page.locator('#settings-general').evaluate(n=>n.getAnimations().length))>0);checks.push('keyboard settings switch also transitions');
 for(const mode of ['app','system']){await page.evaluate(mode=>{if(mode==='app')document.documentElement.dataset.reducedMotion='true';else delete document.documentElement.dataset.reducedMotion;},mode);await page.emulateMedia({reducedMotion:mode==='system'?'reduce':'no-preference'});await page.locator('[data-settings-section="appearance"]').click();assert.equal(await page.locator('#settings-appearance').evaluate(n=>n.getAnimations().length),0);await page.locator('[data-settings-section="general"]').click();checks.push(mode+' reduced motion: no animation');}
-await page.emulateMedia({reducedMotion:'no-preference'});await page.evaluate(()=>delete document.documentElement.dataset.reducedMotion);await page.locator('[data-settings-section="storage"]').click();await page.getByText('仅演示扫描结果；没有清理真实文件。',{exact:true}).waitFor();await page.locator('#settings-storage').evaluate(n=>Promise.all(n.getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{}))));await page.screenshot({path:path.join(out,'storage-desktop.png')});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);checks.push('storage layout no horizontal overflow');
-await page.setViewportSize({width:390,height:844});await page.locator('#rail-sidebar').click();active=await page.locator('#sidebar').evaluate(n=>n.getAnimations().map(a=>a.effect.getTiming().duration));assert(active.length>0);await page.keyboard.press('Escape');assert((await page.locator('#sidebar').evaluate(n=>n.getAnimations().length))>0);assert.equal(await page.locator('#rail-sidebar').getAttribute('aria-expanded'),'false');checks.push('mobile sidebar opens and exits smoothly');await page.locator('#sidebar').evaluate(n=>Promise.all(n.getAnimations().map(a=>a.finished.catch(()=>{}))));await page.screenshot({path:path.join(out,'storage-mobile.png')});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+await page.emulateMedia({reducedMotion:'no-preference'});await page.evaluate(()=>delete document.documentElement.dataset.reducedMotion);await page.locator('[data-settings-section="storage"]').click();await page.locator('#settings-storage .storage-card').first().waitFor();await page.locator('#settings-storage').evaluate(n=>Promise.all(n.getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{}))));await page.screenshot({path:path.join(out,'storage-desktop.png')});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);checks.push('storage layout no horizontal overflow');
+await page.setViewportSize({width:390,height:844});
+await page.waitForFunction(()=>document.getElementById('rail-sidebar').getAttribute('aria-expanded')==='false');
+await page.locator('#sidebar').evaluate(async node=>{await new Promise(requestAnimationFrame);await Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{})));});
+await page.locator('#rail-sidebar').click();active=await page.locator('#sidebar').evaluate(n=>n.getAnimations().map(a=>a.effect.getTiming().duration));assert(active.length>0);await page.keyboard.press('Escape');assert((await page.locator('#sidebar').evaluate(n=>n.getAnimations().length))>0);assert.equal(await page.locator('#rail-sidebar').getAttribute('aria-expanded'),'false');checks.push('mobile sidebar opens and exits smoothly');await page.locator('#sidebar').evaluate(n=>Promise.all(n.getAnimations().map(a=>a.finished.catch(()=>{}))));await page.screenshot({path:path.join(out,'storage-mobile.png')});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 await page.evaluate(()=>{window.fixtureNotificationPermission='permission_required';window.dispatchEvent(new Event('codexlight-question-notification-status'));});
 await verifySettingsLayout(true);
 assert.deepEqual(errors,[]);await writeFile(path.join(out,'result.json'),JSON.stringify({checks,errors},null,2));console.log(checks);

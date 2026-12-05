@@ -9,7 +9,7 @@ const flag=value=>typeof value==='boolean'?value:null;
 const absolutePath=value=>typeof value==='string'&&value.length>0&&value.length<=8192&&!/[\u0000\r\n]/.test(value)&&(/^[A-Za-z]:[\\/]/.test(value)||value.startsWith('/')||/^\\\\[^\\]+\\[^\\]+/.test(value));
 const names=(rows,key='name',max=100)=>Array.isArray(rows)?rows.slice(0,max).map(row=>string(typeof row==='string'?row:row?.[key],200)).filter(Boolean):[];
 const booleanLabel=value=>value===true?'是':value===false?'否':UNKNOWN;
-const policyLabel=(value,kind)=>({install:{NOT_AVAILABLE:'目录策略不允许安装',AVAILABLE:'目录策略允许安装（不代表兼容）',INSTALLED_BY_DEFAULT:'默认安装策略'},auth:{ON_INSTALL:'安装时认证',ON_USE:'使用时认证'}}[kind][value]||string(value,100)||UNKNOWN);
+const policyLabel=(value,kind)=>({install:{NOT_AVAILABLE:'目录策略不允许安装',AVAILABLE:'目录允许安装',INSTALLED_BY_DEFAULT:'默认安装策略'},auth:{ON_INSTALL:'安装时认证',ON_USE:'使用时认证'}}[kind][value]||string(value,100)||UNKNOWN);
 export function pluginSourceLabel(source){
  if(!plain(source))return UNKNOWN;
  if(source.type==='local')return '本地 · '+(string(source.path,2000)||UNKNOWN);
@@ -113,7 +113,8 @@ export function mountPluginsPanel(container,{rpc,getContext=()=>({connected:fals
   const installedRows=rows.filter(row=>row.installed===true);
   installed.textContent='已安装';catalog.textContent='插件目录';
   subtitle.textContent=managing?(loaded?'已安装插件 · '+installedRows.length:'已安装插件'):'插件目录';
-  note.textContent=managing?'仅显示当前目录确认已安装的插件。':'默认只查看本地目录。打开远程目录会联网；仅浏览不会安装插件。';
+  note.hidden=managing;
+  note.textContent=managing?'':'打开远程目录可查看在线插件。';
   list.replaceChildren();
   if(!loaded)return;
   const visible=filterPlugins(rows,{query:search.value,installedOnly:managing});

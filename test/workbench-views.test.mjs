@@ -117,7 +117,11 @@ test('pill uses the running/latest edited turn and never sums or cancels across 
     { id: 'u2', type: 'userMessage', content: [], _turnId: 't2' }, { id: 'e2', type: 'fileChange', status: 'completed', changes: [{ path: 'C:/p/a.txt', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-1\n+x\n' }], _turnId: 't2' }];
   const turns = buildTurns(items, ledger, { cwd: 'C:/p' });
   assert.equal(turns[0].files.count, 1, 'turn 1 card keeps its own +3');
-  const pill = pillChanges(turns);
+  const pending = {id:'next',status:'running',files:{count:0,rows:[]}};
+  const previous = pillChanges([turns[0],pending]);
+  assert.deepEqual([previous.turnId,previous.count,previous.added,previous.running],['t1',1,3,false]);
+  assert.equal(pillChanges([pending]).count,0);
+  const pill = pillChanges([...turns,pending]);
   assert.equal(pill.turnId, 't2'); assert.equal(pill.count, 0, 'latest turn restored its own files; do not display a stale earlier turn');
   ledger.merge({ id: 't3', status: 'inProgress' });
   const running = buildTurns([...items, { id: 'u3', type: 'userMessage', content: [], _turnId: 't3' }, { id: 'e3', type: 'fileChange', status: 'inProgress', changes: [{ path: 'C:/p/b.md', kind: { type: 'add' }, diff: 'a\n' }], _turnId: 't3' }], ledger, { activeTurnId: 't3', cwd: 'C:/p' });

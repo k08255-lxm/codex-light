@@ -41,6 +41,23 @@ test('companion counts confirmed root turns, lists titles, and counts a working 
   assert.deepEqual(snapshot(),[]);
 });
 
+test('detailed task notifications follow each conversation title through rename and completion',()=>{
+ const feed=feedWithRoots('one','two');
+ const emit=(method,threadId,params)=>feed.observe({method,params:{threadId,...params}});
+ for(const [id,name] of [['one','设置卡片'],['two','文件改动']]){
+  feed.rememberThread({id,name,source:'vscode'});
+  emit('turn/started',id,{turn:{id:'turn-'+id}});
+ }
+ const snapshot=details=>feed.snapshot({connected:true,details,threads:[],requests:new Map()});
+ assert.deepEqual(snapshot(true).running.map(row=>row.title),['设置卡片','文件改动']);
+ assert.ok(snapshot(false).running.every(row=>!('title' in row)));
+ emit('thread/name/updated','two',{threadName:'恢复浮窗'});
+ assert.equal(snapshot(true).running[1].title,'恢复浮窗');
+ emit('turn/completed','two',{turn:{id:'turn-two',status:'completed'}});
+ assert.equal(snapshot(true).finished[0].title,'恢复浮窗');
+ assert.ok(!('title' in snapshot(false).finished[0]));
+});
+
 test('companion separates DSH and native children and stops tracking their actual interruptions',()=>{
   const feed=feedWithRoots('parent');
   const emit=(method,threadId,params)=>feed.observe({method,params:{threadId,...params}});

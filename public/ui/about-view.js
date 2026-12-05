@@ -15,11 +15,13 @@ export function mountAbout(host,{api,mutate,onStatus=()=>{}}){
   const node=el(document,'button','btn'+(primary?' primary':''),text);node.type='button';node.disabled=disabled;node.addEventListener('click',action);return node;
  }
  function render(){
-  const header=el(document,'header','page-head');const titles=el(document,'div','page-titles');titles.append(el(document,'h1','','关于'),el(document,'p','page-sub','码舱 CodeCang 应用与版本更新'));header.append(titles);
+  const header=el(document,'header','page-head');header.append(el(document,'h1','','关于'));
   const intro=el(document,'section','about-intro');
-  const title=el(document,'div','about-brand');title.append(el(document,'h2','','码舱 CodeCang'));
+  const title=el(document,'div','about-brand');
+  const logo=el(document,'img');logo.src='/icon.svg';logo.width=36;logo.height=36;logo.alt='';
+  title.append(logo,el(document,'h2','','码舱 CodeCang'));
   if(status?.currentVersion)title.append(el(document,'span','about-version',`v${status.currentVersion}`));
-  intro.append(title,el(document,'p','','轻量的本地 Codex 工作台。'));
+  intro.append(title);
   const update=el(document,'section','about-update');const updateHead=el(document,'div','about-update-head');
   const info=el(document,'div');info.append(el(document,'h2','','应用更新'));
   const phase=status?.phase||'idle';

@@ -700,7 +700,7 @@
 .access-description, .tunnel-panel > .access-description { margin:8px 0 0; }
 .access-quick:has(> button:not([hidden])), .lan-panel .lan-link { margin-top:12px; }
 .tunnel-configuration { border-top:1px solid var(--border); margin-top:14px; padding-top:14px; }
-.tunnel-configuration .tunnel-fields { grid-template-columns:minmax(150px, .8fr) minmax(0,1.4fr); }
+.tunnel-configuration .tunnel-fields { grid-template-columns:minmax(130px,.8fr) minmax(0,1.4fr) minmax(70px,.45fr); }
 .tunnel-panel [hidden], .lan-link-settings[hidden] { display:none!important; }
 .access-options, .official-remote { border-top:1px solid var(--border); margin-top:14px; padding-top:10px; }
 .access-options > summary, .official-remote > summary { cursor:pointer; color:var(--secondary); font-size:.8125rem; width:fit-content; }

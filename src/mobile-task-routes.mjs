@@ -1,10 +1,12 @@
 export const validTaskId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(value);
+const displayName=value=>typeof value==='string'?Array.from(value.replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim()).slice(0,64).join(''):'';
 
 // A turn event carries no lineage. Only a thread description or a typed spawn
 // edge can identify its destination. A user fork is an independent conversation.
 export class MobileTaskRoutes {
   #routes = new Map();
   #reads = new Map();
+  #pendingNames = new Map();
   #retryAfter = new Map();
   #inactive = new Set();
 
@@ -19,7 +21,8 @@ export class MobileTaskRoutes {
     // Spawn evidence remains valid even if an older engine omits its lineage on read.
     if (root && previous?.root === false) return;
     parent = validTaskId(parent) ? parent : previous?.parent || null;
-    name ||= previous?.name || '';
+    name = this.#pendingNames.get(id) ?? (name || previous?.name || '');
+    this.#pendingNames.delete(id);
     if (previous?.root === root && previous.parent === parent && previous.name === name) return;
     this.#routes.set(id, {root, parent, name});
     if (this.#routes.size > 4096) this.#routes.delete(this.#routes.keys().next().value);
@@ -35,15 +38,25 @@ export class MobileTaskRoutes {
     const hidden = parent || subAgent || thread.ephemeral
       || ['subagent', 'guardian_review'].includes(thread.threadSource);
     if (!hidden && !listed && !thread.source && thread.threadSource !== 'user') return;
-    this.#set(thread.id, !hidden, parent, typeof thread.name==='string'?thread.name.trim().slice(0,64):'');
+    this.#set(thread.id, !hidden, parent, displayName(thread.name));
   }
   nameOf(id) { return this.#routes.get(id)?.name || ''; }
+
+  rename(id, value) {
+    if (!validTaskId(id) || (value !== null && typeof value !== 'string')) return;
+    const name = displayName(value);
+    this.#pendingNames.set(id,name);
+    const route = this.#routes.get(id);
+    if (route) this.#set(id,route.root,route.parent);
+    if (this.#pendingNames.size > 256) this.#pendingNames.delete(this.#pendingNames.keys().next().value);
+  }
 
   observe({method, params = {}}) {
     const id = params.threadId || params.thread?.id;
     if ((method === 'thread/archived' || method === 'thread/deleted') && validTaskId(id)) this.#inactive.add(id);
     if (method === 'thread/unarchived') this.#inactive.delete(id);
     if (method === 'thread/started' || method === 'thread/unarchived') this.remember(params.thread);
+    if (method === 'thread/name/updated') this.rename(id, Object.hasOwn(params,'threadName') ? params.threadName : params.name);
     if (method !== 'item/started' && method !== 'item/completed') return;
     const item = params.item;
     if (item?.type === 'subAgentActivity') this.#set(item.agentThreadId, false, params.threadId);
@@ -113,5 +126,5 @@ export class MobileTaskRoutes {
     return null;
   }
 
-  reset() { this.#routes.clear(); this.#reads.clear(); this.#retryAfter.clear(); this.#inactive.clear(); }
+  reset() { this.#routes.clear(); this.#reads.clear(); this.#pendingNames.clear(); this.#retryAfter.clear(); this.#inactive.clear(); }
 }
