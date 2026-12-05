@@ -8,13 +8,13 @@ const bytes=value=>Number.isFinite(value)?`${(value/1024/1024).toFixed(1)} MiB`:
 export function mountAbout(host,{api,mutate,onStatus=()=>{}}){
  const document=host.ownerDocument;
  let active=false,generation=0,revision=0,status=null,busy=null,error=null,readError=null,timer=null,currentRead=null,confirmInstall=false,uncertainInstall=false;
- let nodeRuntime=null,nodeChecking=false;
- let waitingForIdle=false;
+ let waitingForIdle=false,releaseNotes=null;
  host.classList.add('about-page');
  function button(text,action,{primary=false,disabled=false}={}){
   const node=el(document,'button','btn'+(primary?' primary':''),text);node.type='button';node.disabled=disabled;node.addEventListener('click',action);return node;
  }
  function render(){
+  const focused=document.activeElement;
   const header=el(document,'header','page-head');header.append(el(document,'h1','','关于'));
   const intro=el(document,'section','about-intro');
   const title=el(document,'div','about-brand');
@@ -65,37 +65,18 @@ export function mountAbout(host,{api,mutate,onStatus=()=>{}}){
   }
   const latest=status?.latest;
   if(latest?.notes){
-   const notes=el(document,'details','about-release-notes');notes.open=true;notes.append(el(document,'summary','',`v${latest.version} 发布说明`));
-   notes.append(renderMarkdown(document,latest.notes));update.append(notes);
-  }
+   if(releaseNotes?.version!==latest.version||releaseNotes?.text!==latest.notes){
+    const notes=el(document,'details','about-release-notes');
+    notes.open=releaseNotes?.version===latest.version?releaseNotes.node.open:true;
+    notes.append(el(document,'summary','',`v${latest.version} 发布说明`),renderMarkdown(document,latest.notes));
+    releaseNotes={version:latest.version,text:latest.notes,node:notes};
+   }
+   update.append(releaseNotes.node);
+  }else releaseNotes=null;
   const footer=el(document,'div','about-links');const releases=el(document,'a','','GitHub 发布页面');releases.href=RELEASES;releases.target='_blank';releases.rel='noopener noreferrer';footer.append(releases);
   if(status?.checkedAt)footer.append(el(document,'span','',`上次检查 ${localTime(status.checkedAt)}`));
-  const sections=[header,intro,update];
-  if(nodeRuntime){
-   const section=el(document,'section','about-update');
-   section.append(el(document,'h2','','Node.js 运行环境'));
-   const {current,latest,error,available,endOfLife}=nodeRuntime;
-   let description='码舱正在使用 v'+current+'。';
-   if(error)description+=' '+error;
-   else if(endOfLife)description+=' 此版本已结束官方支持，可升级到 v'+latest+' LTS。';
-   else if(available)description+=' 同一主版本有更新 v'+latest+'。';
-   else if(latest)description+=' 当前主版本已是最新。';
-   section.append(el(document,'p','about-update-message',description));
-   const actions=el(document,'div','about-update-controls');
-   actions.append(button(nodeChecking?'正在检查…':'检查 Node.js 更新',async()=>{
-    if(nodeChecking)return;nodeChecking=true;render();
-    try{nodeRuntime=await api('/api/app-update/node-check',{});}
-    catch(error){nodeRuntime={...nodeRuntime,error:error.message};}
-    finally{nodeChecking=false;if(active)render();}
-   },{disabled:nodeChecking}));
-   if(available&&/^\d+\.\d+\.\d+$/.test(latest)){
-    const link=el(document,'a','btn','下载官方 Windows 安装包');
-    link.href='https://nodejs.org/dist/v'+latest+'/node-v'+latest+'-x64.msi';link.target='_blank';link.rel='noopener noreferrer';actions.append(link);
-    section.append(el(document,'p','about-update-message','使用系统 MSI 安装的用户可下载更新。使用版本管理器的用户请通过原工具更新。更新后重新打开码舱。'));
-   }
-   section.append(actions);sections.push(section);
-  }
-  host.replaceChildren(...sections,footer);
+  host.replaceChildren(header,intro,update,footer);
+  if(focused&&host.contains(focused)&&document.activeElement!==focused)focused.focus({preventScroll:true});
  }
  function schedule(){
   clearTimeout(timer);timer=null;
@@ -137,8 +118,7 @@ export function mountAbout(host,{api,mutate,onStatus=()=>{}}){
   },
   deactivate(){active=false;clearTimeout(timer);timer=null;confirmInstall=false;},
   refresh,update,
-  updateNode(status){if(JSON.stringify(nodeRuntime)===JSON.stringify(status))return;nodeRuntime=status;if(active)render();},
   get revision(){return revision;},
-  reset(){nodeRuntime=null;generation++;revision++;currentRead=null;clearTimeout(timer);timer=null;status=null;error=null;readError=null;confirmInstall=false;uncertainInstall=false;waitingForIdle=false;busy=null;onStatus(null);render();if(active)refresh();},
+  reset(){generation++;revision++;currentRead=null;clearTimeout(timer);timer=null;status=null;error=null;readError=null;confirmInstall=false;uncertainInstall=false;waitingForIdle=false;busy=null;onStatus(null);render();if(active)refresh();},
  };
 }

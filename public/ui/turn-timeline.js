@@ -1,24 +1,76 @@
 // Adapted from DeepSeek Harness TurnNavigator and turn-navigation (MIT).
 import { browserCompletionTitle } from './browser-activity.js';
 import {annotationSummary} from '../annotation-message.js';
+import {parseMarkdown} from '../markdown.js';
+const previewTags={heading:'strong',strong:'strong',code:'code',codeBlock:'code',link:'span',file:'span'};
 export function compactTimelineMedia(doc) {
   const query = doc.documentElement.dataset.mobileShell === 'android'
     ? 'all' : '(max-width:760px), (pointer:coarse) and (max-height:600px)';
   return doc.defaultView.matchMedia?.(query);
 }
 
-function excerpt(parts,limit){
-  let text='',clipped=false;
+// Parse beyond the visible excerpt so a closing delimiter or link target can
+// finish outside the tooltip. Only the selected turn is parsed.
+function previewSource(parts){
+  let text='';
   for(const part of parts){
     if(typeof part!=='string'||!part)continue;
-    const room=limit*2-text.length;
-    if(room<=0){clipped=true;break;}
-    text+=(text?' ':'')+part.slice(0,room);
-    if(part.length>room){clipped=true;break;}
+    const room=8192-text.length;
+    if(room<=0)break;
+    text+=(text?'\n':'')+part.slice(0,room);
   }
-  const clean=text.replace(/\s+/g,' ').trim();
-  if(clean.length>=limit)return clean.slice(0,limit-1).replace(/[\uD800-\uDBFF]$/,'').trimEnd()+'…';
-  return clipped&&clean?clean+'…':clean;
+  return text.trim();
+}
+function renderPreview(target,source,limit){
+  if(target._previewSource===source)return;
+  target._previewSource=source;
+  const doc=target.ownerDocument,fragment=doc.createDocumentFragment();
+  let remaining=limit,clipped=false;
+  function text(parent,value){
+    if(!value)return;
+    const clean=value.replace(/\s+/g,' ');
+    const shown=clean.slice(0,remaining).replace(/[\uD800-\uDBFF]$/,'');
+    if(shown)parent.append(doc.createTextNode(shown));
+    if(shown.length<clean.length)clipped=true;
+    remaining-=shown.length;
+  }
+  function content(parent,nodes){
+    for(const node of nodes){
+      if(!remaining||clipped){clipped=true;break;}
+      if(node.type==='list'){
+        for(const [i,item] of node.items.entries()){
+          if(clipped)break;
+          text(parent,(i?' ':'')+(node.ordered?(node.start+i)+'. ':'• '));
+          content(parent,item);
+        }
+      }else if(node.type==='table'){
+        for(const cells of [node.headers,...node.rows]){
+          for(const cell of cells){if(clipped)break;content(parent,cell);text(parent,' ');}
+          if(clipped)break;
+        }
+      }else if(node.type==='quote'){
+        appendBlocks(parent,node.children);
+      }else{
+        const tag=previewTags[node.type];
+        const part=tag?doc.createElement(tag):parent;
+        if(tag==='span')part.className='turn-preview-link';
+        if(node.type==='annotation')text(part,'批注 '+node.index);
+        else if(node.children)content(part,node.children);
+        else text(part,node.text);
+        if(tag&&part.firstChild)parent.append(part);
+      }
+    }
+  }
+  function appendBlocks(parent,blocks){
+    for(const [i,block] of blocks.entries()){
+      if(i)text(parent,' ');
+      content(parent,[block]);
+      if(clipped)break;
+    }
+  }
+  appendBlocks(fragment,parseMarkdown(source));
+  if(clipped)fragment.append(doc.createTextNode('…'));
+  target.replaceChildren(fragment);
 }
 function responsePreview(turn){
   const items=turn.items??turn.segments.flatMap(segment=>[...segment.process,...segment.answers]);
@@ -26,10 +78,10 @@ function responsePreview(turn){
     const item=items[i];
     if(item.type!=='agentMessage')continue;
     const title=browserCompletionTitle(item);
-    if(title!==null){if(title)return excerpt([title],120);continue;}
+    if(title!==null){if(title)return title;continue;}
     const parts=typeof item.text==='string'?[item.text]:Array.isArray(item.content)
       ?item.content.filter(block=>block?.type==='text').map(block=>block.text):[item.content];
-    const text=excerpt(parts,120);
+    const text=previewSource(parts);
     if(text)return text;
   }
   return '';
@@ -56,10 +108,10 @@ export function mountTurnTimeline(rail, scroller, host, {jumpTo}) {
     if(!selected || (turnId!==undefined&&selected.dataset.turn!==turnId))return;
     const turn=items[Number(selected.dataset.index)];
     if(!turn || selected.dataset.turn!==turn.id){hidePreview();return;}
-    const question=selected.dataset.prompt||'第 '+(Number(selected.dataset.index)+1)+' 轮';
+    const question=previewSource((turn.segments[0]?.user?.content||[]).filter(part=>part?.type==='text').map(part=>annotationSummary(part.text)))||'第 '+(Number(selected.dataset.index)+1)+' 轮';
     const answer=responsePreview(turn);
-    if(prompt.textContent!==question)prompt.textContent=question;
-    if(reply.textContent!==answer)reply.textContent=answer;
+    renderPreview(prompt,question,50);
+    renderPreview(reply,answer,120);
     reply.hidden=!answer;
   }
   function showPreview(button) {
@@ -139,10 +191,8 @@ export function mountTurnTimeline(rail, scroller, host, {jumpTo}) {
         buttons.set(turn.id,entry);
       }
       keep.add(turn.id);
-      const prompt = turn.segments[0]?.user;
-      if (entry._prompt !== prompt || entry.dataset.index !== String(index)) {
-        entry._prompt = prompt; entry.dataset.index = String(index);
-        entry.dataset.prompt=excerpt((prompt?.content||[]).filter(part=>part?.type==='text').map(part=>annotationSummary(part.text)),50);
+      if (entry.dataset.index !== String(index)) {
+        entry.dataset.index = String(index);
         entry.setAttribute('aria-label','跳转到第 '+(index+1)+' 轮');
       }
       if (marks.children[index] !== entry) marks.insertBefore(entry, marks.children[index] || null);

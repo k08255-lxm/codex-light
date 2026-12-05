@@ -9,7 +9,7 @@ export function recordedTier(...sources) {
   }
   return undefined;
 }
-export function requestReceipt({threadId,turnId,endTokens,timestamp,tokens,model,provider,serviceTier,responseId,liveEndTokens,rootThreadId,rootTurnId}) {
+export function requestReceipt({threadId,turnId,endTokens,timestamp,tokens,model,provider,serviceTier,responseId,liveEndTokens,rootThreadId,rootTurnId,codexPlan}) {
   if(typeof threadId!=='string'||!threadId||threadId.length>256||
     !Number.isSafeInteger(endTokens)||!(tokens?.totalTokens>0)||!Number.isSafeInteger(tokens.totalTokens)||
     tokens.totalTokens>endTokens||!Number.isFinite(Date.parse(timestamp)))return null;
@@ -23,6 +23,8 @@ export function requestReceipt({threadId,turnId,endTokens,timestamp,tokens,model
     if(Number.isSafeInteger(liveEndTokens)&&liveEndTokens>=tokens.totalTokens)receipt.liveEndTokens=liveEndTokens;
     if([rootThreadId,rootTurnId].every(s=>typeof s==='string'&&s.length>0&&s.length<=256))Object.assign(receipt,{rootThreadId,rootTurnId});
   }
+  if(model==='codex-auto-review' && typeof codexPlan==='string' &&
+     /^[a-z][a-z0-9_]{0,63}$/.test(codexPlan) && codexPlan!=='unknown')receipt.codexPlan=codexPlan;
   return receipt;
 }
 export function subtractTokens(total, used) {

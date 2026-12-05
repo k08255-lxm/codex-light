@@ -27,6 +27,44 @@ function errorMessage(error,fallback){
  return message?message.slice(0,500):fallback;
 }
 function outcomeDetail(result){return errorMessage(result?.error,'');}
+export function mountNodeRuntimePanel(host,{check}){
+ const button=host.querySelector('button');
+ const status=host.querySelector('[role="status"]');
+ const download=host.querySelector('#node-runtime-download');
+ const link=download.querySelector('a');
+ let current=null,revision=0;
+ function update(next){
+  revision++;
+  button.disabled=false;
+  button.textContent='检查 Node.js 更新';
+  current=next?.current?next:null;
+  host.hidden=!current;
+  if(!current)return;
+  const {latest,error,available,endOfLife}=current;
+  let description='码舱正在使用 v'+current.current+'。';
+  if(error)description+=' '+error;
+  else if(endOfLife&&latest)description+=' 此版本已结束官方支持，可升级到 v'+latest+' LTS。';
+  else if(available&&latest)description+=' 同一主版本有更新 v'+latest+'。';
+  else if(latest)description+=' 当前主版本已是最新。';
+  status.textContent=description;
+  download.hidden=!(available&&!error&&stableVersion(latest));
+  if(download.hidden)link.removeAttribute('href');
+  else link.href='https://nodejs.org/dist/v'+latest+'/node-v'+latest+'-x64.msi';
+ }
+ button.addEventListener('click',async()=>{
+  if(button.disabled||!current)return;
+  const started=++revision;
+  button.disabled=true;
+  button.textContent='正在检查…';
+  try{
+   const result=await check();
+   if(revision===started)update(result);
+  }catch(error){
+   if(revision===started)update({...current,error:errorMessage(error,'无法检查 Node.js 更新。')});
+  }
+ });
+ return {update,get revision(){return revision;},get checking(){return button.disabled;}};
+}
 function normalizeStatus(value){
  if(!plain(value))throw new Error('运行引擎状态格式无效');
  let latest=null,latestInvalid=false;

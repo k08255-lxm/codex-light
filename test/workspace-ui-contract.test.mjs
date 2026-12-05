@@ -16,6 +16,8 @@ test('unrelated unknown operations leave chat available',()=>{
   records=[{method,threadId:'current',status:'unknown'}];assert.equal(availability().disabled,false,method);
  }
  records=[{method:'turn/start',threadId:'other',status:'unknown'}];assert.equal(availability().disabled,false,'other conversation');
+ records=[{method:'turn/start',threadId:'current',status:'inFlight'}];assert.equal(availability().disabled,true);assert.equal(availability().quiet,true,'normal dispatch does not show a recovery banner');
+ records=[{method:'turn/start',threadId:'current',status:'unknown',restored:true}];assert.equal(availability().reason,'发送结果待确认');assert.equal(availability().quiet,true,'the recovery row already describes this result');
  for(const method of ['turn/start','review/start']){records=[{method,threadId:'current',status:'unknown'}];assert.equal(availability().disabled,true,method);}
  records=[{method:'thread/start',threadId:null,status:'unknown'}];assert.equal(availability().disabled,false,'existing conversation');state.thread=null;assert.equal(availability().disabled,true,'unassigned new conversation');
  records=[{method:'terminal/open',threadId:null,status:'unknown'}];assert.equal(availability().disabled,false,'terminal unknown does not lock new chat');

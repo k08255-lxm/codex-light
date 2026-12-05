@@ -66,6 +66,10 @@ assert.equal(await dshModel.evaluate(select=>select.multiple),false);
 assert.deepEqual(await dshGroups(),[
   ['Z 服务',['同名模型','Alpha']],['A 服务',['同名模型']],['当前目录外',['removed-model · retired（已保存）']],
 ]);
+assert.deepEqual(await dshModel.evaluate(select=>[
+  getComputedStyle(select.querySelector('optgroup')).fontWeight,
+  getComputedStyle(select.querySelector('optgroup option')).fontWeight,
+]),['600','400']);
 assert.equal(await dshModel.inputValue(),'["retired","removed-model"]');
 await dshModel.focus();
 const picker=await dshModel.evaluate(select=>getComputedStyle(select).appearance==='base-select');

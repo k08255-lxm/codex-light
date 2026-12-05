@@ -52,10 +52,22 @@ function officialRates(model, tier, timestamp) {
   return ultra.get(model);
 }
 
-export function tierPricing(basePrice, { serviceTier, model, provider, timestamp }) {
+export function tierPricing(basePrice, { serviceTier, model, provider, timestamp, account, managedRoute, codexPlan }) {
   basePrice ??= { model, provider, currency: 'USD', unit: 'per-million-tokens',
     unsupportedReason: '未找到此模型的基础参考价。' };
   const tier = serviceTier === 'priority' ? 'fast' : serviceTier ?? null;
+  if (model === 'codex-auto-review' && provider && basePrice.source !== 'manual' && basePrice.matchedBy !== 'explicit-alias') {
+    // Managed profiles carry a validated route. For native aliases the
+    // historical response must have carried the account's Codex quota.
+    const meteredSubscription = codexPlan && account?.type !== 'apiKey' && (!account?.planType || account.planType === codexPlan);
+    const subscription = managedRoute ? provider === 'openai' && (account?.type === 'chatgpt' || meteredSubscription)
+      : meteredSubscription;
+    if (subscription) return {
+      model, provider, currency: 'USD', unit: 'per-million-tokens', source: 'codecang', kind: 'local-reference',
+      matchedBy: 'subscription-auto-review', input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0,
+      unsupportedReason: null, serviceTier: tier, tierPricingNote: '按 CodeCang 默认设置，ChatGPT 账号的审批请求参考费用为 0。',
+    };
+  }
   if (!tier || tier === 'default' || tier === 'standard') {
     return { ...basePrice, serviceTier: tier, tierPricingNote: tier ? null : '未记录速度档位，按基础参考价估算。' };
   }

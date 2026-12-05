@@ -5,7 +5,7 @@ import {validTaskId as validId} from './mobile-task-routes.mjs';
 const maxChildren=128, maxPages=8;
 const parentOf=thread=>thread?.parentThreadId||thread?.source?.subAgent?.thread_spawn?.parent_thread_id;
 function spawned(parent,item) {
-  if(item?.type==='subAgentActivity')return [item.agentThreadId];
+  if(item?.type==='subAgentActivity'&&item.kind==='started')return [item.agentThreadId];
   if(item?.type==='collabAgentToolCall' && item.tool==='spawnAgent' && (!item.senderThreadId||item.senderThreadId===parent) && Array.isArray(item.receiverThreadIds))return item.receiverThreadIds;
   return [];
 }
@@ -106,43 +106,51 @@ export class ConversationChildUsage {
     // fork needs independent evidence of the original owner.
     // Budget a first page for the root and every measured child, with a
     // bounded allowance for older activity in those conversations.
-    let remaining=1+maxChildren+maxPages,lookups=maxChildren;
-    const queue=[root,...this.descendants(root)],visited=new Set(queue);
+    const pageBudget=1+maxChildren+maxPages;
+    let lookups=maxChildren;
+    const queue=[],visited=new Set();
+    const enqueue=parent=>{
+      if(visited.has(parent))return;
+      if(visited.size>=1+maxChildren){partial=true;return;}
+      visited.add(parent);queue.push({parent,cursor:null,seenCursors:new Set()});
+    };
+    enqueue(root);
+    for(const child of this.descendants(root))enqueue(child);
+    // Share the page budget across threads. A long main conversation can use
+    // the spare pages after shorter children finish, without starving them.
     for(let index=0;index<queue.length&&current();index++){
-      if(!remaining||index>maxChildren){partial=true;break;}
-      const parent=queue[index];
-      let cursor=null;
-      for(let page=0;page<maxPages&&remaining&&current();page++){
-        remaining--;
-        try{
-          const result=await this.rpc.call('thread/items/list',{threadId:parent,sortDirection:'desc',limit:64,...(cursor&&{cursor})});
-          if(!current())return true;
-          if(!Array.isArray(result?.data)){partial=true;break;}
-          for(const {item} of result.data){
-            const dsh=dshChild(parent,item,false);
-            if(dsh)this.addDsh(parent,dsh);
-            else if(item?.tool==='dsh_start'&&dshLifecycleEvent(item)&&!dshToolResultParentThreadId(item.result))partial=true;
-            for(const child of spawned(parent,item)){
-              if(!validId(child)||visited.has(child))continue;
-              if(!this.parents.has(child)&&item.senderThreadId===parent)this.link(parent,child);
-              if(!this.parents.has(child)){
-                if(!lookups){partial=true;continue;}
-                lookups--;
-                try{
-                  const {thread}=await this.rpc.call('thread/read',{threadId:child,includeTurns:false});
-                  if(!current())return true;
-                  if(thread?.id===child)this.remember(thread);
-                }catch{partial=true;continue;}
-              }
-              if(this.parents.get(child)===parent){queue.push(child);visited.add(child);}
-              else if(!this.parents.has(child))partial=true;
+      if(index>=pageBudget){partial=true;break;}
+      const {parent,cursor,seenCursors}=queue[index];
+      try{
+        const result=await this.rpc.call('thread/items/list',{threadId:parent,sortDirection:'desc',limit:64,...(cursor&&{cursor})});
+        if(!current())return true;
+        if(!Array.isArray(result?.data)){partial=true;continue;}
+        for(const {item} of result.data){
+          const dsh=dshChild(parent,item,false);
+          if(dsh)this.addDsh(parent,dsh);
+          else if(item?.tool==='dsh_start'&&dshLifecycleEvent(item)&&!dshToolResultParentThreadId(item.result))partial=true;
+          for(const child of spawned(parent,item)){
+            if(!validId(child)||visited.has(child))continue;
+            if(!this.parents.has(child)&&item.senderThreadId===parent)this.link(parent,child);
+            if(!this.parents.has(child)){
+              if(!lookups){partial=true;continue;}
+              lookups--;
+              try{
+                const {thread}=await this.rpc.call('thread/read',{threadId:child,includeTurns:false});
+                if(!current())return true;
+                if(thread?.id===child)this.remember(thread);
+              }catch{partial=true;continue;}
             }
+            if(this.parents.get(child)===parent)enqueue(child);
+            else if(!this.parents.has(child))partial=true;
           }
-          if(!result.nextCursor)break;
-          if(result.nextCursor===cursor||page===maxPages-1||!remaining){partial=true;break;}
-          cursor=result.nextCursor;
-        }catch{partial=true;break;}
-      }
+        }
+        if(result.nextCursor){
+          if(seenCursors.has(result.nextCursor)){partial=true;continue;}
+          seenCursors.add(result.nextCursor);
+          queue.push({parent,cursor:result.nextCursor,seenCursors});
+        }
+      }catch{partial=true;}
     }
     return partial;
   }
@@ -155,7 +163,8 @@ export class ConversationChildUsage {
       scans.set(root,scan);
       if(scans.size>64)scans.delete(scans.keys().next().value);
     }
-    let tokenPartial=await scan.promise;
+    const discoveryPartial=await scan.promise;
+    let tokenPartial=discoveryPartial,measuredPartial=false;
     const assertCurrent=()=>{if(scans!==this.scans)throw new Error('计量所属的引擎已切换');};
     assertCurrent();
     const all=this.descendants(root),children=[...all].slice(0,maxChildren);
@@ -163,6 +172,7 @@ export class ConversationChildUsage {
     for(const parent of this.dsh.values())if(parent===root||all.has(parent))dshCount++;
     if(all.size>maxChildren||dshCount)tokenPartial=true;
     let total=null,usd=null,coveredTokens=0,measuredCount=0,costPartial=false;
+    const breakdowns=[];
     for(let i=0;i<children.length;i+=3){
       const batch=await Promise.allSettled(children.slice(i,i+3).map(async id=>{
         let thread=this.descriptions.get(id);
@@ -181,15 +191,20 @@ export class ConversationChildUsage {
         const value=entry.status==='fulfilled'&&entry.value;
         if(!Number.isSafeInteger(value?.total?.totalTokens)){tokenPartial=true;costPartial=true;continue;}
         measuredCount++;
+        const {inputTokens,cachedInputTokens,outputTokens}=value.total;
+        breakdowns.push({inputTokens,cachedInputTokens,outputTokens});
         if(!total)total=Object.fromEntries(contextFields.map(([key])=>[key,0]));
         for(const [key] of contextFields)total[key]=total[key]!==null&&Number.isSafeInteger(value.total[key])?total[key]+value.total[key]:null;
         if(typeof value.usd==='number'&&Number.isFinite(value.usd))usd=(usd??0)+value.usd;
         coveredTokens+=value.coveredTokens??0;
-        tokenPartial ||= value.tokenPartial??value.partial;
+        measuredPartial ||= value.tokenPartial??value.partial;
         costPartial ||= value.partial || value.usd==null || value.coveredTokens!==value.total.totalTokens;
       }
     }
-    return {count:all.size+dshCount,measuredCount,total,usd,coveredTokens,tokenPartial,partial:tokenPartial||costPartial};
+    tokenPartial ||= measuredPartial;
+    // Preserve usable components of mixed records when their strict sum is unknown.
+    const mixed=breakdowns.length>1&&['inputTokens','cachedInputTokens','outputTokens'].some(key=>total[key]===null);
+    return {count:all.size+dshCount,measuredCount,total,...(mixed&&{breakdowns}),usd,coveredTokens,discoveryPartial,measuredPartial,tokenPartial,partial:tokenPartial||costPartial};
   }
   descendsFrom(id,root) {
     const seen=new Set();

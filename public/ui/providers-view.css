@@ -41,7 +41,6 @@
 .provider-quota-meter::-webkit-meter-optimum-value { background:var(--success); border-radius:4px; }
 .provider-quota-time { grid-column:1/-1; color:var(--tertiary); font-size:.75rem; }
 .provider-credit-count { color:var(--secondary); font-size:.75rem; }
-.provider-quota-retry { color:var(--link); padding:0 4px; font:inherit; text-decoration:underline; }
 .provider-current { display:inline-flex; align-items:center; gap:3px; margin-inline-end:5px; color:var(--success); font-size:.75rem; white-space:nowrap; }
 @container (max-width: 485px) {
   .provider-row { grid-template-columns:minmax(0,1fr); grid-template-areas:"copy" "actions"; gap:8px; }
@@ -67,12 +66,12 @@
 .provider-dialog-head { justify-content: space-between; margin-bottom: 14px; }
 .provider-dialog-head h2 { margin: 0; font-size: 1.0625rem; line-height: 1.4; }
 .provider-field { display: grid; gap: 6px; margin: 0 0 14px; font-size: .875rem; }
-.provider-field > span { font-weight: 550; }
+.provider-field > :is(span,label) { font-weight: 550; }
+.provider-field select { width:100%; min-width:0; }
 .provider-field input, .provider-field textarea { width: 100%; }
 .provider-field textarea { resize: vertical; min-height: 4.5em; font-family: var(--mono, monospace); }
 .provider-dialog-actions { justify-content: flex-end; padding-top: 6px; }
 #provider-remove { margin-right: auto; }
-#provider-clear-key { display: flex; align-items: center; gap: 7px; font-size: .8125rem; margin: -4px 0 14px; }
 .provider-dialog .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .provider-dialog .account-login-note { line-height: 1.55; margin-bottom: 15px; }
 .provider-login-import { flex-wrap: wrap; justify-content: space-between; padding-top: 14px; border-top: 1px solid var(--border); margin-top: 18px; }
@@ -130,7 +129,7 @@ fieldset.provider-setting legend { padding:0; }
   .provider-backup .provider-actions { margin-top: 12px; }
   #provider-paired > svg { margin-bottom: 6px; }
   .provider-dialog { padding: 18px; }
-  .provider-field input, .provider-field textarea { font-size: 16px; }
+  .provider-field :is(input,textarea,select) { font-size: 16px; }
   .provider-setting > select,.provider-setting input,#provider-model-picker select,.provider-discover select { font-size:16px; }
   .provider-capability-grid {grid-template-columns:1fr;gap:12px;}
   #provider-editor .btn {min-height:34px;}

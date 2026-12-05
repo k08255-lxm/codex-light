@@ -8,7 +8,7 @@ const MAX_BYTES=32*1024*1024;
 const validProvider=value=>typeof value==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(value);
 const validModel=value=>typeof value==='string'&&value.length>0&&value.length<=200&&!/[\x00-\x1f\x7f]/.test(value);
 const identity=entry=>JSON.stringify([entry.provider,entry.model]);
-async function noLinks(target){for(let p=path.resolve(target);;p=path.dirname(p)){try{if((await fs.lstat(p)).isSymbolicLink())throw new Error('价格缓存路径是链接');}catch(error){if(error.code!=='ENOENT')throw error;}if(path.dirname(p)===p)return;}}
+export async function noLinks(target){for(let p=path.resolve(target);;p=path.dirname(p)){try{if((await fs.lstat(p)).isSymbolicLink())throw new Error('价格缓存路径是链接');}catch(error){if(error.code!=='ENOENT')throw error;}if(path.dirname(p)===p)return;}}
 // No startup network request. Opening statistics may refresh public prices; no private data sent.
 export class PricingService {
  constructor({fetchImpl=globalThis.fetch,clock=()=>Date.now(),root=null,manualPrices=[],aliases=[]}={}){if(root!==null&&(typeof root!=='string'||!path.isAbsolute(root)))throw new Error('价格缓存目录须为绝对路径');this.root=root;this.queue=Promise.resolve();this.persistenceWarning=null;this.fetch=fetchImpl;this.clock=clock;this.catalog=null;this.fetchedAt=null;this.pending=null;this.manual=new Map();this.aliases=aliases;this.modelCount=0;for(const entry of manualPrices)this.setManual(entry);}

@@ -284,8 +284,9 @@ internal sealed class MainWindow : CaptionWindow {
   BeginInvoke((Action)(()=>{if(!closing&&!IsDisposed)OpenExternal(value);}));
  }
  void OpenExternal(string value){
-  if(!Uri.TryCreate(value,UriKind.Absolute,out var uri)||uri.Scheme!="https"||uri.UserInfo!=""||uri.IsLoopback)return;
-  if(MessageBox.Show(this,"在系统浏览器打开以下完整外部链接？地址中的查询参数将发送给该站点。\n"+uri.AbsoluteUri,"打开外部链接",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+  var uri=ExternalLinks.BrowserTarget(value);
+  if(uri==null)return;
+  if(!ExternalLinks.OpensDirectly(uri)&&MessageBox.Show(this,"在系统浏览器打开以下完整外部链接？地址中的查询参数将发送给该站点。\n"+uri.AbsoluteUri,"打开外部链接",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
   try{Process.Start(new ProcessStartInfo(uri.AbsoluteUri){UseShellExecute=true});}catch{MessageBox.Show(this,"无法打开系统浏览器。","码舱 CodeCang");}
  }
  void HandleCloseBehavior(string json){

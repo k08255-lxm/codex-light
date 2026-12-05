@@ -1,0 +1,16 @@
+github.com
+www.github.com
+docs.github.com
+apple.com
+www.apple.com
+apps.apple.com
+developer.apple.com
+support.apple.com
+microsoft.com
+www.microsoft.com
+learn.microsoft.com
+support.microsoft.com
+developer.mozilla.org
+docs.python.org
+platform.openai.com
+developers.openai.com

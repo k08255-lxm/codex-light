@@ -2,6 +2,8 @@
 // Light (observed by this app) and Local (imported Codex logs) are separate scopes and never summed.
 import { el, compact, integer, percent, usd, seconds, rate, localTime, windowLabel, UNKNOWN } from './format.js';
 import { barChart } from './chart.js';
+import {currencies} from '../preferences.js';
+import {createCostCurrency} from './cost-currency.js';
 import { icon } from '../icons.js';
 import {initialRange,mountUsageRange,usageBounds} from './usage-range.js';
 import {mountStatPopover} from './stat-popover.js';
@@ -42,7 +44,7 @@ export function costCoverage(cost) {
 const COST_PARTS={input:'未缓存输入',inputIncludingCacheWrite:'输入（含缓存写入）',cacheRead:'缓存读取',cacheWrite:'缓存写入',output:'输出',reasoning:'推理输出'};
 export function costCompletenessReason(cost){const missing=(cost?.components||[]).filter(p=>p.usd==null).map(p=>`${COST_PARTS[p.kind]||p.kind}${p.tokens==null?'计数缺失':p.pricePerMillion==null?'单价缺失':'无法计价'}`);return missing.length?missing.join('、'):(cost?.reason||(cost?.pricingComplete?'计价分项已齐全，但观察记录未确认覆盖整个回合。':'部分计数或参考单价尚未取得，当前仅显示已知分项小计。'));}
 
-export function mountStatistics(host, { api, notice = () => {}, onPickFolder = null, readQuota = null }) {
+export function mountStatistics(host, { api, notice = () => {}, onPickFolder = null, readQuota = null, costCurrency=createCostCurrency(),saveCurrency=value=>costCurrency.select(value) }) {
   const document = host.ownerDocument;
   const ui = { scope: 'light', range: initialRange(document.defaultView?.localStorage), metric: 'tokens', tab: 'details', model: '', account: '', cursor: null, history: [], sort: null, anchor: null };
   let data = null, dataBucket='day', detailLevel='request', loadedLevel=null, loading = false, generation = 0, active = false, importing = false, discovered = false, localImported = false, importingPrices=false;
@@ -67,7 +69,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   function syncRangeClock(){
     clearInterval(rangeClock);rangeClock=null;
     if(active&&(ui.range==='reset'||ui.range==='custom'&&ui.liveEnd))rangeClock=setInterval(()=>{
-      if(!ui.cursor&&!loading&&!importing&&document.visibilityState!=='hidden'){ui.anchor=null;void load();}
+      if(!ui.cursor&&!loading&&!importing&&document.visibilityState!=='hidden'){ui.anchor=null;void load('',true);}
     },60000);
   }
 
@@ -93,7 +95,15 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   });
   const priceSettings=el(document,'button','btn small','价格设置');priceSettings.type='button';
   priceSettings.addEventListener('click',()=>{pricePanel.open=!pricePanel.open;if(pricePanel.open)priceModel.focus();});
-  controls.append(scope.node, range.trigger, range.panel, priceImport, priceSettings, refresh);
+  const currencySelect=el(document,'select','stats-currency');currencySelect.setAttribute('aria-label','费用显示币种');currencySelect.title='费用显示币种';
+  for(const [code,name] of Object.entries(currencies)){
+    const item=el(document,'option','',name+' · '+code);item.value=code;currencySelect.append(item);
+  }
+  currencySelect.addEventListener('change',async()=>{
+    currencySelect.disabled=true;
+    try{await saveCurrency(currencySelect.value);}finally{currencySelect.value=costCurrency.selected;currencySelect.disabled=false;}
+  });
+  controls.append(scope.node, range.trigger, range.panel, currencySelect, priceImport, priceSettings, refresh);
   header.append(titles, controls);
 
   const importBar = el(document, 'form', 'import-bar hidden');
@@ -155,9 +165,10 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   overview.append(kpis,trend);
 
   const perf = el(document, 'section', 'perf-strip'); perf.setAttribute('aria-label', '性能');
-  const balance=el(document,'section','subscription-balance');balance.hidden=true;
+  const balance=el(document,'section','subscription-balance');balance.hidden=!readQuota;
   const balanceTitle=el(document,'h2','','预估订阅总额'),balanceRows=el(document,'div','balance-windows'),balanceNote=el(document,'p','balance-note');
   balance.append(balanceTitle,balanceRows,balanceNote);
+  balanceNote.textContent='正在读取订阅额度…';
   trend.append(chartBox,balance);
   function refreshBalance(){
     if(!active||!readQuota)return;
@@ -166,22 +177,25 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     quotaRead=loadBalance(generation).finally(()=>{if(generation===quotaGeneration)quotaRead=null;});
     return quotaRead;
   }
+  function renderBalanceRows(windows){
+    balanceRows.replaceChildren(...windows.map(w=>{
+      const row=el(document,'div','balance-window');
+      const reason=!w.usedPercent?'额度消耗尚为 0%':!w.count?'本周期没有已计量请求':w.unpriced?'有请求缺少单价':'';
+      const meter=el(document,'div','balance-meter'),fill=el(document,'span');
+      fill.style.width=w.usedPercent+'%';meter.append(fill);meter.setAttribute('aria-hidden','true');
+      row.append(el(document,'span','balance-period',windowLabel(w.windowDurationMins)),el(document,'strong',w.estimatedTotalUsd==null?'pending':'',w.estimatedTotalUsd==null?'待估算':costCurrency.format(w.estimatedTotalUsd)),
+        meter,el(document,'small','',w.estimatedTotalUsd==null?reason:`已用 ${w.usedPercent}% · 已记录 ${costCurrency.format(w.spentUsd)}`));
+      row.title='下次额度重置 '+localTime(w.resetsAt*1000);
+      return row;
+    }));
+  }
   async function loadBalance(generation){
     try{
       const result=await readQuota();
       if(generation!==quotaGeneration||!active)return;
       const windows=result.windows||[];
       quotaWindows=windows;
-      balanceRows.replaceChildren(...windows.map(w=>{
-        const row=el(document,'div','balance-window');
-        const reason=!w.usedPercent?'额度消耗尚为 0%':!w.count?'本周期没有已计量请求':w.unpriced?'有请求缺少单价':'';
-        const meter=el(document,'div','balance-meter'),fill=el(document,'span');
-        fill.style.width=w.usedPercent+'%';meter.append(fill);meter.setAttribute('aria-hidden','true');
-        row.append(el(document,'span','balance-period',windowLabel(w.windowDurationMins)),el(document,'strong',w.estimatedTotalUsd==null?'pending':'',w.estimatedTotalUsd==null?'待估算':usd(w.estimatedTotalUsd)),
-          meter,el(document,'small','',w.estimatedTotalUsd==null?reason:`已用 ${w.usedPercent}% · 已记录 ${usd(w.spentUsd)}`));
-        row.title='下次额度重置 '+localTime(w.resetsAt*1000);
-        return row;
-      }));
+      renderBalanceRows(windows);
       balanceNote.textContent=windows.length?'总额按本周期已记录的参考费用除以已用比例估算。'+(windows.some(w=>w.customProvider)?'含自定义提供方，仅计入订阅的请求可用于估算。':''):(result.reason||'尚无当前订阅的额度数据。');
     }catch{
       if(!active||generation!==quotaGeneration)return;
@@ -294,6 +308,8 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   function render() {
     const totals = data?.totals || null;
     titles.querySelector('.page-sub').textContent=data?[data.currentAccount?.email,data.currentAccount?.planType,localTime(data.generatedAt)+' 更新'].filter(Boolean).join(' · '):'';
+    currencySelect.value=costCurrency.selected;
+    if(costCurrency.note)titles.querySelector('.page-sub').textContent=[titles.querySelector('.page-sub').textContent,costCurrency.note].filter(Boolean).join(' · ');
     renderKpis(totals); renderChart(); renderPerf(totals); renderTable(); renderScope();
     importBar.classList.toggle('hidden', ui.scope !== 'local');
   }
@@ -313,18 +329,19 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     kpis.replaceChildren(
       kpi('tokens', 'Tokens', compact(t.totalTokens), io, `总计 ${integer(t.totalTokens)} tokens · 输入 ${integer(t.inputTokens)}（含缓存）· 输出 ${integer(t.outputTokens)}`),
       kpi('turns', '回合', integer(t.turnCount), `${integer(t.requestCount)} 次已计量请求 · ${integer(t.submissionCount)} 次提交`, '每次模型请求返回用量后计入；同一回合可以有多次请求。'),
-      kpi('cost', '费用', usd(t.estimatedCost?.usd), t.estimatedCost?.usd!=null&&!t.estimatedCost.complete?'部分记录小计':'USD', '按模型和速度档估算 API 等值费用，计入缓存折扣，不加收长上下文费用。'),
+      kpi('cost', '费用', costCurrency.format(t.estimatedCost?.usd), t.estimatedCost?.usd!=null&&!t.estimatedCost.complete?'部分记录小计':costCurrency.unit, '按模型和速度档估算 API 等值费用，计入缓存折扣，不加收长上下文费用。'),
       kpi('cache', '缓存命中', percent(t.cacheHitRate,1), `缓存 ${compact(t.cachedInputTokens)} / 输入 ${compact(t.inputTokens)}`, '缓存输入 ÷ 输入'),
     );
   }
   function bucketLabel(iso) { const hour = dataBucket === 'hour'; return localTime(iso, { date: !hour, time: hour }); }
   function renderChart() {
     const metric = METRICS[ui.metric] || METRICS.tokens;
+    const format=ui.metric==='cost'?costCurrency.format:metric.format;
     const trend = Array.isArray(data?.trend) ? data.trend : [];
     chartTitle.textContent = `${metric.label} · ${dataBucket === 'hour' ? '按小时' : '按天'}`;
     chartNote.textContent = trend.length ? `${trend.length} 个有数据的时间段` : '';
     chartHost.style.minHeight='200px';chartHost.firstElementChild?.dispose?.();
-    chartHost.replaceChildren(barChart(document, trend.map(row => ({ label: bucketLabel(row.start), value: metric.value(row), title: `${localTime(row.start)} · ${metric.format(metric.value(row))} · ${integer(row.turnCount)} 回合` })), { format: metric.format }));
+    chartHost.replaceChildren(barChart(document, trend.map(row => ({ label: bucketLabel(row.start), value: metric.value(row), title: `${localTime(row.start)} · ${format(metric.value(row))} · ${integer(row.turnCount)} 回合` })), { format }));
   }
   function perfCell(label, stat, format, help) {
     const cell = el(document, 'div', 'perf-cell'); cell.title = help;
@@ -362,7 +379,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     ['input', '输入', row => compact(row.tokens?.inputTokens), row => row.tokens?.inputTokens ?? -1, 'num'],
     ['cached', '缓存', row => compact(row.tokens?.cachedInputTokens), row => row.tokens?.cachedInputTokens ?? -1, 'num'],
     ['output', '输出', row => compact(row.tokens?.outputTokens), row => row.tokens?.outputTokens ?? -1, 'num'],
-    ['cost', '费用', row => usd(row.estimatedCost?.usd), row => row.estimatedCost?.usd ?? -1, 'num'],
+    ['cost', '费用', row => costCurrency.format(row.estimatedCost?.usd), row => row.estimatedCost?.usd ?? -1, 'num'],
   ];
   const REQUEST_COLUMNS=[...IDENTITY_COLUMNS,...USAGE_COLUMNS];
   const TURN_COLUMNS=[...IDENTITY_COLUMNS,
@@ -378,7 +395,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     ['input', '输入', row => compact(row.inputTokens), row => row.inputTokens ?? -1, 'num'],
     ['output', '输出', row => compact(row.outputTokens), row => row.outputTokens ?? -1, 'num'],
     ['cache', '缓存命中', row => percent(row.cacheHitRate,1), row => row.cacheHitRate ?? -1, 'num'],
-    ['cost', '费用', row => usd(row.estimatedCost?.usd), row => row.estimatedCost?.usd ?? -1, 'num'],
+    ['cost', '费用', row => costCurrency.format(row.estimatedCost?.usd), row => row.estimatedCost?.usd ?? -1, 'num'],
     ['success', '成功率', row => percent(row.successRate), row => row.successRate ?? -1, 'num'],
     ['p50', '耗时 p50', row => seconds(row.performance?.durationMs?.p50), row => row.performance?.durationMs?.p50 ?? -1, 'num'],
     ['tps', '回复 tok/s p50', row => rate(row.performance?.replyTokensPerSecond?.p50, 'tok/s'), row => row.performance?.replyTokensPerSecond?.p50 ?? -1, 'num'],
@@ -410,8 +427,9 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   function showCost(button,row,detail){
     const cost=row.estimatedCost;
     const heading=el(document,'div','cost-heading');
-    heading.append(el(document,'strong','','费用明细'),el(document,'span','',usd(cost?.usd)));
+    heading.append(el(document,'strong','','费用明细'),el(document,'span','',costCurrency.format(cost?.usd)));
     const nodes=[heading];
+    if(costCurrency.note)nodes.push(el(document,'p','',costCurrency.note));
     if(!detail){
       nodes.push(el(document,'p','',costCoverage(cost)));
     }else{
@@ -425,9 +443,9 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
         if(part.tokens==null&&part.usd==null)continue;
         const tier={fast:'Fast',priority:'Fast',ultrafast:'Ultrafast',default:'标准'}[part.serviceTier];
         const label=el(document,'dt','',(COST_PARTS[part.kind]||part.kind)+(tier?' · '+tier:''));
-        label.append(el(document,'small','',`${compact(part.tokens)} tok × ${usd(part.pricePerMillion)} / M`));
+        label.append(el(document,'small','',`${compact(part.tokens)} tok × ${usd(part.pricePerMillion)} USD / M`));
         if(part.tokens!=null)label.title=integer(part.tokens)+' tokens';
-        parts.append(label,el(document,'dd','',usd(part.usd)));
+        parts.append(label,el(document,'dd','',costCurrency.format(part.usd)));
       }
       if(parts.children.length)nodes.push(parts);
       if(cost?.tokenSource==='verified-local-turn')nodes.push(el(document,'p','','已按同一回合原始日志校准用量；未与本应用观察值重复相加。'));
@@ -482,7 +500,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
         const tokenKey={tokens:'totalTokens',input:'inputTokens',cached:'cachedInputTokens',output:'outputTokens'}[key];
         if(tokenKey&&Number.isFinite((row.tokens||row)[tokenKey]))td.title=integer((row.tokens||row)[tokenKey])+' tokens';
         if(key==='cost'&&(detail||row.estimatedCost&&!row.estimatedCost.complete)){
-          const button=el(document,'button','cost-trigger',usd(row.estimatedCost?.usd));button.type='button';
+          const button=el(document,'button','cost-trigger',costCurrency.format(row.estimatedCost?.usd));button.type='button';
           button.title='查看费用明细';button.setAttribute('aria-label','查看费用明细 · '+(row.estimatedCost?.usd==null?'暂无金额':button.textContent));
           button.setAttribute('aria-controls',costPanel.id);button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-expanded','false');
           button.dataset.record=JSON.stringify([ui.scope,ui.tab,detail?row.id:row[ui.tab==='models'?'model':'account']]);
@@ -516,7 +534,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     lines.push(ui.scope === 'local' ? '导入日志：读取所选 Codex sessions 目录的模型请求、可见回复计时及旧版累计用量。' : '本应用观测：统计本应用的回合，以及日志中可归属到这些回合的请求和自动审核。');
     lines.push('两个范围可能重叠，界面不会相加。官方账户用量见“账户”。');
     lines.push('回复输出速度只统计有 token 数和时长的可见回复。首次可见输出等待从回合开始计时。');
-    lines.push('费用按模型单价与已记录的 tokens 计算，单位为美元。实际扣款以服务商账单为准。');
+    lines.push('参考费用按美元单价与已记录的 tokens 计算，显示时按所选币种换算。实际扣款以服务商账单为准。');
     if(pricing?.available&&pricing.fetchedAt)lines.push('公开价格更新时间：'+localTime(pricing.fetchedAt));
     const coverage=costCoverage(data?.totals?.estimatedCost);if(coverage)lines.push(coverage);
     if(pricing?.persistenceWarning)lines.push(pricing.persistenceWarning);if(pricing?.refreshWarning)lines.push(pricing.refreshWarning);
@@ -531,13 +549,14 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     scopeSummary.textContent = c?.partial ? '数据口径 · 部分覆盖' : '数据口径';
   }
 
+  costCurrency.watch(()=>{render();renderBalanceRows(quotaWindows);});
   render();
   return {
     usageUpdated,
     refreshBalance,
     recovered() { if (active && ui.scope === 'light' && !ui.cursor && !importing) {ui.anchor=null;void refreshBalance();return load();} },
     activate() {
-      active = true;
+      active = true;costCurrency.ensure();
       void refreshBalance();
       syncRangeClock();
       if(!ui.cursor)ui.anchor=null;
@@ -549,10 +568,10 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
         // or a newer user query. Only refresh the unchanged visible query.
         if(!active||generation!==started)return;
         if(info?.refreshWarning)setStatus(info.refreshWarning);
-        else if(info?.available&&info.fetchedAt!==data?.pricing?.fetchedAt)load();
+        else if(info?.available&&info.fetchedAt!==data?.pricing?.fetchedAt)load('',true);
       }).catch(()=>{});
     },
     deactivate() { range.close();costPopup.close();active = false;quotaGeneration++;quotaRead=null;clearTimeout(liveRefresh);liveRefresh=null;syncRangeClock();generation++; loading = false;setWaiting(false);host.removeAttribute('aria-busy'); },
-    reset() { data = null;quotaGeneration++;quotaRead=null;quotaWindows=[];balance.hidden=true;balanceRows.replaceChildren();balanceNote.textContent='';range.close();range.updateReset();resetPaging();render(); },
+    reset() { data = null;quotaGeneration++;quotaRead=null;quotaWindows=[];balance.hidden=!readQuota;balanceRows.replaceChildren();balanceNote.textContent='正在读取订阅额度…';range.close();range.updateReset();resetPaging();render(); },
   };
 }

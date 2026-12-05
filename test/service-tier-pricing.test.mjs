@@ -56,3 +56,14 @@ test('premium price reaches cost components and missing cache-write lifetime sta
   assert.equal(partial.complete, false);
   assert.equal(partial.components.find(row => row.kind === 'cacheWrite').usd, null);
 });
+
+test('the approval model default requires a verified subscription route and respects explicit references',()=>{
+ const route={model:'codex-auto-review',provider:'openai',managedRoute:true,account:{type:'chatgpt',planType:'pro'}};
+ const included=overrides=>lookup({...route,...overrides}).matchedBy==='subscription-auto-review';
+ assert.equal(included({}),true);
+ assert.equal(included({provider:'alias',managedRoute:false,codexPlan:'pro'}),true);
+ for(const different of [{provider:'third-party',codexPlan:'pro'},{provider:'alias',managedRoute:false},{account:{type:'apiKey'}},
+  {provider:null},{model:'codex-auto-review-next'},{provider:'alias',managedRoute:false,codexPlan:'team'}])assert.equal(included(different),false);
+ assert.notEqual(lookup(route,{...price,matchedBy:'explicit-alias'}).matchedBy,'subscription-auto-review');
+ const rates=lookup(route);assert.equal(estimateTokenCost({totalTokens:100},rates).usd,0);
+});

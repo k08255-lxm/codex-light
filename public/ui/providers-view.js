@@ -28,46 +28,63 @@ export function mountProvidersView(root, { api, paired }) {
     if (className) node.className = className;
     return node;
   };
-  const quotas = mountProviderQuotas({ make, read: id => call('quota', { id }) });
+  const quotas = mountProviderQuotas({ make, read: (id, fresh) => call('quota', fresh ? { id, fresh:true } : { id }) });
   const testDialog = $('provider-test-dialog'), testMode = $('provider-test-mode'), testModel = $('provider-test-model');
+  const testModelField = $('provider-test-model-field'), manualModel = $('provider-test-model-id'), testRun = $('provider-test-run');
   let testTarget, testGeneration = 0;
   function testOptions() {
-    const inference = testMode.value === 'response' && !testTarget?.account;
-    $('provider-test-model-field').hidden = !inference;
-    testModel.required = inference;
-    $('provider-test-result').textContent = '';
+    const inference = testMode.value === 'response';
+    testModelField.hidden = !inference;
+    manualModel.hidden = !inference || Boolean(testModel.value);
+    manualModel.required = !manualModel.hidden;
+    manualModel.disabled = manualModel.hidden || testRun.disabled;
+  }
+  function setTestModels(keepSelection = false) {
+    const ids = [...new Set([...testTarget.menu, ...testTarget.listed])];
+    const previous = testModel.value;
+    const wasManual = !previous && (!testModel.hidden || manualModel.value);
+    const options = ids.map(id => new Option(id, id));
+    testModel.replaceChildren(...options, new Option('手动填写模型 ID', ''));
+    if (keepSelection && (wasManual || ids.includes(previous))) testModel.value = previous;
+    testModel.hidden = !ids.length;
+    testModelField.querySelector('label').htmlFor = testModel.hidden ? manualModel.id : testModel.id;
+    testOptions();
   }
   function openTest(profile, connection, menu = []) {
     testGeneration++;
-    testTarget = { account:profile.kind === 'official', connection };
+    testTarget = { connection, menu, listed:[] };
     $('provider-test-target').textContent = profile.name || connection.baseUrl;
-    testMode.parentElement.hidden = testTarget.account;
     testMode.value = 'models';
-    testModel.value = menu[0] || '';
-    $('provider-test-models').replaceChildren(...menu.map(id => {const option=doc.createElement('option');option.value=id;return option;}));
-    $('provider-test-run').disabled = false;
-    testMode.disabled = testModel.disabled = false;
-    testOptions();
+    manualModel.value = '';
+    testRun.disabled = testMode.disabled = testModel.disabled = false;
+    $('provider-test-result').textContent = '';
+    setTestModels();
     testDialog.showModal();
   }
   testMode.addEventListener('change',testOptions);
-  testModel.addEventListener('input',testOptions);
+  testModel.addEventListener('change',testOptions);
+  $('provider-test-form').addEventListener('input',()=>{ $('provider-test-result').textContent = ''; });
   testDialog.addEventListener('close',()=>{testGeneration++;testTarget=null;});
   $('provider-test-form').addEventListener('submit',async event=>{
     event.preventDefault();
-    const run=$('provider-test-run'),result=$('provider-test-result');
-    if(!testTarget||run.disabled)return;
-    const ticket=testGeneration,mode=testTarget.account?'account':testMode.value;
-    const input={...testTarget.connection,mode,...(mode==='response'?{model:testModel.value.trim()}:{})};
-    run.disabled=testMode.disabled=testModel.disabled=true;
+    const result=$('provider-test-result');
+    if(!testTarget||testRun.disabled)return;
+    const ticket=testGeneration,mode=testMode.value;
+    const input={...testTarget.connection,mode,...(mode==='response'?{model:testModel.value||manualModel.value.trim()}:{})};
+    testRun.disabled=testMode.disabled=testModel.disabled=manualModel.disabled=true;
     result.classList.remove('error');result.textContent='正在测试…';
     try{
       const answer=await call('test',input);
       if(ticket!==testGeneration)return;
-      if(mode==='account') { quotas.update(input.id,answer); result.textContent='已连接，账号额度已刷新。'; }
-      else result.textContent=mode==='models'?'已连接，读取到 '+answer.count+' 个模型。':answer.model+' 已返回文本回复。';
+      if (mode === 'models') {
+        if (answer.models) {
+          testTarget.listed = answer.models;
+          setTestModels(true);
+        }
+        result.textContent = '已连接，读取到 '+answer.count+' 个模型。';
+      } else result.textContent = answer.model+' 已返回文本回复。';
     }catch(error){if(ticket===testGeneration){result.textContent=error.message;result.classList.add('error');}}
-    finally{if(ticket===testGeneration)run.disabled=testMode.disabled=testModel.disabled=false;}
+    finally{if(ticket===testGeneration){testRun.disabled=testMode.disabled=testModel.disabled=false;testOptions();}}
   });
   function button(label, action) {
     const node = make('button', label, 'btn small');
@@ -139,15 +156,17 @@ export function mountProvidersView(root, { api, paired }) {
       const id=profile.models[0],info=profile.modelMetadata?.[id];
       copy.append(make('small',profile.models.length+' 个模型 · 默认模型：'+(info?.displayName||id),'provider-menu-summary'));
     }
-    let quota;
+    let quota, accountAction;
     if (profile.kind === 'official' || (profile.id === null && snapshot.defaultAccount)) {
       const account = profile.id === null ? snapshot.defaultAccount : profile;
-      quota = quotas.attach(name, { ...account, id: profile.id });
+      accountAction = button('刷新额度',()=>quotas.refresh(quota));
+      accountAction.classList.add('ghost');
+      accountAction.prepend(icon(doc,'refresh',{size:15}));
+      accountAction.setAttribute('aria-label','刷新'+profile.name+'的额度');
+      quota = quotas.attach(name, { ...account, id: profile.id }, accountAction);
       item.classList.add('provider-account-row');
     }
     const actions = make('div', '', 'provider-actions');
-    const test = button('测试',()=>openTest(profile,profile.kind==='official'?{id:profile.id}:{id:profile.id,baseUrl:profile.baseUrl},profile.models));
-    test.classList.add('ghost');test.prepend(icon(doc,'activity',{size:15}));test.setAttribute('aria-label','测试'+profile.name+'的连接');
     if (current) {
       const flag = make('span', '使用中', 'provider-current');
       flag.prepend(icon(doc, 'check', { size: 15 })); actions.append(flag);
@@ -159,7 +178,12 @@ export function mountProvidersView(root, { api, paired }) {
       use.setAttribute('aria-label', '切换到' + profile.name);
       use.classList.add('provider-switch');actions.append(use);
     }
-    actions.append(test);
+    if(accountAction)actions.append(accountAction);
+    else {
+      const test=button('测试连接',()=>openTest(profile,{id:profile.id,baseUrl:profile.baseUrl},profile.models));
+      test.classList.add('ghost');test.prepend(icon(doc,'activity',{size:15}));test.setAttribute('aria-label','测试'+profile.name+'的连接');
+      actions.append(test);
+    }
     if (profile.id !== null) {
       const edit = button('编辑', () => openEditor(profile));
       edit.classList.add('ghost','icon-only');edit.replaceChildren(icon(doc,'edit',{size:15}));edit.title='编辑'+profile.name;
@@ -203,9 +227,8 @@ export function mountProvidersView(root, { api, paired }) {
     form.querySelector('.provider-editor-body').scrollTop=0;
   }
   function draftConnection() {
-      const key=fields.apiKey.value.trim();
-      return {baseUrl:fields.baseUrl.value.trim(),...(editing?.id?{id:editing.id}:{}),
-        ...(fields.clearKey.checked||key?{apiKey:fields.clearKey.checked?'':key}:{})};
+    const key=fields.apiKey.value.trim();
+    return {baseUrl:fields.baseUrl.value.trim(),...(editing?.id?{id:editing.id}:{}),...(key?{apiKey:key}:{})};
   }
   const models = mountProviderModelEditor(form,{
     readModels:params=>call('models',params),
@@ -218,14 +241,21 @@ export function mountProvidersView(root, { api, paired }) {
   $('provider-connection-tab').addEventListener('click',()=>showPanel(false));
   $('provider-editor-test').addEventListener('click',()=>{
     if(!fields.baseUrl.reportValidity())return;
-    openTest({kind:'api',name:fields.name.value.trim()},draftConnection(),fields.models.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean));
+    openTest({kind:'api',name:fields.name.value.trim()},draftConnection(),models.testModelIds);
+    const target = testTarget;
+    models.pending?.then(found => {
+      if (found && target === testTarget) {
+        target.menu = models.testModelIds;
+        setTestModels(true);
+      }
+    }, () => {}); // Discovery errors are already shown in the editor.
   });
   $('provider-use-local').addEventListener('click',()=>mutate(async here=>{
     const result=await call('activate',{id:null});
     if(here()){render(result);status('已恢复 Codex 本机设置。');}
   }));
   $('provider-model-tab').addEventListener('click',()=>{showPanel(true);models.auto();});
-  for(const field of [fields.baseUrl,fields.apiKey,fields.clearKey])field.addEventListener('input',models.connectionChanged);
+  for(const field of [fields.baseUrl,fields.apiKey])field.addEventListener('input',models.connectionChanged);
   const endpointFields=$('provider-endpoint-fields');
   let automaticRead;
   endpointFields.addEventListener('focusout',event=>{
@@ -249,26 +279,18 @@ export function mountProvidersView(root, { api, paired }) {
     for (const label of form.querySelectorAll('[data-api-field]')) label.hidden = !isApi;
     models.reset(profile);showPanel(false);
     $('provider-key-hint').textContent = profile.hasApiKey ? '已保存密钥。留空沿用，输入新密钥即可替换。' : '服务无需认证时可以留空。';
-    $('provider-clear-key').hidden = !profile.hasApiKey;
-    fields.apiKey.disabled = false;
     const remove = $('provider-remove');
     remove.hidden = !profile.id;
     remove.disabled = !!profile.id && profile.id === snapshot?.activeId;
     remove.title = remove.disabled ? '切换到其他供应商后即可移除。' : '';
     editor.showModal();
   }
-  fields.clearKey.addEventListener('change', () => {
-    fields.apiKey.disabled = fields.clearKey.checked;
-  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!editing) return;
     const { id, kind } = editing;
     const body = { id, kind, name: fields.name.value.trim() };
-    if (kind === 'api') {
-      body.baseUrl = fields.baseUrl.value.trim();
-      if (fields.clearKey.checked || fields.apiKey.value.trim()) body.apiKey = fields.clearKey.checked ? '' : fields.apiKey.value.trim();
-    }
+    if (kind === 'api') Object.assign(body,draftConnection());
     void mutate(async here => {
       if (kind==='api') {
         if(models.pending || !models.length&&!models.discovered){

@@ -8,8 +8,8 @@ test('connection tests bind stored credentials, distinguish listing from inferen
  const input={id:'saved',baseUrl};
  assert.deepEqual(await testProviderConnection(store,{...input,mode:'models'},async(url,options)=>{
   assert.equal(url,baseUrl+'/models');assert.equal(options.headers.Authorization,'Bearer saved-key');
-  return Response.json({data:[{id:'one'}]});
- }),{count:1});
+  return Response.json({data:[{id:'one'},{id:'two'},{id:'one'}]});
+ }),{count:2,models:['one','two']});
  const probe={...input,mode:'response',model:'one'};
  await assert.rejects(testProviderConnection(store,{...probe,baseUrl:'https://another.example/v1'},()=>assert.fail()),/地址已变更/);
  const completed={status:'completed',output:[{type:'message',content:[{type:'output_text',text:'OK'}]}]};

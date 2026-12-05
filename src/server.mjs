@@ -46,6 +46,7 @@ import {scanLocalCodexUsage,discoverLocalCodexUsageDirectories} from './local-us
 import {defaultRolloutRoots,readInlineHistoryContext} from './inline-history.mjs';
 import {contextSnapshot} from '../public/context-usage.js';
 import {PricingService} from './pricing.mjs';
+import {ExchangeRates} from './exchange-rates.mjs';
 import {TitleSummaryService} from './title-summary.mjs';
 import {StatisticsService,defaultStatisticsRoot} from './statistics.mjs';
 import {ArtifactPreviewService} from './artifacts.mjs';
@@ -91,6 +92,7 @@ function requireLocalManagement(access) {
  if(access!=='local')throw Object.assign(new Error('账号和设备管理请在电脑上操作'),{status:403,code:'LOCAL_ONLY',outcome:'notExecuted'});
 }
 const publicDir=fileURLToPath(new URL('../public/',import.meta.url));
+const trustedExternalHosts=(await readFile(path.join(publicDir,'trusted-external-hosts.txt'),'utf8')).trim().split(/\s+/).join(' ');
 const publicFiles={'/config-settings-panel.js':'config-settings-panel.js','/preferences.js':'preferences.js','/plugin-actions-panel.js':'plugin-actions-panel.js','/account-login-panel.js':'account-login-panel.js','/local-usage-panel.js':'local-usage-panel.js','/usage-statistics.js':'usage-statistics.js','/token-pricing.js':'token-pricing.js','/plugins.js':'plugins.js','/plugins.css':'plugins.css','/pr-review-panel.js':'pr-review-panel.js','/terminal.js':'terminal.js','/vendor/xterm.mjs':'vendor/xterm.mjs','/vendor/addon-fit.mjs':'vendor/addon-fit.mjs','/vendor/xterm.css':'vendor/xterm.css','/approval-schemas.js':'approval-schemas.js','/':'index.html','/index.html':'index.html','/app.js':'app.js','/styles.css':'styles.css','/style.css':'style.css','/store.js':'store.js','/dsh.js':'dsh.js','/dsh-live.js':'dsh-live.js','/runtime-panel.js':'runtime-panel.js','/markdown.js':'markdown.js','/submissions.js':'submissions.js','/attachments.js':'attachments.js','/account.js':'account.js','/reasoning.js':'reasoning.js','/remote.js':'remote.js','/icons.js':'icons.js','/state.js':'state.js','/icon.svg':'icon.svg'};
 publicFiles['/code-format.js']='code-format.js';
 publicFiles['/file-reference.js']='file-reference.js';
@@ -112,10 +114,11 @@ publicFiles['/ui/conversation-scroll.js']='ui/conversation-scroll.js';
 publicFiles['/ui/turn-timeline.js']='ui/turn-timeline.js';
 publicFiles['/ui/offline-snapshot.js']='ui/offline-snapshot.js';
 publicFiles['/ui/file-preview.js']='ui/file-preview.js';publicFiles['/ui/file-preview.css']='ui/file-preview.css';
-for(const file of ['selection-actions.js','selection-actions.css','selection-side-chat.js','selection-side-chat.css','review-lines.js','annotation-records.js','annotation-records.css'])publicFiles['/ui/'+file]='ui/'+file;
+for(const file of ['selection-actions.js','selection-actions.css','message-selection.js','selection-side-chat.js','selection-side-chat.css','review-lines.js','annotation-records.js','annotation-records.css'])publicFiles['/ui/'+file]='ui/'+file;
 publicFiles['/annotation-message.js']='annotation-message.js';
 publicFiles['/vendor/primer-octicons/mark-github-16.svg']='vendor/primer-octicons/mark-github-16.svg';
 publicFiles['/ui/turn-actions.js']='ui/turn-actions.js';
+publicFiles['/ui/cost-currency.js']='ui/cost-currency.js';
 publicFiles['/ui/dsh-theme.css']='ui/dsh-theme.css';
 const types={'.mjs':'text/javascript; charset=utf-8','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webp':'image/webp'};
 publicFiles['/session-controls.js']='session-controls.js';publicFiles['/session-controls.css']='session-controls.css';
@@ -444,6 +447,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   return observedPermissionIdentity=accountIdentityKey(result);
  }
  const pricing=new PricingService({root:metadataRoot});await pricing.load();
+ const exchangeRates=new ExchangeRates({root:metadataRoot});
+ let ratesLoaded=null;
  const recentModelDiscovery=new Map();
  function providerCatalogSources(){
   return {
@@ -1054,7 +1059,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      else if(action==='models')result=await availableProviderModels(profiles,input,fetch,providerCatalogSources());
      else if(action==='test')result=input.mode==='account'&&fields==='id,mode'
        ? await providerQuota.read(input.id,{fresh:true}) : await testProviderConnection(profiles,input);
-     else if(action==='quota'&&fields==='id')result=await providerQuota.read(input.id);
+     else if(action==='quota'&&(fields==='id'||(fields==='fresh,id'&&input.fresh===true)))result=await providerQuota.read(input.id,{fresh:input.fresh===true});
      else if(action==='activate'&&fields==='id')result=await activateProvider(input.id);
      else if(action==='remove'&&fields==='id')result=await profiles.remove(input.id);
      else if(action==='import'&&fields==='data')result=await profiles.importData(parseProviderImport(input.data));
@@ -1146,6 +1151,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(demo)throw new Error('演示模式不读取本机历史');
      const scan=await importUsageDirectory(input.directory);
      json(res,200,url.pathname==='/api/statistics/import'?{imported:true,scan:{filesRead:scan.filesRead,bytesRead:scan.bytesRead,diskBytesRead:scan.diskBytesRead,cacheHits:scan.cacheHits,partial:scan.partial,diagnosticCounts:scan.diagnosticCounts},statistics:statistics.query({scope:'local'})}:scan);return;
+    }
+    if(url.pathname==='/api/pricing/exchange-rates'){
+     if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length)throw new Error('汇率查询参数无效');
+     ratesLoaded??=exchangeRates.load();await ratesLoaded;
+     json(res,200,await exchangeRates.read());return;
     }
     if(url.pathname==='/api/pricing/ensure'){if(Object.keys(input).length)throw new Error('价格参数无效');json(res,200,demo?pricing.status():await pricing.ensureFresh());return;}
     if(url.pathname==='/api/pricing/status'){if(Object.keys(input).length)throw new Error('价格参数无效');json(res,200,pricing.status());return;}
@@ -1371,7 +1381,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   }
   if(!['GET','HEAD'].includes(req.method)){json(res,405,{error:'不支持的操作'});return;}
   const filename=publicFiles[url.pathname];if(!filename){json(res,404,{error:'不存在'});return;}
-  try{let bytes=await readFile(path.join(publicDir,filename));if(filename==='index.html')bytes=Buffer.from(bytes.toString('utf8').replace(/<head>/i,`<head><meta name="codex-light-style-nonce" content="${styleNonce}">`));res.writeHead(200,{'Content-Type':types[path.extname(filename)]});res.end(bytes);}catch{json(res,404,{error:'资源未找到'});}
+  try{let bytes=await readFile(path.join(publicDir,filename));if(filename==='index.html')bytes=Buffer.from(bytes.toString('utf8').replace(/<head>/i,`<head><meta name="codex-light-style-nonce" content="${styleNonce}"><meta name="codex-light-trusted-link-hosts" content="${trustedExternalHosts}">`));res.writeHead(200,{'Content-Type':types[path.extname(filename)]});res.end(bytes);}catch{json(res,404,{error:'资源未找到'});}
  };
  const server=http.createServer((req,res)=>handle(req,res));
  let sshRelay=sshRelayService,tunnelQueue=Promise.resolve();

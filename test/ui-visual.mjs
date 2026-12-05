@@ -119,7 +119,7 @@ try {
   await page.locator('#live-changes .pill-text').filter({hasText:'4 个文件正在更改'}).waitFor();
   const currentTurn = page.locator(`.turn[data-turn-id="${t}"]`);
   await currentTurn.locator('.turn-working').filter({hasText:'正在工作'}).waitFor();
-  await currentTurn.locator('.turn-process-label').filter({hasText:'运行中'}).waitFor();
+  await currentTurn.locator('.turn-process-summary[aria-label*="运行中"]').waitFor();
   await page.locator('#context-label').filter({hasText:'25%'}).waitFor();
   assert.match(await page.locator('#context-meter').getAttribute('aria-label'), /已使用约 25%/);
   await shot('02-running-wide-dark-codex');

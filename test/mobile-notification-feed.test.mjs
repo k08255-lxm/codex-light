@@ -30,6 +30,18 @@ test('companion counts confirmed root turns, lists titles, and counts a working 
     notify('item/completed','parent','p',{item:{type:'subAgentActivity',id:'a'+id,kind:'started',agentThreadId:id}});
     notify('turn/started',id,'t'+id,{turn:{id:'t'+id}});
   }
+  for(const target of ['parent','c2']){
+    notify('item/completed','c1','tc1',{item:{type:'subAgentActivity',id:'message-'+target,kind:'interacted',agentThreadId:target}});
+  }
+  // A malformed reverse spawn, or a copied tool item from another thread,
+  // must not turn the root into its own descendant.
+  notify('item/completed','c2','tc2',{item:{type:'subAgentActivity',id:'cycle',kind:'started',agentThreadId:'parent'}});
+  notify('item/completed','c2','tc2',{item:{type:'collabAgentToolCall',tool:'spawnAgent',senderThreadId:'parent',receiverThreadIds:['loaded']}});
+  assert.equal(feed.routes.rootFor('c2'),'parent');
+  assert.equal(feed.routes.rootFor('loaded'),'loaded');
+  feed.routes.observe({method:'item/started',params:{threadId:'parent',item:{type:'collabAgentToolCall',tool:'spawnAgent',receiverThreadIds:['reclassified']}}});
+  feed.rememberThread({id:'reclassified',threadSource:'user',source:'vscode'});
+  assert.equal(feed.routes.rootFor('reclassified'),'reclassified');
   assert.deepEqual(snapshot(),[{threadId:'parent',turnId:'p',name:'改角色',phase:'work',agents:2}]);
   notify('turn/completed','c1','tc1',{turn:{id:'tc1',status:'completed'}});
   assert.equal(snapshot()[0].agents,1);
@@ -382,7 +394,7 @@ test('unclassified turns stay silent until confirmed; nested agents, guardian an
   }
   emit('turn/completed',{threadId:'child',turn:{id:'round',status:'completed'}});
   emit('item/started',{threadId:'outside',item:{type:'collabAgentToolCall',tool:'spawnAgent',receiverThreadIds:['child']}});
-  emit('item/completed',{threadId:'child',item:{type:'subAgentActivity',agentThreadId:'grandchild'}});
+  emit('item/completed',{threadId:'child',item:{type:'subAgentActivity',kind:'started',agentThreadId:'grandchild'}});
   assert.deepEqual(snapshot().running,[]);
   assert.deepEqual(snapshot().finished,[]);
   await Promise.resolve();

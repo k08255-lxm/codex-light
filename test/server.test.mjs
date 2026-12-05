@@ -1,5 +1,30 @@
 import http from 'node:http';import test from 'node:test';import assert from 'node:assert/strict';import {createServer} from '../src/server.mjs';
 async function fixture(t){const app=await createServer({demo:true});await app.started;t.after(()=>app.close());return app;}
+test('terminal links use the shipped host list, with one confirmation owner per platform',async t=>{
+ const {terminalLinkHandler}=await import('../public/terminal.js');
+ const app=await fixture(t),html=await (await fetch(app.origin+'/')).text();
+ const hosts=html.match(/<meta name="codex-light-trusted-link-hosts" content="([^"]+)">/)[1];
+ const opened=[],asked=[];
+ const doc={defaultView:{open:(...args)=>opened.push(args)},querySelector:()=>({content:hosts})};
+ let accept=false,disposed=false;
+ const handler=terminalLinkHandler(doc,()=>disposed,async(_doc,message)=>{asked.push(message);return accept;});
+ const click=(uri,isTrusted=true)=>handler.activate({isTrusted},uri);
+ for(const address of ['https://github.com:443/org/repo','https://developer.apple.com/','https://learn.microsoft.com/','https://docs.python.org/','https://developer.mozilla.org/','https://platform.openai.com/']){
+  await click(address);
+  assert.deepEqual(opened.pop(),[new URL(address).href,'_blank','noopener,noreferrer']);
+ }
+ assert.equal(asked.length,0);
+ for(const address of ['https://github.com.example.org/','https://user.github.io/','https://gist.github.com/','https://apple.com:8443/','http://microsoft.com/']){
+  await click(address);assert.ok(asked.pop().includes(address));assert.equal(opened.length,0);
+ }
+ accept=true;await click('https://example.org/');assert.equal(asked.length,1);assert.equal(opened.length,1);
+ doc.defaultView.chrome={webview:{}};
+ await click('https://example.org/desktop');assert.equal(asked.length,1);assert.equal(opened.length,2);
+ for(const address of ['https://user:token@github.com/','file:///tmp/x','javascript:alert(1)'])await click(address);
+ await click('https://github.com/',false);
+ disposed=true;await click('https://github.com/');
+ assert.equal(opened.length,2);
+});
 let requestSequence=0;
 const post=(a,url,data,extra={})=>{if(url==='/api/rpc'&&['thread/start','turn/start','turn/interrupt'].includes(data.method)&&data.requestId===undefined)data={...data,requestId:`${a.operations.serverInstance}:${Date.now()}:operation-${++requestSequence}`};return fetch(a.origin+url,{method:'POST',headers:{Authorization:`Bearer ${a.token}`,'Content-Type':'application/json',...extra},body:JSON.stringify(data)});};
 test('loopback, token, origin and CSRF gates',async t=>{

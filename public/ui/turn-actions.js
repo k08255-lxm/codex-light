@@ -1,6 +1,7 @@
 import {icon} from '../icons.js';
 import {mountStatPopover} from './stat-popover.js';
 import {compact,showTokens} from './format.js';
+import {createCostCurrency} from './cost-currency.js';
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const number = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:9});
@@ -76,7 +77,7 @@ function breakdown(row){
   return parts.filter(p=>p.kind!=='cacheWrite'||p.tokens!==0);
 }
 
-export function createTurnActions(document,{threadId,turnId,source,onCopy,onFork,getContext,ensurePrices}){
+export function createTurnActions(document,{threadId,turnId,source,onCopy,onFork,getContext,ensurePrices,costCurrency=createCostCurrency()}){
   function el(tag,cls,text){
     const n=document.createElement(tag);if(cls)n.className=cls;
     if(text!==undefined)n.textContent=text;return n;
@@ -100,19 +101,19 @@ export function createTurnActions(document,{threadId,turnId,source,onCopy,onFork
   function details(){
     const row=status?.value,cost=row?.estimatedCost;
     const head=el('div','turn-usage-head');head.append(el('strong','','本轮用量'));
-    if(cost?.usd!=null)head.append(el('strong','turn-usage-amount',(cost.complete?'':'小计 ')+'$'+format(cost.usd)));
+    if(cost?.usd!=null)head.append(el('strong','turn-usage-amount',(cost.complete?'':'小计 ')+costCurrency.format(cost.usd)));
     panel.replaceChildren(head);
     if(!row){panel.append(el('p','fine',status?.error||(!status?'正在读取…':'此轮未记录用量。')));return;}
     if(row.model)panel.append(el('p','fine',row.model));
     const table=el('table'),thead=el('thead'),tr=el('tr');
-    for(const title of ['项目','tokens','单价¹','金额¹'])tr.append(el('th','',title));
+    for(const title of ['项目','tokens','单价¹','金额（'+costCurrency.unit+'）'])tr.append(el('th','',title));
     thead.append(tr);table.append(thead);
     const body=el('tbody');
     for(const part of breakdown(row)){
       const line=el('tr'),quantity=el('td');showTokens(quantity,part.tokens);
-      line.append(el('th','',part.label),quantity,el('td','',format(part.pricePerMillion)),el('td','',format(part.usd)));body.append(line);
+      line.append(el('th','',part.label),quantity,el('td','',format(part.pricePerMillion)),el('td','',costCurrency.format(part.usd)));body.append(line);
     }
-    table.append(body);panel.append(table,el('p','fine','¹ 美元，单价按每百万 tokens 计算。实际扣款以账单为准。'));
+    table.append(body);panel.append(table,el('p','fine',['¹ 单价单位为 USD / 百万 tokens。实际扣款以账单为准。',costCurrency.note].filter(Boolean).join(' ')));
     if(priceError)panel.append(el('p','fine',priceError));
     else if(!cost?.complete)panel.append(el('p','fine',!row.model?'这轮未记录模型，可在用量页导入原始日志。':cost?.reason||'用量尚未完整记录。'));
     const latest=getContext?.();
@@ -123,8 +124,9 @@ export function createTurnActions(document,{threadId,turnId,source,onCopy,onFork
     }
   }
   const popover=mountStatPopover(usage,panel,{onOpen(){
-    details();pricesChecked=false;source.refresh(threadId,turnId);void loadPrices();
+    costCurrency.ensure();details();pricesChecked=false;source.refresh(threadId,turnId);void loadPrices();
   }});
+  const unwatchCurrency=costCurrency.watch(()=>{if(popover.open){details();popover.position();}});
   const unwatch=source.watch(threadId,turnId,next=>{
     status=next;
     const total=next.value?.tokens?.totalTokens;
@@ -149,6 +151,6 @@ export function createTurnActions(document,{threadId,turnId,source,onCopy,onFork
     try{await onFork(threadId,turnId);}finally{fork.disabled=false;}
   });
   return {node,update(value,complete){text=value;copy.title=complete?'复制回答':'复制已保留的回答';copy.setAttribute('aria-label',copy.title);},
-    release(){released=true;clearTimeout(feedbackTimer);unwatch();popover.close();}};
+    release(){released=true;clearTimeout(feedbackTimer);unwatch();unwatchCurrency();popover.close();}};
 }
 let nextPopoverId=0;

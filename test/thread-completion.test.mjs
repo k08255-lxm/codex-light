@@ -55,7 +55,8 @@ test('restored running turns, late previous completions and internal work leave 
     state.observe(start(internal.id));
     state.observe(end('completed',internal.id));
   }
-  state.observe({method:'item/completed',params:{threadId:'conversation',item:{type:'subAgentActivity',agentThreadId:'child-after-reconnect'}}});
+  state.observe({method:'item/completed',params:{threadId:'conversation',item:{type:'subAgentActivity',kind:'started',agentThreadId:'child-after-reconnect'}}});
+  state.observe({method:'item/completed',params:{threadId:'child-after-reconnect',item:{type:'subAgentActivity',kind:'interacted',agentThreadId:'conversation'}}});
   state.observe(end('completed','child-after-reconnect'));
   assert.deepEqual(messages.map(item=>item.count),[0]);
   badge.setQuestions(1,true);

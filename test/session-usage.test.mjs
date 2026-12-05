@@ -29,7 +29,10 @@ test('session totals follow only the selected parent and distinguish missing chi
   reads[1].resolve({usd:null,coveredTokens:0,childUsage:{...childUsage,count:2,tokenPartial:true}});await settled();
   assert.equal(text('session-token-total'),'≥ 150 tok');
   assert.equal(text('session-child-tokens'),'≥ 50 tok');
-  assert.equal(text('session-cache-hit'),'—');
+  assert.equal(text('session-cache-hit'),'已知记录 40.0%');
+  assert.equal(text('session-input'),'≥ 72 tok');
+  assert.equal(text('session-cached'),'≥ 48 tok');
+  assert.equal(text('session-output'),'≥ 30 tok');
   assert.match(text('session-child-status'),/1 \/ 2/);
   view.refreshFor('parent');
   view.update('another',null);
@@ -38,4 +41,21 @@ test('session totals follow only the selected parent and distinguish missing chi
   assert.equal(text('session-token-total'),'—');
   assert.equal(text('session-child-tokens'),'—');
   assert.equal(text('session-cost'),'—');
+});
+
+test('partial fields preserve only paired cache counters and distinguish an unfinished history scan',async()=>{
+  const doc=createDocument(),nodes=new Map();
+  doc.getElementById=id=>{if(!nodes.has(id))nodes.set(id,doc.createElement('div'));return nodes.get(id);};
+  const childUsage={count:2,measuredCount:2,total:{totalTokens:90,inputTokens:null,cachedInputTokens:18,outputTokens:null},
+    breakdowns:[{inputTokens:40,cachedInputTokens:10,outputTokens:5},{inputTokens:null,cachedInputTokens:8,outputTokens:null}],
+    discoveryPartial:true,tokenPartial:true};
+  const view=mountSessionUsage(doc,async()=>({usd:null,coveredTokens:0,childUsage}));
+  view.update('reopened',{totalTokens:20,inputTokens:10,cachedInputTokens:5,outputTokens:10});
+  await new Promise(resolve=>setImmediate(resolve));
+  const text=id=>nodes.get(id).textContent;
+  assert.equal(text('session-cache-hit'),'已知记录 30.0%');
+  assert.equal(text('session-input'),'≥ 35 tok');
+  assert.equal(text('session-cached'),'≥ 23 tok');
+  assert.equal(text('session-output'),'≥ 15 tok');
+  assert.equal(text('session-child-status'),'子代理历史尚未查全。');
 });

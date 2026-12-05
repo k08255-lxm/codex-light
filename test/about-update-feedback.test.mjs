@@ -14,7 +14,11 @@ test('automatic update results appear on entry and while About is open, without 
   const reading=view.activate();
   assert.match(host.textContent,/新版本 v0\.5\.0 · 桌面更新包 12\.0 MiB/);
   assert.match(host.textContent,/新的更新说明/);
+  const notes=host.querySelector('.about-release-notes');
+  notes.open=false;
   view.update({...available,preparedVersion:'0.5.0',phase:'ready'});
+  assert.equal(host.querySelector('.about-release-notes'),notes);
+  assert.equal(notes.open,false);
   finish(idle);
   await reading;
   assert.ok(host.querySelectorAll('button').some(button=>button.textContent==='安装更新'&&!button.disabled));

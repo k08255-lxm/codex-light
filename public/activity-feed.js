@@ -20,9 +20,20 @@ import { asyncInputDefinition, asyncInputBodyText, createAsyncInputCard, asyncAn
 import { changeEvidence, diffLocation } from './change-stats.js';
 import { renderReviewDiff } from './ui/review-lines.js';
 import { createAgentAvatar } from './ui/agent-avatar.js';
-import { nativeAgents, agentLifecycle, agentGroupThreshold, agentGroupKey, agentGroupLabels } from './ui/agents.js';
+import { AGENT_STATE, nativeAgents, agentLifecycle, agentGroupThreshold, agentGroupKey, agentGroupLabels } from './ui/agents.js';
 
 const DETAIL_LIMIT = 16000;
+
+// Chromium may serialize non-selectable text nodes crossed by a native range.
+// Keep disclosure captions out of the text stream and name the actual control.
+export function updateOperationSummary(summary, title, detail) {
+  const [label, latest] = summary.children;
+  if (label.dataset.caption !== title) label.dataset.caption = title;
+  if (latest.dataset.caption !== detail) latest.dataset.caption = detail;
+  latest.hidden = !detail;
+  const name = detail ? title + '，' + detail : title;
+  if (summary.getAttribute('aria-label') !== name) summary.setAttribute('aria-label', name);
+}
 
 function turnAgentBatch(items) {
   const delegated = new Set(), statuses = new Map(), native = [];
@@ -182,34 +193,55 @@ export function describeItem(item,now=Date.now()) {
   }
 }
 
-function detailText(item) {
+function hasDetailValue(value) {
+  if (value == null) return false;
+  if (typeof value === 'string') return /\S/.test(value);
+  if (typeof value === 'object') return Object.values(value).some(hasDetailValue);
+  return true;
+}
+
+function activityDetail(item, artifacts, includeGenerated = false) {
   const parts = []; let remaining = DETAIL_LIMIT;
   const add = (label, value) => {
-    if (value == null || value === '' || remaining <= 0) return;
+    if (remaining <= 0 || !hasDetailValue(value)) return;
     const body = boundedText(typeof value === 'string' ? value : JSON.stringify(value, null, 2), Math.max(0, remaining - 80));
     const chunk = label ? `${label}\n${body}` : body; parts.push(chunk); remaining -= chunk.length + 2;
   };
+  const images=artifacts&&(includeGenerated||item.type!=='imageGeneration')?artifactCandidates(item):[];
+  const output=item.type==='commandExecution'&&typeof item.aggregatedOutput==='string'&&hasDetailValue(item.aggregatedOutput)?item.aggregatedOutput:'';
+  const diff=item.type==='fileChange'&&hasDetailValue(item.changes?.[0]?.diff)?item.changes[0].diff:'';
+  if(item.error||item.failure)add('错误', item.error || item.failure);
   if (item.type === 'commandExecution') {
-    add('', item.command ? '$ ' + item.command : '');
-    if (typeof item.exitCode === 'number') add('', `退出码 ${item.exitCode}${typeof item.durationMs === 'number' ? ' · ' + formatDuration(item.durationMs) : ''}`);
-    add('', item.aggregatedOutput);
+    add('', commandHeading(item));
   } else if (item.type === 'reasoning') {
-    add('', listText(item.summary) || listText(item.content));
-  } else if (item.type === 'fileChange') {
-    for (const change of item.changes || []) add(change?.path || '', change?.diff);
+    const summary=listText(item.summary);
+    add('', hasDetailValue(summary)?summary:listText(item.content));
   } else if (item.type === 'plan') {
     add('', item.text);
-    if (Array.isArray(item.content)) add('', item.content.map(step => `${step.status === 'completed' ? '✓' : step.status === 'inProgress' ? '›' : '·'} ${step.step || ''}`).join('\n'));
-  } else {
+    if (Array.isArray(item.content)) add('', item.content.filter(step=>hasDetailValue(step?.step)).map(step => `${step.status === 'completed' ? '✓' : step.status === 'inProgress' ? '›' : '·'} ${step.step}`).join('\n'));
+  } else if (item.type === 'imageView') {
+    if (!images.length) add('', item.path);
+  } else if (item.type === 'imageGeneration') {
+    add('',item.revisedPrompt || item.prompt);
+  } else if (item.type !== 'fileChange') {
     add('参数', item.arguments ?? item.input);
-    add('错误', item.error);
+    if (item.type === 'collabAgentToolCall') {
+      add('任务', item.prompt); add('模型', item.model); add('思考强度', item.reasoningEffort);
+      for(const [id,report] of Object.entries(item.agentsStates||{})){
+        const lines=[AGENT_STATE[report?.status]?.label || report?.status, report?.message].filter(hasDetailValue);
+        if(lines.length)add(id,lines.join('\n'));
+      }
+    }
+    if(item.type==='dynamicToolCall')add('',listText(item.contentItems));
+    if(item.type==='webSearch')add('',item.action);
     add('', itemText(item));
   }
-  return parts.join('\n\n') || '此步骤没有可显示的详细内容。';
+  const text=parts.join('\n\n');
+  return {text,output,diff,images,expandable:Boolean(text||output||diff||images.length)};
 }
 
 function commandHeading(item) {
-  return [item.command ? '$ ' + item.command : '', typeof item.exitCode === 'number' ? `退出码 ${item.exitCode}${typeof item.durationMs === 'number' ? ' · ' + formatDuration(item.durationMs) : ''}` : ''].filter(Boolean).join('\n');
+  return [hasDetailValue(item.command) ? '$ ' + item.command : '', typeof item.exitCode === 'number' ? `退出码 ${item.exitCode}${typeof item.durationMs === 'number' ? ' · ' + formatDuration(item.durationMs) : ''}` : ''].filter(Boolean).join('\n');
 }
 
 // Shared compact tool presentation for the conversation and subagent inspector.
@@ -226,10 +258,11 @@ export function renderCompactionRecord(document,item){
  updateCompactionRecord(node,item);return node;
 }
 export function renderActivityRecord(document,item,{artifacts=null}={}){
- const info=describeItem(item),state=itemState(item),node=el(document,'details','step agent-tool-record');
+ const content=activityDetail(item,artifacts,true);
+ const info=describeItem(item),state=itemState(item),node=el(document,content.expandable?'details':'div','step agent-tool-record');
  node.dataset.state=state;
  node.dataset.running=String(state==='running');
- const summary=el(document,'summary','step-summary');summary.title=item.command||info.title||info.target||info.verb;
+ const summary=el(document,content.expandable?'summary':'div','step-summary');summary.title=item.command||info.title||info.target||info.verb;
  const symbol=el(document,'span','step-icon');symbol.append(icon(document,info.icon,{size:14}));
  const target=el(document,'span','step-target'+(info.code?' code':''),info.target);
  const status=el(document,'span','step-state',[STATE_TEXT[state],Number.isFinite(item.durationMs)?formatDuration(item.durationMs):''].filter(Boolean).join(' · '));
@@ -240,19 +273,20 @@ export function renderActivityRecord(document,item,{artifacts=null}={}){
   updateFileStats(counts,item);
  }
  summary.append(status);node.append(summary);
+ if(!content.expandable)return node;
  node.addEventListener('toggle',()=>{
   if(!node.open||node.childElementCount>1)return;
   const body=el(document,'div','step-detail');
-  const candidates=artifacts?artifactCandidates(item):[];
-  if(candidates.length)body.append(artifacts.strip(candidates));
-  if(item.type==='fileChange'){updateFileDetail(node,item.changes?.[0]);return;}
-  else if(item.type==='commandExecution'){
-   const heading=commandHeading(item);
-   if(heading)body.append(createConsoleCode(document,'step-output-head',boundedText(heading,DETAIL_LIMIT),'sh'));
-   if(item.aggregatedOutput||!heading)body.append(createConsoleCode(document,'step-output',item.aggregatedOutput?boundedText(item.aggregatedOutput,DETAIL_LIMIT):detailText(item)));
-  } else if(['mcpToolCall','dynamicToolCall','functionCallOutput'].includes(item.type))body.append(createConsoleCode(document,'step-output',detailText(item)));
-  else if(item.type!=='imageView')body.append(el(document,'pre','',detailText(item)));
-  node.append(body);
+  if(content.images.length)body.append(artifacts.strip(content.images));
+  if(content.diff)updateFileDetail(node,item.changes[0]);
+  if(item.type==='commandExecution'){
+   if(content.text)body.append(createConsoleCode(document,'step-output-head',content.text,'sh'));
+   if(content.output)body.append(createConsoleCode(document,'step-output',boundedText(content.output,DETAIL_LIMIT)));
+  } else if(content.text){
+   if(['mcpToolCall','dynamicToolCall','functionCallOutput'].includes(item.type))body.append(createConsoleCode(document,'step-output',content.text));
+   else body.append(el(document,'pre','',content.text));
+  }
+  if(body.childElementCount)node.append(body);
  });
  return node;
 }
@@ -289,13 +323,11 @@ function updateFileStats(counts, item) {
 }
 
 function updateFileDetail(node, change) {
-  const previous = node.children[1];
+  const previous = node.querySelector('.diff-view');
   const source = change?.diff;
   if (source && previous?.classList.contains('diff-view')) { updateDiff(previous,source,change); return; }
-  if (!source && previous?.classList.contains('diff-empty')) return;
-  const next = source ? renderDiff(node.ownerDocument,source,change) : el(node.ownerDocument,'p','diff-empty','没有可显示的差异内容。');
-  if (previous) previous.replaceWith(next);
-  else node.append(next);
+  if (source) node.append(renderDiff(node.ownerDocument,source,change));
+  else previous?.remove();
 }
 
 export function statsNode(document, added, removed, evidence = {}) {
@@ -506,7 +538,7 @@ function longTextView(document, { render, label = '正文', onCopy, scrollContro
 
 // ---------- View ----------
 
-export function mountConversation(host, { onLocalLink, getCwd = () => '', getThreadId = () => '', onAnswerAsync, questionIgnores, onCopy, onFork, readTurnUsage, ensurePrices, getContext, artifacts = null, loadAgentThread, onOpenAgent, scrollController = null } = {}) {
+export function mountConversation(host, { onLocalLink, getCwd = () => '', getThreadId = () => '', onAnswerAsync, questionIgnores, onCopy, onFork, readTurnUsage, ensurePrices, costCurrency, getContext, artifacts = null, loadAgentThread, onOpenAgent, scrollController = null } = {}) {
   const document = host.ownerDocument;
   const turns = new Map(); // turn id -> view
   const usageSource=readTurnUsage?createTurnUsageSource(readTurnUsage):null;
@@ -712,10 +744,17 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     view.long.update(text, { streaming: item._complete === false, retention, followTail: scrollController?.following !== false });
   }
 
-  function rowView(item) {
-    const node = el(document, 'details', 'step');
+  function agentTarget(item) {
+    if(!onOpenAgent)return null;
+    const native=item.type==='subAgentActivity'?item.agentThreadId:item.type==='collabAgentToolCall'?item.receiverThreadIds?.[0]:null;
+    if(native)return {id:native,source:'native'};
+    const dsh=item.type==='mcpToolCall'&&/dsh/i.test(item.server||'')&&(item.arguments?.agent_id||dshToolResultAgentId(item.result));
+    return dsh?{id:dsh,source:'dsh'}:null;
+  }
+  function rowView(item, expandable) {
+    const node = el(document, expandable?'details':'div', 'step');
     node.dataset.itemId = item.id;
-    const summary = el(document, 'summary', 'step-summary');
+    const summary = el(document, expandable?'summary':'div', 'step-summary');
     const symbol = el(document, 'span', 'step-icon');
     const verb = el(document, 'span', 'step-verb');
     const target = el(document, 'span', 'step-target');
@@ -723,31 +762,23 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const state = el(document, 'span', 'step-state');
     summary.append(symbol, verb, target, counts, state);
     node.append(summary);
-    const view = { node, symbol, verb, target, counts, state, iconName: '', item, pre: null, output: null };
-    summary.addEventListener('click',event=>{
-      const item=view.item;
-      const native=item.type==='subAgentActivity'?item.agentThreadId:item.type==='collabAgentToolCall'?item.receiverThreadIds?.[0]:null;
-      const dsh=item.type==='mcpToolCall'&&/dsh/i.test(item.server||'')?(item.arguments?.agent_id||dshToolResultAgentId(item.result)):null;
-      if(onOpenAgent&&(native||dsh)){event.preventDefault();onOpenAgent(native||dsh,native?'native':'dsh');}
-      else if(!event.defaultPrevented) scrollController?.pause(summary);
-    });
-    node.addEventListener('toggle', () => renderRowDetail(view));
+    const view = { node, summary, expandable, symbol, verb, target, counts, state, iconName: '', item, pre: null, output: null };
+    if(expandable){
+      summary.addEventListener('click',()=>scrollController?.pause(summary));
+      node.addEventListener('toggle', () => renderRowDetail(view));
+    }
     return view;
   }
   function renderRowDetail(view) {
     if (!view.node.open) return;
-    const candidates=artifacts && view.item.type!=='imageGeneration'?artifactCandidates(view.item):[];
+    const {text,output,images:candidates}=view.content;
     if(candidates.length){
       const signature=JSON.stringify(candidates);
       if(view.imageSignature!==signature){view.images?.release?.();view.images?.remove();view.images=artifacts.strip(candidates);view.imageSignature=signature;view.node.append(view.images);}
-      if(view.item.type==='imageView')return;
     }else if(view.images){
       view.images.release?.();view.images.remove();view.images=null;view.imageSignature=null;
     }
-    if (view.item.type === 'fileChange') {
-      updateFileDetail(view.node, view.item.changes?.[0]);
-      return;
-    }
+    if (view.item.type === 'fileChange') updateFileDetail(view.node, view.content.diff?view.item.changes[0]:null);
     if (view.item.type === 'commandExecution') {
       // Full output (head, tail and everything retained) in bounded segments; the latest tail while running.
       if (!view.output) {
@@ -757,15 +788,17 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         view.output = { box, head, long: longTextView(document, { render: source => createConsoleCode(document, 'step-output', source), label: '输出', onCopy, scrollController }) };
         box.append(head, view.output.long.node); view.pre = box; view.node.append(box);
       }
-      const item = view.item; const meta = commandHeading(item);
-      updateConsoleCode(view.output.head, meta, 'sh'); view.output.head.hidden = !meta;
-      const output = typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : '';
-      view.output.long.update(output || (meta ? '' : '此步骤没有可显示的详细内容。'), { streaming: itemState(item) === 'running', retention: retentionOf(item, ['aggregatedOutput']), followTail: scrollController?.following !== false });
+      const item = view.item;
+      updateConsoleCode(view.output.head, text, 'sh'); view.output.head.hidden = !text;
+      view.output.long.node.hidden=!output;
+      view.output.long.update(output, { streaming: itemState(item) === 'running', retention: retentionOf(item, ['aggregatedOutput']), followTail: scrollController?.following !== false });
       if(scrollController?.following)view.output.long.resumeTail();
       return;
     }
-    if (!view.pre) { view.pre = el(document, 'pre', 'step-detail'); view.node.append(view.pre); }
-    setText(view.pre, detailText(view.item));
+    if(text){
+      if (!view.pre) { view.pre = el(document, 'pre', 'step-detail'); view.node.append(view.pre); }
+      setText(view.pre, text);
+    }else if(view.pre){view.pre.remove();view.pre=null;}
   }
   function updateRow(view, item, now=Date.now(), live=view.live??false) {
     view.item = item;
@@ -814,6 +847,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
   }
   function updateProcess(view, items, { running, first }) {
     const nodes = [], ids = new Set(), batchIds=new Set();
+    let restoreFocus;
     function record(item) {
       ids.add(item.id);
       if (item.type === 'agentMessage') {
@@ -822,8 +856,29 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         updateMessage(note, item); return note.node;
       } else {
         let row = view.rows.get(item.id);
-        if (!row) { row = rowView(item); view.rows.set(item.id, row); }
-        updateRow(row, item, Date.now(), running); return row.node;
+        const content=row?.item===item?row.content:activityDetail(item,artifacts);
+        const agent=agentTarget(item);
+        const agentFocused=row?.entry?.lastElementChild===document.activeElement;
+        if (row?.expandable!==content.expandable) {
+          const hadFocus=row?.node.contains(document.activeElement);
+          row?.images?.release?.();
+          row=rowView(item,content.expandable);view.rows.set(item.id,row);
+          if(hadFocus)restoreFocus=content.expandable?row.summary:view.summary;
+        }
+        row.content=content;row.agent=agent;
+        updateRow(row, item, Date.now(), running);
+        if(!agent){
+          if(agentFocused)restoreFocus=content.expandable?row.summary:view.summary;
+          return row.node;
+        }
+        if(!row.entry){
+          row.entry=el(document,'div','step-agent-row');
+          const link=el(document,'button','subtle step-agent-link','查看子代理');link.type='button';
+          link.addEventListener('click',()=>onOpenAgent(row.agent.id,row.agent.source));
+          row.entry.append(row.node,link);
+        }else if(row.node.parentElement!==row.entry)row.entry.prepend(row.node);
+        if(agentFocused&&document.activeElement!==row.entry.lastElementChild)restoreFocus=row.entry.lastElementChild;
+        return row.entry;
       }
     }
     for(const item of items){
@@ -842,10 +897,10 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     for (const id of view.rows.keys()) if (!ids.has(id)) {view.rows.get(id).images?.release?.();view.rows.delete(id);}
     for (const id of view.notes.keys()) if (!ids.has(id)) view.notes.delete(id);
     reconcile(view.list, nodes);
-    setText(view.label, `${items.length} 项操作${running?' · 运行中':''}`);
+    restoreFocus?.focus({preventScroll:true});
     const info=items.length?describeItem(items.at(-1)):null;
-    setText(view.latest,running&&info?`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`:'');
-    view.latest.hidden=!running;
+    updateOperationSummary(view.summary,`${items.length} 项操作${running?' · 运行中':''}`,
+      running&&info?`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`:'');
     view.node.dataset.running = String(running);
     view.node.classList.toggle('first', first);
     view.node.classList.toggle('empty', !items.length);
@@ -1209,7 +1264,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
           rest.splice(insertion, 0, view.work);
         } else if (footer) { rest.splice(insertion, 0, view.footer); }
         if(finalNode&&usageSource&&onFork&&getThreadId()){
-          view.actions??=createTurnActions(document,{threadId:getThreadId(),turnId:turn.id,source:usageSource,onCopy,onFork,getContext,ensurePrices});
+          view.actions??=createTurnActions(document,{threadId:getThreadId(),turnId:turn.id,source:usageSource,onCopy,onFork,getContext,ensurePrices,costCurrency});
           view.actions.update(view.messages.get(finalAnswer.id).text||'',retentionOf(finalAnswer,['text']).complete);
           rest.splice(rest.indexOf(finalNode)+1,0,view.actions.node);
         }
@@ -1281,7 +1336,8 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
   function tick(now = Date.now()) { for (const {process,items,footer,turn} of runningClocks) {
     if (footer) { setText(footer, timingLabel(turn, now)); continue; }
     for(const item of items)if(item.type==='reasoning'&&itemState(item)==='running'){const row=process.rows.get(item.id);if(row)updateRow(row,item,now);}
-    const info=describeItem(items.at(-1),now);setText(process.latest,`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`);
+    const info=describeItem(items.at(-1),now);
+    updateOperationSummary(process.summary,process.label.dataset.caption,`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`);
   } }
   function clear() { timeline?.clear();usageSource?.clear();longPositions.clear(); lastList=[];heights.clear();placeholders.clear(); for(const view of turns.values())releaseTurn(view);turns.clear(); longPositions.clear(); userOpen.clear(); agentExpanded.clear(); agentDetails.clear(); fileState.clear(); runningClocks = []; host.replaceChildren(); artifacts?.clear(); }
   function revealItem(itemId) {

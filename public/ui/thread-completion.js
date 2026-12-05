@@ -40,7 +40,7 @@ export function createThreadCompletion(onCountChange = () => {}) {
     observe({method,params={}}, viewedThreadId=null) {
       if (method === 'thread/started') { trackThread(params.thread); return; }
       if (method === 'item/started' || method === 'item/completed') {
-        if (params.item?.type === 'subAgentActivity') ignoreInternal(params.item.agentThreadId);
+        if (params.item?.type === 'subAgentActivity' && params.item.kind==='started' && params.item.agentThreadId!==params.threadId) ignoreInternal(params.item.agentThreadId);
         return;
       }
       const threadId=params.threadId,turn=params.turn;

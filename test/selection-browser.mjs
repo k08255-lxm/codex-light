@@ -53,14 +53,21 @@ async function checkTouchSelection(page, menu) {
   assert.deepEqual(await copy, {cancelledByApp:false,text:quoted});
 }
 
-async function fixture(name) {
+async function fixture(name, operations = false) {
   const {thread} = await client.call('thread/start', {cwd:root, model:'demo'});
   thread.name = name;
   const items = [
     {id:'question', type:'userMessage', content:[{type:'text', text:'如何核对文件变更？'}]},
+    ...(operations ? [
+      {id:'first',type:'agentMessage',phase:'commentary',text:'开头。检查第一段。'},
+      {id:'probe-1',type:'commandExecution',command:'echo probe-1',aggregatedOutput:'第一项工具输出',status:'completed',exitCode:0},
+      {id:'middle',type:'agentMessage',phase:'commentary',text:'中间段。\n\n保留换行。'},
+      {id:'probe-2',type:'commandExecution',command:'echo probe-2',aggregatedOutput:'第二项工具输出',status:'completed',exitCode:0},
+      {id:'last',type:'agentMessage',phase:'commentary',text:'最后一段。结尾。'},
+    ] : []),
     {id:'change',type:'fileChange',status:'completed',changes:[{path:filePath,kind:{type:'update'},
       diff:'@@ -81,1 +92,1 @@\n-return oldValue;\n+' + fileText}]},
-    {id:'answer', type:'agentMessage', phase:'final_answer', text:'先检查请求顺序，再跟踪响应，同时也要保留原始行号，便于核查。\n\n最后核对文件变更。'},
+    {id:'answer', type:'agentMessage', phase:'final_answer', text:'先检查请求顺序，再跟踪响应，同时也要保留原始行号，便于核查。\n\n最后核对文件变更。\n\n先看[发布说明](https://github.com/example/project/releases)和[本地文件](./src/reader.js)，再继续。'},
   ];
   const turn = {id:'first-turn', status:'completed', items};
   client.turns.set(thread.id, [turn]);
@@ -124,6 +131,41 @@ async function screenshot(page, label, dimensions, surface) {
   await page.emulateMedia({colorScheme:'light'});
 }
 
+async function checkLinkSelection(page,mobile) {
+  const paragraph=page.locator('[data-item-id="answer"] p').filter({hasText:'先看发布说明'});
+  const menu=page.getByRole('group',{name:'选中文字操作'});
+  const editor=page.locator('.selection-editor');
+  for(const excerpt of ['发布说明','布说明和','本地文件','看发布说明和本地文件，']){
+    await paragraph.scrollIntoViewIfNeeded();
+    const points=await paragraph.evaluate((p,{excerpt,mobile})=>{
+      const start=p.textContent.indexOf(excerpt),end=start+excerpt.length;
+      const walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT),range=document.createRange();
+      let offset=0;
+      for(let n=walker.nextNode();n;n=walker.nextNode()){
+        if(offset<=start&&start<offset+n.length)range.setStart(n,start-offset);
+        if(offset<end&&end<=offset+n.length){range.setEnd(n,end-offset);break;}
+        offset+=n.length;
+      }
+      if(mobile){getSelection().removeAllRanges();getSelection().addRange(range);}
+      const rects=[...range.getClientRects()],first=rects[0],last=rects.at(-1);
+      return [first.left+.25,first.top+first.height/2,last.right-.25,last.top+last.height/2];
+    },{excerpt,mobile});
+    if(!mobile){
+      await page.mouse.move(points[0],points[1]);await page.mouse.down();
+      await page.mouse.move(points[2],points[3],{steps:12});await page.mouse.up();
+    }
+    await menu.getByRole('button',{name:'添加到对话'}).click();
+    assert.equal(await editor.locator('blockquote').textContent(),excerpt);
+    await editor.getByRole('button',{name:'取消'}).click();
+    await page.evaluate(()=>getSelection().removeAllRanges());
+  }
+  const url='https://github.com/example/project/releases';
+  await page.context().route(url,route=>route.fulfill({body:'test'}));
+  const [popup]=await Promise.all([page.waitForEvent('popup'),paragraph.getByRole('link',{name:'发布说明'}).click()]);
+  await popup.waitForURL(url);await popup.close();
+  await page.context().unroute(url);
+}
+
 async function inlineNotes(page, activate, saved) {
   const message = page.locator('[data-item-id="answer"]');
   const editor = page.locator('.selection-editor');
@@ -156,6 +198,116 @@ async function inlineNotes(page, activate, saved) {
   }
 }
 
+async function checkCrossMessage(page, thread, other, mobile, activate) {
+  const expected = '检查第一段。\n\n中间段。\n\n保留换行。\n\n最后一段。';
+  async function openPassages() {
+    await openThread(page, thread);
+    const work = page.locator('#messages [data-turn-id="first-turn"] > .turn-work');
+    if (!await work.evaluate(node => node.open)) await activate(work.locator(':scope > summary'));
+    await page.locator('[data-item-id="first"] p').scrollIntoViewIfNeeded();
+  }
+  const menu = page.getByRole('group', {name:'选中文字操作'});
+  const editor = page.locator('.selection-editor'), list = page.locator('.selection-manager');
+  async function select(direction) {
+    const points = await page.evaluate(({direction,mobile}) => {
+      const text = id => document.querySelector('#messages [data-item-id="' + id + '"] p').firstChild;
+      const start = [text('first'),3], end = [text('last'),5];
+      const groups = document.querySelectorAll('[data-turn-id="first-turn"] .turn-process-summary');
+      const first = direction === 'from control' ? [groups[0],0] : start;
+      if (mobile || direction === 'from control') {
+        const [a,b] = direction === 'backward' ? [end,first] : [first,end];
+        getSelection().setBaseAndExtent(...a,...b); return;
+      }
+      function point([node,offset], nearStart) {
+        const r = document.createRange();
+        r.setStart(node,nearStart ? offset : offset-1);r.setEnd(node,nearStart ? offset+1 : offset);
+        const b=r.getBoundingClientRect();return {x:nearStart?b.left+.25:b.right-.25, y:b.top+b.height/2};
+      }
+      const a=point(start,true),b=point(end,false);
+      return direction === 'backward' ? [b,a] : [a,b];
+    },{direction,mobile});
+    if (points) {
+      await page.mouse.move(points[0].x,points[0].y);await page.mouse.down();
+      await page.mouse.move(points[1].x,points[1].y,{steps:10});await page.mouse.up();
+    }
+    await menu.waitFor();
+    const native = await page.evaluate(() => getSelection().toString());
+    assert.doesNotMatch(native,/项操作/);
+    assert.match(native,/最后一段。/);
+  }
+  async function copy(expected) {
+    // Use a trusted Ctrl+C but redirect its writable DataTransfer before any
+    // application listener. Capture the exact MIME data without using the OS clipboard.
+    const copied = page.evaluate(() => new Promise(resolve => {
+      document.addEventListener('copy', event => {
+        Object.defineProperty(event,'clipboardData',{value:new DataTransfer()});
+      },{capture:true,once:true});
+      window.addEventListener('copy', event => {
+        const data=event.clipboardData;
+        resolve({trusted:event.isTrusted,plain:data.getData('text/plain'),html:data.getData('text/html')});
+        event.preventDefault();
+      },{once:true});
+    }));
+    await page.keyboard.press('Control+c');
+    const data=await copied;
+    assert.ok(data.trusted);assert.equal(data.plain,expected);
+    assert.doesNotMatch(data.html,/项操作|probe-|工具输出/);
+  }
+  await openPassages();
+  const summary = page.locator('[data-turn-id="first-turn"] .turn-process-summary').first();
+  assert.equal(await summary.getAttribute('aria-label'),'1 项操作');
+  assert.equal(await summary.evaluate(n=>getComputedStyle(n).userSelect),'none');
+  await activate(summary);
+  assert.equal(await summary.evaluate(n=>n.parentElement.open),true);
+  const step=page.locator('[data-item-id="probe-1"]');
+  await activate(step.locator(':scope > summary'));
+  const outputText=step.locator('.step-output');
+  await outputText.waitFor();
+  const toolCopy = await outputText.evaluate(node => {
+    const range=document.createRange();range.selectNodeContents(node);
+    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+    return selection.toString();
+  });
+  assert.equal(toolCopy,'第一项工具输出');
+  const nativeCopy=page.evaluate(()=>new Promise(resolve=>window.addEventListener('copy',event=>{
+    resolve({defaultPrevented:event.defaultPrevented,text:getSelection().toString()});event.preventDefault();
+  },{once:true})));
+  await page.keyboard.press('Control+c');
+  assert.deepEqual(await nativeCopy,{defaultPrevented:false,text:toolCopy});
+  await select('from control');await copy('中间段。\n\n保留换行。\n\n最后一段。');
+  await activate(summary);
+  await select('forward');await copy(expected);
+  await page.screenshot({path:path.join(output,(mobile?'mobile':'desktop')+'-cross-operations.png')});
+  await activate(menu.getByRole('button',{name:'在侧边聊天中提问'}));
+  assert.equal(await page.locator('.side-chat-quote').textContent(),expected);
+  await activate(page.locator('#side-chat-dismiss'));
+  await select('backward');await copy(expected);
+  await activate(menu.getByRole('button',{name:'添加到对话'}));
+  assert.equal(await editor.locator('blockquote').textContent(),expected);
+  await editor.getByRole('textbox').fill('检查三段');await activate(editor.getByRole('button',{name:'保存'}));
+  await activate(page.locator('#selection-tray button'));
+  assert.equal(await list.locator('.selection-full-text').first().textContent(),expected);
+  await activate(list.getByRole('button',{name:'编辑注释 1'}));
+  await editor.getByRole('textbox').fill('逐段核对');await activate(editor.getByRole('button',{name:'保存'}));
+  const mark=page.locator('[data-item-id="last"] .selection-mark');
+  await activate(mark);
+  assert.equal(await editor.locator('blockquote').textContent(),expected);
+  assert.equal(await editor.locator('.selection-detail').textContent(),'逐段核对');
+  assert.deepEqual(await page.evaluate(()=>[...CSS.highlights.get('codecang-annotation')].map(range=>range.toString())),
+    ['检查第一段。','中间段。保留换行。','最后一段。']);
+  await activate(editor.getByRole('button',{name:'关闭'}));
+  await page.locator('#prompt').fill('检查引用');await activate(page.locator('#send'));
+  const receipt=page.getByRole('button',{name:'查看批注 1',exact:true}).last();await receipt.waitFor();
+  const record=readAnnotationMessage(modelsSent().at(-1).params.input[0].text).records[0];
+  assert.equal(record.text,expected);assert.equal(record.annotation,'逐段核对');
+  assert.deepEqual(record.source,{threadId:thread.id,turnId:'first-turn',messageId:'first',endMessageId:'last',endTurnId:'first-turn',startOffset:3,endOffset:5});
+  await openThread(page,other);
+  assert.equal(await page.locator('[data-item-id="last"] .selection-mark').count(),0);
+  await openPassages();await activate(mark);
+  assert.equal(await editor.locator('blockquote').textContent(),expected);
+  assert.equal(await editor.getByRole('button',{name:'编辑'}).isVisible(),false);
+}
+
 const app = await createServer({demo:true, client, cwd:root, fileAttachmentRoot:path.join(state,'attachments'),
   projectsRoot:path.join(state,'projects'), desktopStateRoot:path.join(state,'desktop'), statisticsRoot:path.join(state,'statistics')});
 await app.started;
@@ -166,7 +318,7 @@ try {
     const device = mobile ? 'mobile' : 'desktop';
     const viewport = mobile ? {width:407,height:886} : {width:1360,height:860};
     const dimensions = mobile ? [1220,2656] : [viewport.width,viewport.height];
-    const parent = await fixture(device + ' 选区验收'), other = await fixture(device + ' 另一个对话');
+    const parent = await fixture(device + ' 选区验收'), other = await fixture(device + ' 另一个对话',true);
     const parentName = parent.name;
     const page = await browser.newPage({viewport, deviceScaleFactor:mobile ? 2656/886 : 1,
       isMobile:mobile, hasTouch:mobile, reducedMotion:'reduce'});
@@ -184,11 +336,28 @@ try {
       const initial = modelsSent().length;
       const prompt = page.locator('#prompt'), tray = page.locator('#selection-tray');
       await prompt.fill(original);
+      await checkLinkSelection(page,mobile);
       let menu = await selectExcerpt(page, quoted, mobile);
       if (mobile) await checkTouchSelection(page, menu);
       assert.equal(await menu.getByRole('button').count(), 2);
       await screenshot(page, device + '-menu', dimensions, menu);
       const editor = page.locator('.selection-editor');
+      async function checkEditor(label) {
+        const layout = await editor.evaluate(form => {
+          const field = form.querySelector('textarea'), buttons = form.querySelector('.selection-editor-actions');
+          return {
+            focused:document.activeElement === field,
+            outline:getComputedStyle(field).outlineStyle,
+            gap:buttons.getBoundingClientRect().top - field.getBoundingClientRect().bottom,
+            height:field.clientHeight,
+            buttonHeights:[...buttons.querySelectorAll('button:not([hidden])')].map(button => button.offsetHeight),
+          };
+        });
+        assert.ok(layout.focused && layout.outline === 'none' && layout.gap >= 8, JSON.stringify(layout));
+        if (mobile) assert.ok(layout.buttonHeights[0] >= 34 && layout.buttonHeights[0] === layout.buttonHeights[1]);
+        await screenshot(page, device + '-editor-' + label, dimensions, editor);
+        return layout.height;
+      }
       async function saveExcerpt(phrase, comment = '') {
         await activate(menu.getByRole('button', {name:'添加到对话'}));
         assert.equal(await editor.locator('blockquote').textContent(), phrase);
@@ -196,6 +365,17 @@ try {
         await activate(editor.getByRole('button', {name:'保存',exact:true}));
       }
       const count = n => tray.getByRole('button', {name:n + ' 条注释'});
+      await activate(menu.getByRole('button', {name:'添加到对话'}));
+      const emptyHeight = await checkEditor('empty');
+      const draftNote = editor.getByRole('textbox', {name:'批注内容'});
+      await draftNote.fill('请核对请求顺序。\n保留原始行号。\n补上对应变更。\n同时检查最后一行。');
+      assert.ok(await checkEditor('multiline') > emptyHeight);
+      await draftNote.press('Tab');
+      const cancel = editor.getByRole('button',{name:'取消'});
+      assert.ok(await cancel.evaluate(button => button.matches(':focus-visible') && getComputedStyle(button).outlineStyle !== 'none'));
+      await activate(cancel);
+      await tray.waitFor({state:'hidden'});
+      menu = await selectExcerpt(page, quoted, mobile);
       await saveExcerpt(quoted);
       await count(1).waitFor();
       assert.equal(await prompt.inputValue(), original);
@@ -219,6 +399,7 @@ try {
       const manager = page.locator('.selection-manager');
       await manager.getByText(note,{exact:true}).waitFor();
       await manager.getByText(annotated,{exact:true}).waitFor();
+      assert.deepEqual(await manager.locator('.selection-index').allTextContents(), ['1','2']);
       await screenshot(page, device + '-manager', dimensions, manager);
       await activate(count(2));
       await openThread(page, other);
@@ -315,6 +496,7 @@ try {
       assert.equal(await preview.locator('blockquote').textContent(), fileText);
       assert.equal(await preview.locator('.annotation-preview-location').textContent(), filePath + ':92');
       await activate(preview.getByRole('button',{name:'关闭'}));
+      await checkCrossMessage(page, other, parent, mobile, activate);
       assert.deepEqual(errors, []);
       console.log(device + ' passed (' + dimensions.join('×') + ')');
     } catch (error) {

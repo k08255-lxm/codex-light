@@ -23,7 +23,7 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
   const addressRow = el(document, 'label', 'pref-row lan-address-row');
   const addressText = el(document, 'div');
   const addressTitle = el(document, 'strong', '', '监听地址');
-  const addressHint = el(document, 'small', 'fine');
+  const addressHint = el(document, 'small', 'fine', '仅监听当前可用的私有 IPv4 地址。Windows 可记住单个地址。');
   addressText.append(addressTitle, addressHint);
   const select = el(document, 'select');
   addressRow.append(addressText, select);
@@ -167,7 +167,7 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
     if (!options.length) options.push(el(document, 'option', '', '没有可用的私有 IPv4 地址'));
     const label = enabled ? '配对地址' : '监听地址';
     addressTitle.textContent = label;
-    addressHint.textContent = enabled ? '选择手机所在网络的地址。' : '仅监听当前可用的私有 IPv4 地址。Windows 可记住单个地址。';
+    addressHint.hidden = enabled;
     select.setAttribute('aria-label', label);
     select.replaceChildren(...options);
     const fallback = rows.length ? options[0].value : '';

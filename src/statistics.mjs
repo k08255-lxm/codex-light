@@ -342,6 +342,10 @@ export class StatisticsService {
  recoveryThreads(range){
   const priorities=new Map();
   const detailed=new Set([...this.requests.values()].map(r=>keyFor(r.threadId,r.turnId)));
+  for(const receipt of this.requests.values()){
+   if(receipt.model==='codex-auto-review'&&!receipt.codexPlan&&this.requestOwner(receipt)?.account?.type==='chatgpt'&&
+      (!range?.from||receipt.timestamp>=range.from)&&(!range?.to||receipt.timestamp<range.to))priorities.set(receipt.threadId,2);
+  }
   for(const row of this.rows.values()){
    if(range && ((range.from && (row.completedAt||row.timestamp)<range.from && row.status!=='inProgress')||(range.to && row.timestamp>=range.to)))continue;
    const rank=!row.model?3:!row.provider?2:range||(!row.tokensComplete||!detailed.has(row.id))&&n(row.tokens.totalTokens)!==null?1:0;
@@ -434,10 +438,21 @@ export class StatisticsService {
     const previousKey=requestKey({...request,liveEndTokens:null});
     if(this.requests.delete(previousKey)){this.changed();added++;}
    }
+   const old=this.requests.get(requestKey(request));
+   if(old){
+    if(old.turnId===request.turnId && TOKEN_KEYS.every(k=>old.tokens[k]===request.tokens[k])){
+     if(!old.serviceTier && request.serviceTier){old.serviceTier=request.serviceTier;this.changed();}
+     if(request.codexPlan && !old.codexPlan && old.model===request.model && old.provider===request.provider &&
+        (!old.responseId || old.responseId===request.responseId)){
+      old.codexPlan=request.codexPlan;
+      if(request.responseId)Object.assign(old,{responseId:request.responseId,liveEndTokens:request.liveEndTokens});
+      added++;
+     }
+    }
+    continue;
+   }
    const oldest=this.requests.values().next().value;
    if(this.requests.size>=this.limit&&oldest&&request.timestamp<=oldest.timestamp)continue;
-   const old=this.requests.get(requestKey(request));
-   if(old && !old.serviceTier && request.serviceTier && old.turnId===request.turnId && TOKEN_KEYS.every(k=>old.tokens[k]===request.tokens[k])){old.serviceTier=request.serviceTier;this.changed();}
    if(this.rememberRequest(request))added++;
   }
   recovered.requestRows=added;if(added)this.changed();
@@ -450,6 +465,14 @@ export class StatisticsService {
  requestOwner(request){
   return this.rows.get(keyFor(request.threadId,request.turnId)) ??
    (request.rootThreadId && this.rows.get(keyFor(request.rootThreadId,request.rootTurnId)));
+ }
+ pricedRequest(receipt,parent,{native=false}={}){
+  const owner=this.requestOwner(receipt)??parent;
+  // Native history can retain an immutable thread provider after a managed
+  // switch. A persisted live receipt already carries the actual request route.
+  const provider=native&&owner?.managedRoute?owner.provider:receipt.provider??owner?.provider??null;
+  return {...receipt,model:receipt.model??owner?.model??null,provider,
+   account:owner?.account??null,managedRoute:owner?.managedRoute===true,tokensComplete:true};
  }
  sessionSpeed(threadId,history){
   if(!id(threadId))throw error('对话标识无效');
@@ -486,26 +509,49 @@ export class StatisticsService {
     tokenPartial,partial:tokenPartial||estimates.some(e=>!e.complete)};
   };
   const observed=[...this.requests.values()].filter(r=>r.threadId===threadId);
-  const receipts=observed.map(r=>({...r,tokensComplete:true,account:this.rows.get(keyFor(threadId,r.turnId))?.account??null}));
+  const receipts=observed.map(r=>this.pricedRequest(r));
   const history=historyGroups.map(group=>{
-   const parent=this.rows.get(keyFor(threadId,group.turnId));
    const live=group.endTokens!=null?this.requests.get(requestKey({...group,threadId})):null;
    const match=live&&live.turnId===group.turnId&&live.tokens.totalTokens===group.tokens?.totalTokens?live:null;
-   return {...group,tokensComplete:true,account:parent?.account??null,serviceTier:match?.serviceTier??group.serviceTier,
-    model:match?.model??group.model,provider:parent?.managedRoute?parent.provider:group.provider};
+   return this.pricedRequest({...match,...group,threadId,serviceTier:match?.serviceTier??group.serviceTier,
+    model:match?.model??group.model,provider:match?.provider??group.provider},null,{native:!match});
   });
+  const ledger=history.length>0&&history.every(g=>g.responseRecord===true&&n(g.endTokens)!==null);
+  const last=ledger?history.reduce((latest,g)=>g.endTokens>latest.endTokens?g:latest):null;
   const native=summarize(history,history.every(g=>g.coverageComplete===true));
+  const through=last?.endTokens??throughTokens;
+  const savedAhead=last?.liveEndTokens!=null && throughTokens>last.liveEndTokens;
+  if(native.total&&(savedAhead||n(through)!==null&&native.total.totalTokens!==through)){native.tokenPartial=true;native.partial=true;}
+  const liveEnd=this.baselines.get(threadId)?.totalTokens;
+  // Only an owned response paired to the saved live counter proves where the
+  // two timelines meet. A fork or compaction can shift either counter.
+  if(!this.blockedTokenThreads.has(threadId) && last?.responseId && n(last.liveEndTokens)!==null && last.liveEndTokens===throughTokens && liveEnd>throughTokens){
+   const extra=receipts.filter(r=>!r.responseId && r.endTokens-r.tokens.totalTokens>=throughTokens)
+    .sort((a,b)=>a.endTokens-b.endTokens);
+   let edge=throughTokens,complete=!native.tokenPartial;
+   const disjoint=[];
+   for(const r of extra){
+    const start=r.endTokens-r.tokens.totalTokens;
+    if(start<edge){complete=false;continue;}
+    if(start!==edge)complete=false;
+    disjoint.push(r);edge=r.endTokens;
+   }
+   return summarize([...history,...disjoint],complete&&edge===liveEnd);
+  }
   let end=0;
   const contiguous=receipts.toSorted((a,b)=>a.endTokens-b.endTokens).every(r=>{
    const startsAt=r.endTokens-r.tokens.totalTokens,connected=startsAt===end;end=r.endTokens;return connected;
   });
-  const live=summarize(receipts,contiguous && !this.blockedTokenThreads.has(threadId) && this.baselines.get(threadId)?.totalTokens===end);
-  // A fork can inherit its parent's starting counter. Two numerical endpoints
-  // alone do not prove overlap or adjacency between the child and live sources.
-  const through=history.length&&history.every(g=>g.responseRecord===true&&n(g.endTokens)!==null)
-   ?history.reduce((end,g)=>Math.max(end,g.endTokens),0):throughTokens;
-  if(native.total&&n(through)!==null&&native.total.totalTokens!==through){native.tokenPartial=true;native.partial=true;}
-  return native.total&&(native.total.totalTokens??0)>=(live.total?.totalTokens??0)?native:live;
+  const live=summarize(receipts,contiguous && !this.blockedTokenThreads.has(threadId) && liveEnd===end);
+  if(native.total && n(throughTokens)!==null && liveEnd>throughTokens){
+   native.tokenPartial=true;native.partial=true;
+   // A live-only sum cannot certify historical calls absent from its counter.
+   if(ledger && native.total.totalTokens>throughTokens){live.tokenPartial=true;live.partial=true;}
+  }
+  if(!native.total)return live;
+  const difference=native.total.totalTokens-(live.total?.totalTokens??0);
+  if(difference===0 && native.tokenPartial && !live.tokenPartial)return live;
+  return difference>=0?native:live;
  }
  sessionCost(threadId, historyGroups = [], throughTokens = null) {
   if(!id(threadId))throw error('对话标识无效');
@@ -525,11 +571,8 @@ export class StatisticsService {
    return {usd,coveredTokens,partial,reason,...tierSummary(prices)};
   };
   const observed=summarize(rows);
-  const receipts=[...this.requests.values()].filter(r=>r.threadId===threadId).map(r=>({...r,account:this.rows.get(keyFor(r.threadId,r.turnId))?.account??null}));
-  const records=historyGroups.map(group=>{
-   const live=this.rows.get(keyFor(threadId,group.turnId));
-   return {...group,account:live?.account??null,provider:live?.managedRoute?live.provider:group.provider,tokensComplete:true};
-  });
+  const receipts=[...this.requests.values()].filter(r=>r.threadId===threadId).map(r=>this.pricedRequest(r));
+  const records=historyGroups.map(group=>this.pricedRequest({...group,threadId},null,{native:true}));
   const knownResponses=new Set(historyGroups.map(r=>r.responseId).filter(Boolean));
   if(n(throughTokens)!==null)for(const receipt of receipts){
    if(receipt.responseId && knownResponses.has(receipt.responseId))continue;
@@ -600,9 +643,7 @@ export class StatisticsService {
   const parentsByKey=new Map(parents.map(row=>[groupKey(row),row])),byTurn=new Map(),out=[];
   for(const receipt of receipts){
    const key=groupKey(receipt),parent=parentsByKey.get(key);
-   const row={...receipt,id:requestKey(receipt),kind:'request',account:parent?.account??this.requestOwner(receipt)?.account??null,
-    model:receipt.model??parent?.model??null,provider:receipt.provider??parent?.provider??null,
-    tokensComplete:true,outputTokensComplete:true,performance:{},status:'metered'};
+   const row={...this.pricedRequest(receipt,parent),id:requestKey(receipt),kind:'request',outputTokensComplete:true,performance:{},status:'metered'};
    out.push(row);
    let used=byTurn.get(key);if(!used){used={tokens:Object.fromEntries(TOKEN_KEYS.map(k=>[k,0]))};byTurn.set(key,used);}
    for(const field of TOKEN_KEYS)used.tokens[field]=plus(used.tokens[field],receipt.tokens[field]);
@@ -641,11 +682,13 @@ export class StatisticsService {
     if(time<start||time>at||parent?.account?.id!==identity.id||parent.account.planType!==identity.planType)continue;
     const provider=receipt.provider??parent.provider;
     customProvider ||= provider!==null && provider!=='openai';
-    const priced=cost({...receipt,model:receipt.model??parent.model,provider,account:parent.account,tokensComplete:true},this.pricing,references);
+    const priced=cost(this.pricedRequest(receipt,parent),this.pricing,references);
     prices.push(priced);
     count++;if(priced.complete)spentUsd+=priced.usd;else unpriced++;
    }
-   const estimate=count&&!unpriced&&usedPercent>0?spentUsd/(usedPercent/100):null;
+   // Included requests can prove zero observed spend without supplying a
+   // dollar value for the rest of the subscription window.
+   const estimate=spentUsd>0&&!unpriced&&usedPercent>0?spentUsd/(usedPercent/100):null;
    const estimatedTotalUsd=Number.isFinite(estimate)?estimate:null;
    // Older open clients still read the remaining amount from this response.
    const remainingUsd=usedPercent===100?0:estimatedTotalUsd===null?null:estimatedTotalUsd-spentUsd;

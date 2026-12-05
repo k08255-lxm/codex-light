@@ -93,7 +93,7 @@ async function connectionEndpoint(store,input){
   const saved=await store.resolve(input.id);
   if(saved?.kind!=='api')throw new Error('请选择自定义API。');
   if(!Object.hasOwn(input,'apiKey')){
-   if(saved.apiKey&&saved.baseUrl!==endpoint.baseUrl)throw new Error('基础地址已变更，请为新地址输入密钥或勾选移除密钥。');
+   if(saved.apiKey&&saved.baseUrl!==endpoint.baseUrl)throw new Error('基础地址已变更，请为新地址输入密钥。无需密钥的服务可单独添加。');
    endpoint.apiKey=saved.apiKey;
   }
  }
@@ -142,7 +142,10 @@ export async function testProviderConnection(store,input,fetcher=fetch) {
  const {mode,model,...connection}=input;
  if(!['models','response'].includes(mode)||Object.keys(connection).some(k=>!['id','baseUrl','apiKey'].includes(k)))throw new Error('连接测试参数无效。');
  const endpoint=await connectionEndpoint(store,connection);
- if(mode==='models')return {count:(await readModelRows(endpoint,fetcher)).size};
+ if(mode==='models'){
+  const models=[...(await readModelRows(endpoint,fetcher)).keys()];
+  return {count:models.length,models};
+ }
  if(typeof model!=='string'||!model||model.length>256||/[\x00-\x20\x7f]/.test(model))throw new Error('请输入有效的测试模型 ID。');
  const timeout=AbortSignal.timeout(45000);
  const headers={'Content-Type':'application/json',Accept:'text/event-stream, application/json'};

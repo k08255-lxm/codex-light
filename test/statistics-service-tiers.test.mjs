@@ -78,3 +78,65 @@ test('child receipts use their own verified cumulative boundary and separate pri
  assert.equal(result.total.totalTokens,2e6);assert.equal(result.tokenPartial,false);
  assert.equal(result.usd,4);assert.equal(result.coveredTokens,1e6);assert.equal(result.partial,true);
 });
+
+test('a reopened child extends a saved response ledger only across a proven live boundary',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'codecang-child-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const before=fixture({root});before.start();before.usage(100,100);before.event('turn/completed',{turn:{id:turnId,status:'completed'}});await before.service.close();
+ const {service,event}=fixture({root});await service.load();
+ event('turn/started',{turnId:'resumed',turn:{id:'resumed'}});
+ const usage=(total,last)=>event('thread/tokenUsage/updated',{turnId:'resumed',tokenUsage:{total:counters(total),last:counters(last)}});
+ const group={turnId,model,provider:'openai',serviceTier:'default',timestamp,tokens:counters(120),
+  coverageComplete:true,responseRecord:true,responseId:'history-response',endTokens:120,liveEndTokens:100};
+ usage(130,30);
+ const combined=service.childThreadUsage(threadId,[group],100);
+ assert.equal(combined.total.totalTokens,150);assert.equal(combined.tokenPartial,false);
+ assert.equal(service.childThreadUsage(threadId,[{...group,liveEndTokens:null}],100).tokenPartial,true);
+ usage(180,20);
+ const gap=service.childThreadUsage(threadId,[group],100);
+ assert.equal(gap.total.totalTokens,170);assert.equal(gap.tokenPartial,true);
+ await service.close();
+});
+
+test('account-scoped guardian receipts retain their included reference price across views and reload',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'codecang-guardian-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const child='33333333-3333-4333-8333-333333333333',rootTurn='22222222-2222-4222-8222-222222222222';
+ const guardian='codex-auto-review',rec=(type,payload)=>({type,timestamp,payload});
+ const rollout=[
+  rec('session_meta',{id:child,parent_thread_id:threadId,source:{subagent:{other:'guardian'}},model_provider:'custom',
+   account_scoped:true,creator_account_id:'private-identity'}),
+  rec('turn_context',{turn_id:turnId,model:guardian}),
+  rec('token_usage_record',{thread_id:child,session_id:threadId,turn_id:turnId,root_turn_id:rootTurn,response_id:'guardian-response',
+   usage:native(1e6),thread_token_usage:native(1e6),service_tier:'default'}),
+  rec('event_msg',{type:'token_count',info:{total_token_usage:native(1e6),last_token_usage:native(1e6)},
+   rate_limits:{limit_id:'codex',plan_type:'pro',primary:{used_percent:4,window_minutes:10080}}}),
+ ];
+ const nativeSession=parseLocalCodexUsage(rollout,{sourceId:'guardian'}),receipt=nativeSession.requests[0];
+ assert.equal(receipt.codexPlan,'pro');assert.ok(!JSON.stringify(nativeSession).includes('private-identity'));
+ for(const [index,patch] of [[0,{account_scoped:false}],[3,{rate_limits:{limit_id:'other',plan_type:'pro',primary:{}}}],[3,{info:{total_token_usage:native(1e6+1),last_token_usage:native(1)}}]]){
+  const changed=structuredClone(rollout);Object.assign(changed[index].payload,patch);
+  assert.equal(parseLocalCodexUsage(changed,{sourceId:'unknown'}).requests[0].codexPlan,undefined);
+ }
+ const {service}=fixture({root});
+ service.setAccount(account);
+ service.acknowledge('thread/start',{}, {thread:{id:threadId,model,modelProvider:'custom'}});
+ service.observe({method:'turn/started',params:{threadId,turn:{id:rootTurn}}});
+ const {codexPlan,...legacy}=receipt;service.rememberRequest(legacy);
+ assert.equal(service.query({model:guardian,detailLevel:'request'}).totals.estimatedCost.usd,null);
+ assert.equal(service.importLocal({sessions:[nativeSession]}).recovered.requestRows,1);
+ assert.equal(service.importLocal({sessions:[nativeSession]}).recovered.requestRows,0);
+ const validate=svc=>{
+  const result=svc.query({model:guardian,detailLevel:'request'});
+  assert.deepEqual([result.totals.requestCount,result.totals.totalTokens,result.totals.estimatedCost.usd,result.totals.estimatedCost.complete],[1,1e6,0,true]);
+  assert.equal(result.models[0].estimatedCost.usd,0);assert.equal(result.details.data[0].estimatedCost.reference.source,'codecang');
+  assert.equal(svc.sessionCost(child).usd,0);
+  const childUsage=svc.childThreadUsage(child,[{...receipt,coverageComplete:true,responseRecord:true}],1e6);
+  assert.deepEqual([childUsage.usd,childUsage.coveredTokens,childUsage.partial],[0,1e6,false]);
+  const {windows:[quota]}=svc.quotaEstimate(account,{rateLimits:{primary:{usedPercent:25,resetsAt:now/1000+60,windowDurationMins:5}}},now);
+  assert.deepEqual([quota.count,quota.spentUsd,quota.unpriced,quota.estimatedTotalUsd],[1,0,0,null]);
+ };
+ validate(service);await service.close();
+ const {service:restored}=fixture({root});await restored.load();restored.setAccount({type:'apiKey'});validate(restored);
+ await restored.pricing.configure({mode:'manual',model:guardian,input:3,cacheWrite:3,cacheRead:1,output:8});
+ assert.equal(restored.sessionCost(child).usd,3);await restored.close();
+});

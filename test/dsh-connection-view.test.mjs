@@ -164,9 +164,9 @@ test('missing DSH is optional: path input is required and sent only when DSH was
 });
 
 test('plan conflict for an existing config is stated without retry', async () => {
-  const h = harness([status(), fail('MCP_ALREADY_CONFIGURED', '已存在 DSH MCP 配置，已保留，不会覆盖'), status({ registration: { state: 'external', serverName: 'dsh_subagent' }, canConnect: false })]);
+  const h = harness([status(), fail('MCP_ALREADY_CONFIGURED', '已存在 DSH MCP 配置，已保留，不会覆盖'), status({ registration: { state: 'external', serverName: 'dsh_subagent' }, canConnect: false }),{outcome:'passed',reason:'toolReply'}]);
   h.view.activate(); await settle(); h.byText('连接 DSH').click(); await settle();
-  assert.deepEqual(h.paths(), ['/api/dsh/connection/status', '/api/dsh/connection/plan', '/api/dsh/connection/status']);
+  assert.deepEqual(h.paths(), ['/api/dsh/connection/status', '/api/dsh/connection/plan', '/api/dsh/connection/status','/api/dsh/connection/testConnection']);
   assert.match(h.host.textContent, /现有配置可继续使用/);
 });
 
@@ -255,33 +255,56 @@ test('health explains observations and never treats merely listed tools or a dif
 
 test('health is visible while the separate optional model directory request is pending',async()=>{
  let finish;
- const h=harness([{...bundled('connected'),checkedAt:Date.now(),modelStatusAvailable:true},new Promise(resolve=>{finish=resolve;})]);
+ const h=harness([{...bundled('connected'),checkedAt:Date.now(),modelStatusAvailable:true},new Promise(resolve=>{finish=resolve;}),{outcome:'passed',reason:'toolReply'}]);
  await h.view.activate();
  assert.match(h.host.textContent,/已连接/);
  assert.match(h.host.textContent,/检查于/);
  assert.equal(h.host.querySelector('.dsh-default-model'),null);
- assert.deepEqual(h.paths(),['/api/dsh/connection/status','/api/dsh/connection/modelStatus']);
+ assert.deepEqual(h.paths(),['/api/dsh/connection/status','/api/dsh/connection/modelStatus','/api/dsh/connection/testConnection']);
  finish({available:true,models:[]}); await settle();
  assert.ok(h.host.querySelector('.dsh-default-model'));
 });
 
-test('immediate test reports scoped fresh verification and never submits twice while pending',async()=>{
+test('page entry and refresh verify a registered bridge once and show the result automatically',async()=>{
  let finish;
- const h=harness([bundled('connected'),new Promise(resolve=>{finish=resolve;})]);
+ const registered={...bundled(null),runtime:{observation:'listed'}};
+ const h=harness([registered,new Promise(resolve=>{finish=resolve;}),registered,{outcome:'failed',reason:'timeout'}]);
  h.view.activate();await settle();
- const action=h.byText('立即测试');
- action.click();action.click();
- assert.equal(h.byText('正在测试…').disabled,true);
+ const refresh=()=>h.host.querySelector('[aria-label="重新检查连接"]');
+ assert.equal(refresh().disabled,true);
+ assert.match(h.host.textContent,/正在测试 DSH 连接/);
+ refresh().click();h.view.activate();
  assert.deepEqual(h.paths(),['/api/dsh/connection/status','/api/dsh/connection/testConnection']);
  finish({outcome:'passed',reason:'toolReply'});await settle();
  assert.match(h.host.textContent,/连接测试通过/);
  assert.match(h.host.textContent,/DSH 已响应只读查询/);
- assert.equal(h.byText('立即测试').disabled,false);
+ assert.equal(refresh().disabled,false);
+ refresh().click();await settle();
+ assert.match(h.host.textContent,/连接测试未通过.*查询超时/);
+ assert.doesNotMatch(h.host.textContent,/测试通过/);
+ assert.equal(h.paths().filter(path=>path.endsWith('/testConnection')).length,2);
 });
 
-test('immediate test without a fresh tool listing cannot claim a pass',async()=>{
+test('automatic verification reports an inconclusive result when the tools are unreported',async()=>{
  const h=harness([bundled('connected'),{outcome:'inconclusive',reason:'toolsUnreported'}]);
- h.view.activate();await settle();h.byText('立即测试').click();await settle();
+ await h.view.activate();
  assert.match(h.host.textContent,/连接测试未能确认/);
  assert.doesNotMatch(h.host.textContent,/连接测试通过/);
+});
+
+test('leaving or changing WSL mode drops late probe results; disabled registrations are shown directly',async()=>{
+ let finishOld,finishNext;
+ const h=harness([{selectionRequired:true},bundled(null),new Promise(resolve=>{finishOld=resolve;}),
+   bundled(null),new Promise(resolve=>{finishNext=resolve;}),bundled('disabled')],{runtimeTarget:()=> 'wsl'});
+ await h.view.activate();
+ const changeMode=value=>{const picker=h.host.querySelector('[aria-label="DSH 所在环境"]');picker.value=value;picker.dispatch('change');};
+ changeMode('windows');await settle();changeMode('native-wsl');await settle();
+ assert.deepEqual(h.calls.filter(([path])=>path.endsWith('/testConnection')).map(([,body])=>body),[{mode:'windows'},{mode:'native-wsl'}]);
+ finishOld({outcome:'passed',reason:'toolReply'});await settle();
+ assert.match(h.host.textContent,/正在测试 DSH 连接/);
+ h.view.deactivate();await h.view.activate();
+ finishNext({outcome:'passed',reason:'toolReply'});await settle();
+ assert.match(h.host.textContent,/已配置 · 已禁用/);
+ assert.doesNotMatch(h.host.textContent,/连接测试通过/);
+ assert.equal(h.paths().at(-1),'/api/dsh/connection/status');
 });

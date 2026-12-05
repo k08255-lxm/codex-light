@@ -126,9 +126,12 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
   let previousOrder = '';
   const reorderAnimations=new WeakMap();
 
-  function setOpen(view, open, remember = true) {
+  function setOpen(view, open, remember = true, animate = false) {
     if (remember) openGroups.set(view.group.key, open);
+    if (view.open !== open) view.threads.classList.toggle('user-fold', animate);
     view.open = open;
+    if (!open && view.threads.contains(document.activeElement)) view.toggle.focus({preventScroll:true});
+    view.threads.inert = !open;
     view.threads.hidden = !open;
     if (!open && menuOwner?.view === view) closeMenu();
     view.toggle.setAttribute('aria-expanded', String(open));
@@ -166,7 +169,7 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
       openMenu(view, event.target);
     });
     compose.addEventListener('click',()=>{if(!busy&&(view.group.path||view.group.projectless))onAction?.(view.group,'new');});
-    toggle.addEventListener('click', () => setOpen(view, !view.open));
+    toggle.addEventListener('click', event => setOpen(view, !view.open, true, event.detail > 0));
     select.addEventListener('click', () => {
       if (!busy && (view.group.path||view.group.projectless)) onSelect(view.group);
     });

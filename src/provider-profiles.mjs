@@ -493,7 +493,7 @@ export class ProviderProfiles {
         if(has(input,'modelMetadata')&&!has(input,'modelMetadataOverrides'))delete merged.modelMetadataOverrides;
         const validated = apiConfig(merged,!has(input,'modelMetadata'),!has(input,'modelMetadataOverrides'));
         if(old?.apiKey && !has(input,'apiKey') && new URL(old.baseUrl).origin!==new URL(validated.baseUrl).origin)
-          throw fail('API 地址已更换来源，请重新填写密钥或明确清除旧密钥');
+          throw fail('API 地址已更换来源，请为新地址重新填写密钥。无需密钥的服务可单独添加。');
         if (old) Object.assign(old, validated);
         else state.profiles.push({id:'api-'+randomUUID(), kind, ...validated});
       } else if (kind === 'official' && old) {

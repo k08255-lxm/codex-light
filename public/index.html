@@ -237,7 +237,14 @@
           </section>
         </form>
       </section>
-      <section id="settings-engines" class="settings-section hidden"><div id="runtime-panel"></div></section>
+      <section id="settings-engines" class="settings-section hidden">
+        <div id="runtime-panel"></div>
+        <section id="node-runtime-panel" class="settings-card" aria-labelledby="node-runtime-title" hidden>
+          <div class="settings-card-head"><h2 id="node-runtime-title" class="card-title"><span data-icon="computer"></span>Node.js 运行环境</h2><button id="node-runtime-check" type="button" class="btn">检查 Node.js 更新</button></div>
+          <p id="node-runtime-status" class="fine" role="status"></p>
+          <div id="node-runtime-download" hidden><a class="btn" target="_blank" rel="noopener noreferrer">下载官方 Windows 安装包</a><p class="fine">使用版本管理器安装的 Node.js 请通过原工具更新。更新后重新打开码舱。</p></div>
+        </section>
+      </section>
       <section id="settings-dsh" class="settings-section hidden">
           <h1 id="settings-dsh-heading">DSH 与 MCP</h1>
           <div class="panel row-panel dsh-settings-lan-summary"><div><strong id="dsh-settings-label">尚未检查 DSH 连接</strong><small id="dsh-settings-details" class="fine"></small></div><button id="refresh-dsh-settings" type="button" class="btn"><span data-icon="refresh"></span>检查</button></div>
@@ -345,7 +352,6 @@
             <div data-api-field id="provider-endpoint-fields">
             <label class="provider-field"><span>API 基础地址</span><small class="fine" id="provider-address-hint">例如 https://api.example.com/v1。填好地址和密钥后会从此服务获取模型。</small><input name="baseUrl" type="url" inputmode="url" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="provider-address-hint"></label>
             <label class="provider-field"><span>API 密钥</span><small class="fine" id="provider-key-hint"></small><input name="apiKey" type="password" spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="provider-key-hint"></label>
-            <label id="provider-clear-key" hidden><input type="checkbox" name="clearKey"> 移除已保存的密钥</label>
             <button type="button" id="provider-editor-test" class="btn ghost small"><span data-icon="activity"></span>测试连接</button>
             </div></div>
             <div id="provider-model-panel" hidden>
@@ -373,7 +379,12 @@
           <form id="provider-test-form">
             <p id="provider-test-target" class="fine"></p>
             <label class="provider-field"><span>测试方式</span><select id="provider-test-mode"><option value="models">读取模型列表</option><option value="response">发送一条模型请求</option></select></label>
-            <label id="provider-test-model-field" class="provider-field" hidden><span>测试模型</span><input id="provider-test-model" list="provider-test-models" maxlength="256" autocomplete="off" placeholder="模型 ID"><datalist id="provider-test-models"></datalist><small class="fine">将发送一条简短消息，按供应商规则计费。</small></label>
+            <div id="provider-test-model-field" class="provider-field" hidden>
+              <label for="provider-test-model">测试模型</label>
+              <select id="provider-test-model" aria-describedby="provider-test-model-hint"></select>
+              <input id="provider-test-model-id" aria-label="测试模型 ID" aria-describedby="provider-test-model-hint" maxlength="256" pattern="\s*\S+\s*" spellcheck="false" autocapitalize="none" autocomplete="off" placeholder="输入模型 ID" hidden>
+              <small id="provider-test-model-hint" class="fine">将发送一条简短消息，按供应商规则计费。</small>
+            </div>
             <p id="provider-test-result" class="provider-feedback" role="status"></p>
             <div class="provider-dialog-actions"><button type="submit" id="provider-test-run" class="btn primary">开始测试</button></div>
           </form>
@@ -474,7 +485,7 @@
     <div><dt>未缓存输入</dt><dd id="session-input">—</dd></div>
     <div><dt>缓存读取</dt><dd id="session-cached">—</dd></div>
     <div><dt>输出</dt><dd id="session-output">—</dd></div>
-    <div><dt>预估费用（USD）</dt><dd id="session-cost">—</dd></div>
+    <div><dt id="session-cost-unit">预估费用（USD）</dt><dd id="session-cost">—</dd></div>
   </dl>
   <p id="session-cost-status" class="fine" role="status"></p>
   <p id="session-child-status" class="fine" role="status"></p>

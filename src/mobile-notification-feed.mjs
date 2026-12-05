@@ -191,7 +191,13 @@ export class MobileNotificationFeed {
         if (!root) continue;
         const team=teams.get(root) || new Set();
         if (root!==id) team.add('native:'+id);
-        for(const child of activity.collaborators) team.add(child);
+        for(const child of activity.collaborators) {
+          if(child.startsWith('native:')){
+            const childId=child.slice('native:'.length);
+            if(childId===root || this.routes.rootFor(childId)!==root)continue;
+          }
+          team.add(child);
+        }
         teams.set(root,team);
       }
       const running=[];

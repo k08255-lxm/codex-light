@@ -9,7 +9,7 @@
 - 同一 Windows 用户会话只保留一个实例，再次打开会唤醒已有窗口，包括托盘中的窗口。
 - 关闭窗口时可退出并停止后台、转入托盘继续运行或取消；托盘支持恢复窗口和退出。
 - Node 后台加入宿主私有 Windows Job Object，宿主退出或崩溃时回收所属进程树。独立 DSH 服务不属于该进程树。
-- WebView 只加载本次后台的本机随机端口页面；外部 HTTPS 链接经用户操作和确认后交给系统浏览器。
+- WebView 只加载本次后台的本机随机端口页面。点击 GitHub、Apple、Microsoft 等列入名单的官方站点时，标准端口的 HTTPS 链接直接交给系统浏览器。其他外部 HTTPS 链接仍显示完整地址供确认。
 - 项目列表位于 `%LOCALAPPDATA%/CodexLight/state/projects.json`。移除项目只影响列表，不删除目录或聊天。
 - WebView 使用独立 InPrivate 会话目录 `%LOCALAPPDATA%/CodexLight/WebView/Sessions`。`logs/webview-startup.json` 仅记录运行时版本、阶段和错误代码。
 

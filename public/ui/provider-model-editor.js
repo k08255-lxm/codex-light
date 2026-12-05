@@ -160,6 +160,7 @@ export function mountProviderModelEditor(form,{readModels,connection,showModels,
     return {models:[...menu],modelMetadata:Object.fromEntries(metadata),modelMetadataOverrides:Object.fromEntries(overrides)};
   }
   return {reset,connectionChanged,discover,payload,get length(){return menu.length;},get discovered(){return remote.length;},get pending(){return pending;},
+    get testModelIds(){return unique([...menu,...remote]);},
     auto(){if(dirtyAddress&&form.elements.baseUrl.value&&form.elements.baseUrl.validity.valid)discover().catch(()=>{});},
     close(){v++;pending=null;dirtyAddress=false;}
   };

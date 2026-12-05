@@ -4,7 +4,7 @@ import {renderMarkdown} from '../markdown.js';
 import {browserCompletionTitle,renderBrowserCompletion} from './browser-activity.js';
 import {boundedText,ItemStore} from '../store.js';
 import {icon} from '../icons.js';
-import {renderActivityRecord,activityItems,fileBatchLabel,createFileBatch,updateOperationBatch,collapseChildrenOnClose,renderCompactionRecord,describeItem,itemState} from '../activity-feed.js';
+import {renderActivityRecord,activityItems,fileBatchLabel,createFileBatch,updateOperationBatch,updateOperationSummary,collapseChildrenOnClose,renderCompactionRecord,describeItem,itemState} from '../activity-feed.js';
 import {AgentHistory,mergeAgentTurns} from '../agent-history.js';
 import {asyncInputDefinition,asyncInputBodyText,createAsyncInputCard,asyncAnswerHistory} from './async-input.js';
 import {captureHistoryAnchor,restoreHistoryAnchor,mountHistoryAutoLoad} from './history-auto-load.js';
@@ -30,9 +30,12 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    dshLive.snapshot().selected?.has_older===true),load:loadOlder});
  function renderParts(parent,draw){
   const previous=new Map([...parent.children].map(node=>[partKeys.get(node)?.key,node]));
-  const next=[];
+  const next=[];let restoreFocus;
   const part=(key,make,version=null)=>{
    const old=previous.get(key),node=old&&partKeys.get(old).version===version?old:make();
+   if(old!==node&&old?.classList.contains('agent-tool-record')&&old.firstElementChild===document.activeElement){
+    restoreFocus=node.tagName==='DETAILS'?node.firstElementChild:parent.closest('details')?.firstElementChild;
+   }
    partKeys.set(node,{key,version});next.push(node);return node;
   };
   draw(part);
@@ -44,6 +47,7 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    node.remove();
   }
   next.forEach((node,index)=>{if(parent.children[index]!==node)parent.insertBefore(node,parent.children[index]||null);});
+  restoreFocus?.focus({preventScroll:true});
  }
  const name=row=>row.native?(row.path?.split('/').filter(Boolean).at(-1)||row.id.slice(0,12)):(row.name||row.agentId);
  const identity=row=>row.native?`native:${row.id}`:`dsh:${row.agentId}`;
@@ -70,7 +74,14 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
  },1000);
  clockTimer?.unref?.();
  function markdown(text,cwd,threadId=state.thread?.id){const body=el('div','agent-markdown');const directory=cwd||(threadId===state.thread?.id?state.thread?.cwd||state.cwd:'');body.append(renderMarkdown(document,boundedText(text,65536),{cwd:directory,complete:true,...(onLocalLink?{onLocalLink:(ref,node)=>onLocalLink(ref,node,threadId)}:{})}));return body;}
- function toolRecord(item,key,artifacts){const id=`${scope}:${key}`,record=renderActivityRecord(document,item,{artifacts});record.open=expandedTools.has(id);record.addEventListener('toggle',()=>{if(!record.isConnected)return;if(record.open)expandedTools.add(id);else expandedTools.delete(id);});return record;}
+ function toolRecord(item,key,artifacts){
+  const id=`${scope}:${key}`,record=renderActivityRecord(document,item,{artifacts});
+  if(record.tagName!=='DETAILS'){expandedTools.delete(id);return record;}
+  record.open=expandedTools.has(id);
+  record.firstElementChild.addEventListener('click',()=>{if(record.open)expandedTools.delete(id);else expandedTools.add(id);});
+  record.addEventListener('toggle',()=>{if(!record.isConnected)return;if(record.open)expandedTools.add(id);else expandedTools.delete(id);});
+  return record;
+ }
  function object(value){if(value&&typeof value==='object'&&!Array.isArray(value))return value;if(typeof value==='string'&&value.length<=65536){try{const parsed=JSON.parse(value);return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:null;}catch{}}return null;}
  function eventRecord(event){
   const data=object(event.details)||object(event.data)||object(event.content)||{};
@@ -219,11 +230,9 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
     return node;
    });
    group.dataset.running=String(active);
-   const summary=group.children[0],latest=summary.children[1];
+   const summary=group.children[0];
    const title=`${batch.length} 项操作${active?' · 运行中':''}`;
-   if(summary.children[0].textContent!==title)summary.children[0].textContent=title;
-   latest.hidden=!active;const verb=active?describeItem(batch.at(-1)).verb:'';
-   if(latest.textContent!==verb)latest.textContent=verb;
+   updateOperationSummary(summary,title,active?describeItem(batch.at(-1)).verb:'');
    renderParts(group.children[1],emit=>{
     function record(emit,item){
      const itemKey=`${key}:item:${item.id}`;

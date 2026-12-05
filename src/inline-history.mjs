@@ -74,15 +74,15 @@ const fromLog = values => Object.fromEntries(contextFields.map(([key])=>[
 function historyCostGroups(bytes,completeFile,child) {
  const usage=parseLocalCodexUsage(bytes,{sourceId:'thread-history'});
  if(usage.attribution!=='observed-differences-only')return [];
- if(usage.receiptCoverage!==undefined)return usage.requests.map(({turnId,model,provider,serviceTier,timestamp,tokens,endTokens,responseId,liveEndTokens})=>({
-  turnId,model,provider,serviceTier,timestamp,tokens,endTokens,responseId,liveEndTokens,responseRecord:!!responseId,coverageComplete:completeFile&&usage.receiptCoverage,
+ if(usage.receiptCoverage!==undefined)return usage.requests.map(receipt=>({
+  ...receipt,responseRecord:!!receipt.responseId,coverageComplete:completeFile&&usage.receiptCoverage,
  }));
  const groups=new Map();
- for(const {model,provider,tokens,timestamp,serviceTier,turnId} of usage.increments){
+ for(const {model,provider,tokens,timestamp,serviceTier,turnId,codexPlan} of usage.increments){
   // The public rates can change at a specified hour, including within a turn.
   const hour=Number.isFinite(Date.parse(timestamp))?Math.floor(Date.parse(timestamp)/3600000):null;
-  const key=JSON.stringify([turnId,model,provider,serviceTier,hour]),group=groups.get(key);
-  if(!group){groups.set(key,{turnId,model,provider,serviceTier,timestamp,tokens:{...tokens}});continue;}
+  const key=JSON.stringify([turnId,model,provider,serviceTier,hour,codexPlan]),group=groups.get(key);
+  if(!group){groups.set(key,{turnId,model,provider,serviceTier,timestamp,tokens:{...tokens},...(codexPlan&&{codexPlan})});continue;}
   for(const field of Object.keys(tokens))group.tokens[field]=group.tokens[field]===null||tokens[field]===null?null:group.tokens[field]+tokens[field];
  }
  if(child){

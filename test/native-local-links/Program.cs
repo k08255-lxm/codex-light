@@ -1,6 +1,16 @@
 using CodexLight.Desktop;
 using System.Diagnostics;
 int count=0;void Check(bool good){if(!good)throw new Exception("Failed check");count++;}void Reject(Action action){try{action();}catch{count++;return;}throw new Exception("Unsafe input accepted");}
+foreach(var address in new[]{"https://Github.com:443/org/project?tab=readme#notes","https://developer.apple.com/","https://learn.microsoft.com/","https://docs.python.org/","https://developer.mozilla.org/","https://platform.openai.com/"}){
+ var target=ExternalLinks.BrowserTarget(address);
+ Check(target!=null && ExternalLinks.OpensDirectly(target));
+}
+foreach(var address in new[]{"https://github.com.example.org/","https://apple.com:8443/","https://user.github.io/","https://gist.github.com/","https://apple.com./","https://example.com/?target=microsoft.com"}){
+ var target=ExternalLinks.BrowserTarget(address);
+ Check(target!=null && !ExternalLinks.OpensDirectly(target));
+}
+foreach(var address in new[]{"https://login:token@github.com/","https://github.com@example.org/","http://github.com/","https://localhost/","https://127.0.0.1/","file:///C:/test","javascript:alert(1)"})Check(ExternalLinks.BrowserTarget(address)==null);
+Console.WriteLine($"PASS {count} external browser decisions.");
 Check(LocalPathLinks.Normalize(@"C:\Users\Someone\space name\文件.md")==@"C:\Users\Someone\space name\文件.md");
 Check(LocalPathLinks.Normalize("file:///C:/Users/space%20name/file.txt")==@"C:\Users\space name\file.txt");
 foreach(var distro in new string?[]{null,"Ubuntu"})Check(LocalPathLinks.Normalize("/C:/Users/中文 目录",distro)==@"C:\Users\中文 目录");

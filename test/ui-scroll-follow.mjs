@@ -18,7 +18,8 @@ const live = { id: 'live-answer', type: 'agentMessage', text: Array.from({ lengt
 const turn = { id: 'live-turn', status: 'inProgress', items: [live] }; client.turns.get(thread.id).push(turn); client.items.get(thread.id).push({ turnId: turn.id, item: live });
 const archive=(await client.call('thread/start',{cwd:root})).thread;archive.name='Paged scroll fixture';
 for(let i=0;i<320;i++){
-  const items=[{id:'uq'+i,type:'userMessage',content:[{type:'text',text:'Question '+i}]},{id:'ar'+i,type:'agentMessage',text:paragraph(i),phase:'final_answer'}];
+  const response=i===202?'**Reading marker 202.**\n\n- 参考 `USD` 和 [用量记录](https://example.org/)。\n- **'+('跨越摘要边界。'.repeat(30))+'**':paragraph(i);
+  const items=[{id:'uq'+i,type:'userMessage',content:[{type:'text',text:'Question '+i}]},{id:'ar'+i,type:'agentMessage',text:response,phase:'final_answer'}];
   client.turns.get(archive.id).push({id:'pg'+i,status:'completed',items});
   client.items.get(archive.id).push(...items.map(item=>({turnId:'pg'+i,item})));
 }
@@ -197,8 +198,8 @@ try {
     assert.ok(await gap()>3000,'sustained wheel input moves through several viewports');
     const beforeReturn=await anchor();
     const reads=[],watch=route=>{
-      const method=route.request().postDataJSON()?.method;
-      if(['thread/read','thread/items/list','thread/turns/list'].includes(method)){reads.push(method);return route.abort();}
+      const {method,params}=route.request().postDataJSON();
+      if(params?.threadId===archive.id&&['thread/read','thread/items/list','thread/turns/list'].includes(method)){reads.push(method);return route.abort();}
       return route.continue();
     };
     await page.route('**/api/rpc',watch);
@@ -218,9 +219,16 @@ try {
     await marks.nth(198).hover();await marks.nth(202).hover();
     assert.equal(await card.locator('.turn-preview-prompt').textContent(),'Question 202');
     assert.match(await card.locator('.turn-preview-response').textContent(),/^Reading marker 202\./);
+    assert.equal(await card.locator('strong').first().textContent(),'Reading marker 202.');
+    assert.equal(await card.locator('code').textContent(),'USD');
+    assert.equal(await card.locator('.turn-preview-link').textContent(),'用量记录');
+    assert.equal(await card.locator('a,button,[tabindex]').count(),0);
+    assert.doesNotMatch(await card.textContent(),/\*\*|example\.org/);
+    assert.match(await card.locator('.turn-preview-response').textContent(),/…$/);
     const motion=await card.evaluate(n=>({duration:getComputedStyle(n).transitionDuration,property:getComputedStyle(n).transitionProperty}));
     assert.deepEqual(motion,{duration:'0.14s',property:'top'});
     await page.waitForTimeout(165);assert.ok((await card.evaluate(n=>n.offsetTop))>top+40);
+    await card.screenshot({path:path.join(out,'turn-preview-markdown.png')});
     const id=await card.getAttribute('id');
     assert.equal(await marks.nth(202).getAttribute('aria-describedby'),id);
     await marks.nth(201).focus();await page.keyboard.press('ArrowUp');
@@ -233,10 +241,10 @@ try {
     emit('item/started',{item:{id:'fresh-reply',type:'agentMessage',text:''}});
     await page.locator('[data-item-id="fresh-reply"]').waitFor({state:'attached'});
     await marks.last().hover();
-    emit('item/agentMessage/delta',{itemId:'fresh-reply',delta:'New streamed answer'});
+    emit('item/agentMessage/delta',{itemId:'fresh-reply',delta:'**New streamed answer'});
     await card.locator('.turn-preview-response').filter({hasText:'New streamed answer'}).waitFor();
-    emit('item/agentMessage/delta',{itemId:'fresh-reply',delta:' in the same preview'});
-    await card.locator('.turn-preview-response').filter({hasText:'in the same preview'}).waitFor();
+    emit('item/agentMessage/delta',{itemId:'fresh-reply',delta:' in the same preview**'});
+    await card.locator('.turn-preview-response strong').filter({hasText:'in the same preview'}).waitFor();
     checks.push('a stationary pointer sees new answer tokens in the current turn');
   }
   assert.deepEqual(errors, []); await page.screenshot({ path: path.join(out, `following-${width}.png`) }); console.log(JSON.stringify({ width, input: mobile ? 'touch' : 'wheel', checks, pageErrors: errors }, null, 2));

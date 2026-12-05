@@ -1,16 +1,25 @@
-import {showTokens,percent,usd} from './format.js';
+import {showTokens,percent} from './format.js';
+import {createCostCurrency} from './cost-currency.js';
 import {mountStatPopover} from './stat-popover.js';
 
 function knownSum(a,b) {
   if (a==null) return b??null;
   return a+(b??0);
 }
+function showCount(node,value,partial,unknown){
+  showTokens(node,value,{suffix:' tok',unknown});
+  if(value!=null && partial){
+    node.textContent='≥ '+node.textContent;
+    node.title='已知部分 · '+node.title;
+  }
+}
 
-export function mountSessionUsage(document,readCost){
+export function mountSessionUsage(document,readCost,currency=createCostCurrency()){
   const get=id=>document.getElementById(id);
   const button=get('session-usage'),panel=get('session-usage-details');
   let threadId=null,total=null,cost=null,request=0,pending=false,queued=null,error='';
-  const popover=mountStatPopover(button,panel,{onOpen:()=>refresh()});
+  const popover=mountStatPopover(button,panel,{onOpen:()=>{currency.ensure();refresh();}});
+  currency.watch(()=>{draw();popover.position();});
 
   function draw(){
     const child=cost?.childUsage,childTotal=child?.total;
@@ -18,46 +27,42 @@ export function mountSessionUsage(document,readCost){
     const incompleteUsage=missingChildren || child?.tokenPartial===true;
     const missingMain=total?.totalTokens==null;
     const count=knownSum(total?.totalTokens,childTotal?.totalTokens);
-    // A cache rate needs paired input and cache counters from the same set of requests.
-    const field=key=>{
-      if (!cost || total?.[key]==null || incompleteUsage || (child?.count>0 && childTotal?.[key]==null)) return null;
-      return total[key]+(childTotal?.[key]??0);
-    };
-    const input=field('inputTokens'),cached=field('cachedInputTokens');
-    const split=input!=null&&cached!=null&&cached<=input;
-    const hit=split&&input>0?percent(cached/input,1):null;
-    showTokens(get('session-token-label'),count,{suffix:' tok',unknown:'Token 用量'});
+    const partialCount=!child||missingMain||incompleteUsage;
+    const sources=[total,...(child?.breakdowns??(childTotal?[childTotal]:[]))];
+    // Subtraction and the hit rate require paired counters from each source.
+    const paired=sources.filter(s=>s?.inputTokens!=null&&s.cachedInputTokens!=null&&s.cachedInputTokens<=s.inputTokens);
+    const sum=(rows,key)=>rows.reduce((n,row)=>knownSum(n,row?.[key]),null);
+    const pairedInput=sum(paired,'inputTokens'),pairedCache=sum(paired,'cachedInputTokens');
+    const partialPair=partialCount||paired.length!==sources.length;
+    const hit=pairedInput>0?(partialPair?'已知记录 ':'')+percent(pairedCache/pairedInput,1):null;
+    showCount(get('session-token-label'),count,partialCount,'Token 用量');
     get('session-hit-label').textContent=hit?'· 缓存命中 '+hit:'';
-    showTokens(get('session-token-total'),count,{suffix:' tok'});
-    if (count!=null && (!cost || missingMain || incompleteUsage)) {
-      for(const id of ['session-token-label','session-token-total']){
-        const node=get(id);node.textContent='≥ '+node.textContent;node.title='已知部分 · '+node.title;
-      }
-    }
+    showCount(get('session-token-total'),count,partialCount);
     showTokens(get('session-main-tokens'),total?.totalTokens,{suffix:' tok'});
     get('session-child-label').textContent=child?.count ? '子代理（'+child.count+'）' : '子代理';
     const childTokens=get('session-child-tokens');
-    showTokens(childTokens,childTotal?.totalTokens,{suffix:' tok',unknown:child?.count===0?'暂无记录':'—'});
-    if (incompleteUsage && childTotal?.totalTokens!=null) childTokens.textContent='≥ '+childTokens.textContent;
+    showCount(childTokens,childTotal?.totalTokens,incompleteUsage,child?.count===0&&!incompleteUsage?'暂无记录':'—');
     const coverage=[];
     if (missingChildren) coverage.push('已取得 '+child.measuredCount+' / '+child.count+' 个子代理的用量。');
-    else if (incompleteUsage) coverage.push('部分子代理用量尚未完整记录。');
+    if (child?.measuredPartial || incompleteUsage&&!missingChildren&&!child?.discoveryPartial) coverage.push('部分子代理用量尚未完整记录。');
+    if (child?.discoveryPartial) coverage.push('子代理历史尚未查全。');
     if (missingMain && childTotal?.totalTokens!=null) coverage.push('主对话用量尚未取得。');
     get('session-child-status').textContent=coverage.join('');
     get('session-cache-hit').textContent=hit??'—';
-    showTokens(get('session-input'),split?input-cached:null,{suffix:' tok'});
-    showTokens(get('session-cached'),cached,{suffix:' tok'});
-    showTokens(get('session-output'),field('outputTokens'),{suffix:' tok'});
+    showCount(get('session-input'),paired.length?pairedInput-pairedCache:null,partialPair);
+    for(const [id,key] of [['session-cached','cachedInputTokens'],['session-output','outputTokens']])
+      showCount(get(id),sum(sources,key),partialCount||sources.some(s=>s?.[key]==null));
     const partial=cost&&(cost.partial||missingMain||incompleteUsage||cost.coveredTokens!==count);
-    const amount=usd(cost?.usd);
+    const amount=currency.format(cost?.usd);
+    get('session-cost-unit').textContent='预估费用（'+currency.unit+'）';
     get('session-cost').textContent=cost?.usd==null?'—':(partial?'已知部分 ':'')+amount;
     const caption=cost?.usd==null?'费用 —':(partial?'已知部分 ':'≈')+amount;
     const status=error||(cost?.usd!=null
       ? partial?'仅含有用量和参考单价的记录。':'按各模型的参考单价估算。'
       : cost?cost.reason||'暂无可计价的模型用量记录。':'正在读取费用…');
     get('session-cost-label').textContent='· '+caption;
-    get('session-cost-label').title='本次对话预估费用（USD） · '+status;
-    get('session-cost-status').textContent=status;
+    get('session-cost-label').title='本次对话预估费用（'+currency.unit+'） · '+[status,currency.note].filter(Boolean).join(' ');
+    get('session-cost-status').textContent=[status,currency.note].filter(Boolean).join(' ');
     button.setAttribute('aria-label',[get('session-token-label').textContent,hit&&'缓存命中 '+hit,'预估费用 '+(cost?.usd==null?'未知':(partial?'已知部分 ':'')+amount),'查看用量明细'].filter(Boolean).join('，'));
   }
   async function refresh(history=true){

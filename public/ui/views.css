@@ -92,13 +92,20 @@
 .cost-parts dd { margin:0; text-align:end; font-variant-numeric:tabular-nums; }
 .stats .pricing-form { padding:12px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--raised); }
 @supports selector(details::details-content) and (interpolate-size: allow-keywords) {
-  @media (prefers-reduced-motion:no-preference) {
-    :root:not([data-reduced-motion="true"]) :is(.stats details, #messages details.file-batch)::details-content {
-      interpolate-size:allow-keywords; block-size:0; opacity:0; overflow:clip;
-      transition:block-size 160ms ease-out, opacity 120ms ease-out, content-visibility 160ms allow-discrete;
-    }
-    :root:not([data-reduced-motion="true"]) :is(.stats details, #messages details.file-batch)[open]::details-content { block-size:auto; opacity:1; }
-    :root:not([data-reduced-motion="true"]) .stats summary::before { transition:transform 150ms ease-out; }
+  :where(.page details, #project-manual, #messages details.file-batch)::details-content {
+    interpolate-size:allow-keywords;
+    block-size:0;
+    overflow:clip;
+    opacity:0;
+    transition:block-size var(--motion-panel) var(--ease-out), opacity var(--motion-feedback) var(--ease-out),
+      content-visibility var(--motion-panel) allow-discrete;
+  }
+  :where(.page details, #project-manual, #messages details.file-batch)[open]::details-content { block-size:auto; opacity:1; }
+  .stats summary::before { transition:transform var(--motion-feedback) var(--ease-out); }
+  :root[data-reduced-motion="true"] details::details-content,
+  :where(.page details, #project-manual, #messages details.file-batch):has(> summary:focus-visible)::details-content { transition:none; }
+  @media (prefers-reduced-motion:reduce) {
+    :root:not([data-reduced-motion="false"]) details::details-content { transition:none; }
   }
 }
 .bar-chart .grid { stroke: var(--border); stroke-dasharray: 3 4; }
@@ -127,8 +134,9 @@
 .balance-windows:empty,.balance-windows:empty + .balance-note:empty { display:none; }
 .balance-windows:empty + .balance-note { margin:0; }
 @container (min-width:720px) {
-  .stats-trend:has(.balance-window) { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,1fr); }
-  .subscription-balance:has(.balance-window) { padding:14px 16px; border-top:0; border-inline-start:1px solid var(--border); }
+  .stats-trend:has(.subscription-balance:not([hidden])) { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,1fr); }
+  .stats-trend .subscription-balance:not([hidden]) { display:block; padding:14px 16px; border-top:0; border-inline-start:1px solid var(--border); }
+  .stats-trend .balance-windows:empty + .balance-note { margin-top:8px; }
 }
 @container (max-width:420px) {
   .balance-windows { grid-template-columns:repeat(auto-fit,minmax(min(100%,122px),1fr)); gap:12px 16px; }
@@ -370,8 +378,6 @@
 .dshcfg-activation p { margin: 6px 0 0; color: var(--secondary); }
 .dshconn-details { margin-top: 10px; }
 .dshconn-details > summary { cursor: pointer; min-height: 24px; }
-.dshconn-test-actions { margin-top: 12px; align-items: center; flex-wrap: wrap; }
-.dshconn-test-result { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .dshconn-next { font-weight: 550; }
 .dshcfg-activation-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .dshcfg-activation[data-tone="warn"] .agent-state { color: var(--warning); border-color: var(--warning-border); }
@@ -703,7 +709,7 @@
 .tunnel-panel [hidden], .lan-link-settings[hidden] { display:none!important; }
 .access-options, .official-remote { border-top:1px solid var(--border); margin-top:14px; padding-top:10px; }
 .access-options > summary, .official-remote > summary { cursor:pointer; color:var(--secondary); font-size:.8125rem; width:fit-content; }
-.access-options[open] > summary { margin-bottom:10px; }
+.access-options > summary + * { margin-block-start:10px; }
 .access-options > .tunnel-field { width:min(180px,100%); margin-bottom:8px; }
 .lan-panel .lan-link-settings > .work-row { margin-top:8px; }
 .lan-panel > [role=status]:empty, .tunnel-ssh-guide > .fine:empty { display:none; }

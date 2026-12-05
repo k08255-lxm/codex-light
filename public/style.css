@@ -224,6 +224,7 @@ main.stage { display: flex; flex: 1; flex-direction: column; min-width: 0; min-h
 .stage-actions .btn[aria-pressed="true"] { color: var(--text); background: var(--selected); }
 .notice { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; width: min(calc(100% - 40px), var(--content-width)); margin: 0 auto 8px; padding: 7px 8px 7px 12px; flex: none; color: var(--secondary); background: var(--notice-bg); border: 1px solid var(--notice-border); border-radius: var(--r-md); font-size: .8125rem; line-height: 1.55; overflow-wrap: anywhere; }
 .notice.error { color: var(--error); background: var(--error-bg); border-color: var(--error-border); }
+.notice .notice-action { margin-inline-start:auto; flex:none; color:var(--accent); align-self:center; }
 .notice .btn { width: 24px; height: 24px; flex: none; }
 .settings-content > .notice { width: 100%; }
 .dsh-model-reminder { display:flex; flex-wrap:wrap; align-items:center; gap:6px; width:min(calc(100% - 32px), var(--content-width)); margin:0 auto 6px; padding:6px 10px; box-sizing:border-box; border-radius:var(--r-md); background:var(--surface); color:var(--secondary); font-size:.8125rem; }
@@ -966,7 +967,7 @@ input[type=checkbox]:disabled, .skills-switch[aria-disabled=true] { cursor: not-
       .project-group-thread.running .thread-name,
       .turn-working[data-running="true"],
       .turn-process[data-running="true"] > summary .turn-process-label,
-      :is(.step,.file-batch)[data-running="true"] > summary .step-verb,
+      :is(.step,.file-batch)[data-running="true"] > .step-summary .step-verb,
       .agent-operation-group[data-running="true"] > summary > span:first-child
     ) {
       background-image:var(--running-highlight,linear-gradient(100deg,var(--secondary) 38%,var(--text) 50%,var(--secondary) 62%));
@@ -1035,8 +1036,8 @@ input[type=checkbox]:disabled, .skills-switch[aria-disabled=true] { cursor: not-
 @starting-style {
   :root :is(.reasoning-popover,.changes-panel):not(.hidden) { opacity: 0; transform: translateY(4px); }
 }
-/* Like DeepSeekHarness's wide-in, page entry fades only; works in WebViews without @starting-style. */
-:root :is(.stage,.settings-section,.work[role="tabpanel"]):not(.hidden){animation:page-enter 200ms var(--ease-out)}
+/* The settings section owns its entrance, including when the whole settings page opens. */
+:root :is(.stage:not(.settings),.settings-section,.work[role="tabpanel"]):not(.hidden){animation:page-enter 200ms var(--ease-out)}
 @keyframes page-enter{from{opacity:0}to{opacity:1}}
 .storage-settings .storage-categories { display: grid; gap: 12px; margin-top: 16px; }
 .storage-settings .storage-categories .pref-row { flex-wrap: wrap; }

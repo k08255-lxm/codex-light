@@ -13,14 +13,21 @@
 .selection-menu .selection-button+.selection-button {border-inline-start:1px solid var(--border-strong);}
 .selection-editor [hidden],.selection-menu[hidden],.selection-tray[hidden] {display:none!important;}
 .selection-editor {width:min(280px,calc(100vw - 16px));border-radius:15px;padding:10px;}
+.selection-editor {border-color:var(--border);}
+.message-text :is(a[href],.md-file-link) {-webkit-user-drag:none;-webkit-user-select:text;user-select:text;}
+.selection-note:focus-visible {outline:none;}
+@media (forced-colors:active) {
+  .selection-editor:has(.selection-note:focus-visible) {outline:2px solid Highlight;}
+}
 .selection-excerpt,.selection-detail {margin:0 0 8px;max-height:24vh;overflow:auto;
   overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.5;font-size:13px;}
 .selection-excerpt {padding-inline-start:8px;border-inline-start:2px solid var(--border-strong);color:var(--secondary);}
-.selection-note {display:block;width:100%;box-sizing:border-box;padding:2px 3px;resize:none;
-  min-height:30px;max-height:24vh;font:inherit;font-size:14px;color:inherit;background:transparent;border:0;outline:0;}
+.selection-note {display:block;width:100%;box-sizing:border-box;padding:2px 3px;margin:0 0 10px;resize:none;
+  field-sizing:content;min-height:calc(2lh + 4px);max-height:24vh;overflow-y:auto;
+  font:inherit;font-size:14px;line-height:1.5;color:inherit;background:transparent;border:0;}
 .selection-editor-actions {display:flex;align-items:center;justify-content:flex-end;gap:5px;}
 .selection-editor-actions .selection-button[aria-label="删除注释"] {margin-inline-end:auto;}
-.selection-editor-actions .selection-button:not(:has(svg)),.selection-editor-actions .btn {
+.selection-editor-actions .selection-button:where(:not(:has(svg))),.selection-editor-actions .btn {
   border-radius:999px;padding:4px 10px;border:1px solid var(--border-strong);min-height:27px;}
 .selection-editor-actions .btn.primary {background:var(--text);color:var(--canvas);}
 .selection-tray:not([hidden]) {display:flex;padding:3px 0 5px;}

@@ -8,6 +8,7 @@ export function encodeAnnotationMessage(prompt, references) {
   const records = references.map(ref => {
     const source = {
       threadId: ref.threadId, turnId: ref.turnId, messageId: ref.itemId,
+      endMessageId: ref.endItemId, endTurnId: ref.endTurnId,
       startOffset: ref.startOffset, endOffset: ref.endOffset,
       path: ref.source || undefined, startLine: ref.startLine, endLine: ref.endLine, side: ref.side,
     };
@@ -75,7 +76,7 @@ function isAnnotationRecord(record) {
   const source = record.source;
   if (source != null) {
     if (typeof source !== 'object' || Array.isArray(source)) return false;
-    for (const key of ['path', 'messageId', 'threadId', 'turnId', 'side']) {
+    for (const key of ['path', 'messageId', 'threadId', 'turnId', 'side', 'endMessageId', 'endTurnId']) {
       if (source[key] != null && typeof source[key] !== 'string') return false;
     }
     for (const key of ['startLine', 'endLine', 'startOffset', 'endOffset']) {

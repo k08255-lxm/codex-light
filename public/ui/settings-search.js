@@ -2,6 +2,7 @@
 const anchors = [
   ['wsl-runtime-panel', 'WSL 运行环境', 'Linux 发行版'],
   ['runtime-panel', '运行环境', 'Codex CLI'],
+  ['node-runtime-panel', 'Node.js 运行环境', 'NodeJS Node 环境 版本 检查更新 下载 安装', '#node-runtime-check'],
   ['title-settings-root', '对话标题', '摘要标题 自动命名 标题生成', '#title-settings-root > .section-title'],
   ['config-panel', 'Codex 配置', '默认模型 思考强度 审批 沙箱', '#config-defaults-heading'],
   ['question-notification-label', '提问与审批提醒', '允许通知 允许系统通知 通知授权 系统通知设置', '#question-notification-permission'],

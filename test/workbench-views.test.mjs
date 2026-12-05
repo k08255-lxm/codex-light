@@ -101,7 +101,9 @@ test('conversation renders native agents and artifacts outside the collapsed pro
     { id: 'f', type: 'agentMessage', phase: 'final_answer', text: '完成 ![预览](out/b.png)', _turnId: 't', _complete: true }];
   view.render(buildTurns(items, ledger));
   const process = host.querySelector('.turn-process'); assert.equal(process.open, false);
-  const agentStep=process.querySelector('.step');agentStep.querySelector('summary').click();assert.deepEqual(opened,[['a','native']]);
+  const agentStep=process.querySelector('.step');agentStep.open=true;
+  assert.match(agentStep.querySelector('.step-detail').textContent,/运行中/);
+  process.querySelector('.step-agent-link').click();assert.deepEqual(opened,[['a','native']]);
   const strip = host.querySelector('.turn-image-gallery');
   assert.equal(host.querySelector('.agent-list'),null,'no duplicate agent cards outside operation group');assert.ok(strip && !process.contains(strip));
   assert.equal(strip.querySelectorAll('.artifact').length, 2);

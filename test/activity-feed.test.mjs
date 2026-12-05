@@ -37,6 +37,48 @@ function mount() {
 }
 const q = (host, selector) => host.querySelectorAll(selector);
 
+test('empty activity rows are static until a real body arrives and a live correction keeps the reader’s choice',()=>{
+  const {host,view}=mount(),ledger=new TurnLedger();ledger.merge({id:'live',status:'inProgress'});
+  const reasoning={id:'r',type:'reasoning',summary:[],content:[],_complete:false,_turnId:'live'};
+  const wait={id:'w',type:'collabAgentToolCall',tool:'wait',status:'completed',agentsStates:{},receiverThreadIds:[],_turnId:'live'};
+  const render=(r,w=wait)=>view.render(buildTurns([user('ask','live','检查'),r,w],ledger,{activeTurnId:'live'}));
+  render(reasoning);
+  const group=host.querySelector('.turn-process');group.open=true;
+  const row=id=>host.querySelector('[data-item-id="'+id+'"]');
+  for(const id of ['r','w']){
+    assert.equal(row(id).tagName,'DIV');assert.equal(row(id).querySelector('summary,button,[tabindex]'),null);
+    assert.equal(row(id).querySelector('.step-detail'),null);
+  }
+  const body={...reasoning,summary:['已核对输入']};
+  render(body);
+  const details=row('r');assert.equal(details.tagName,'DETAILS');assert.equal(details.open,false);
+  details.open=true;
+  render({...body,summary:['已核对输入和输出']},{...wait,prompt:'检查输出',agentsStates:{agent:{status:'completed',message:'已完成核对'}}});
+  assert.equal(row('r'),details);assert.ok(details.open);assert.match(details.textContent,/已核对输入和输出/);
+  row('w').open=true;assert.match(row('w').textContent,/检查输出/);assert.match(row('w').textContent,/已完成核对/);
+  details.open=false;render(body);assert.equal(details.open,false);
+  render({...reasoning,summary:['  '],status:'completed',_complete:true});
+  assert.equal(row('r').tagName,'DIV');assert.match(row('r').textContent,/已思考/);
+});
+
+test('agent records use static rows for empty payloads and expose actual errors, output and tool results',()=>{
+  const document=createDocument();
+  for(const item of [{type:'reasoning',summary:['  '],content:[]},{type:'collabAgentToolCall',tool:'wait',agentsStates:{}},{type:'mcpToolCall',arguments:{},result:{content:[]}}]){
+    const record=renderActivityRecord(document,item);
+    assert.equal(record.tagName,'DIV');assert.equal(record.querySelector('summary,button,[tabindex]'),null);
+  }
+  for(const [item,expected] of [
+    [{type:'reasoning',summary:[' '],content:['可见摘要']},'可见摘要'],
+    [{type:'commandExecution',aggregatedOutput:'shell output'},'shell output'],
+    [{type:'commandExecution',status:'failed',error:{message:'真实报错'}},'真实报错'],
+    [{type:'dynamicToolCall',contentItems:[{type:'inputText',text:'工具结果'}]},'工具结果'],
+    [{type:'collabAgentToolCall',tool:'wait',agentsStates:{child:{status:'running',message:'正在排查'}}},'正在排查'],
+  ]){
+    const record=renderActivityRecord(document,item);assert.equal(record.tagName,'DETAILS');
+    record.open=true;assert.ok(record.querySelector('.step-detail').textContent.includes(expected));
+  }
+});
+
 test('diff annotations use real file coordinates across hunk headers, renames and separate native edits', () => {
   const document = createDocument();
   const diff = 'diff --git a/old.js b/new.js\n--- a/old.js\n+++ b/new.js\n@@ -9,2 +20,2 @@\n--- heading\n+++ heading\n kept\n'
@@ -228,7 +270,7 @@ test('reasoning durations use a real start and tick text without opening its ope
   view.render(buildTurns([user('u','t','x'),{...reasoning,_startedAtMs:1000}],ledger,{activeTurnId:'t'}));
   const group=q(host,'.turn-process')[0];view.tick(4000);
   assert.equal(q(host,'.step-verb')[0].textContent,'思考中');assert.equal(q(host,'.step-target')[0].textContent,'3 秒');
-  assert.equal(group.open,false);assert.match(group.querySelector('.turn-process-latest').textContent,/3 秒/);
+  assert.equal(group.open,false);assert.match(group.querySelector('summary').getAttribute('aria-label'),/3 秒/);
 });
 
 test('completed turn collapses intermediate work beneath timing above final answer', () => {
@@ -237,7 +279,7 @@ test('completed turn collapses intermediate work beneath timing above final answ
   const { host, view } = mount(); view.render(buildTurns(items, ledger));
   const process = q(host, '.turn-process')[0];
   assert.equal(process.open, false, 'finished process collapses by default');
-  assert.equal(process.querySelector('.turn-process-label').textContent, '2 项操作');
+  assert.equal(process.querySelector('summary').getAttribute('aria-label'), '2 项操作');
   assert.equal(q(host,'.turn-work-label')[0].textContent,'用时 18s');
   const answers = q(host, '.agentMessage').filter(node => !node.classList.contains('process-note'));
   assert.equal(answers.length, 2); assert.equal(answers[1].dataset.itemId, 'f1');
@@ -253,9 +295,9 @@ test('running operations stay collapsed while commentary remains visible', () =>
   const { host, view } = mount(); view.render(buildTurns(items, ledger, { activeTurnId: 't2' }), { now: 1000 * 1000 + 65000 });
   const process = q(host, '.turn-process')[0];
   assert.equal(process.open, false); assert.equal(process.dataset.running, 'true');
-  assert.equal(process.querySelector('.turn-process-label').textContent, '1 项操作 · 运行中');
+  assert.match(process.querySelector('summary').getAttribute('aria-label'), /^1 项操作 · 运行中/);
   view.tick(1000 * 1000 + 70000);
-  assert.equal(process.querySelector('.turn-process-label').textContent, '1 项操作 · 运行中');
+  assert.match(process.querySelector('summary').getAttribute('aria-label'), /^1 项操作 · 运行中/);
   assert.equal(q(host, '.step')[0].querySelector('.step-state').textContent, '进行中');
 });
 
@@ -327,7 +369,7 @@ test('history without server duration uses item timestamps as approximate, and u
   let { host, view } = mount(); view.render(buildTurns(approx, ledger));
   assert.equal(q(host, '.turn-work-label')[0].textContent, '用时约 12s');
   ({ host, view } = mount()); view.render(buildTurns([user('u', 'h', 'x'), cmd('c', 'h'), agent('f', 'h', 'done')], ledger));
-  const label = q(host, '.turn-process-label')[0].textContent;
+  const label = q(host, '.turn-process-summary')[0].getAttribute('aria-label');
   assert.doesNotMatch(label, /0s/); assert.equal(label, '1 项操作');assert.equal(q(host,'.turn-footer').length,0);
 });
 
@@ -420,7 +462,8 @@ test('collapsed file steps show real added and removed counts in chat and agent 
  created.open=true;assert.match(created.querySelector('.diff-view').textContent,/created/);
  item.changes[0].diff=null;render();
  assert.equal(q(group,'.file-step')[1],created);assert.equal(created.open,true);
- assert.equal(file.open,false);assert.match(file.querySelector('.step-change-stats').textContent,/行数未知/);
+ const fileWithoutDiff=q(group,'.file-step')[0];
+ assert.equal(fileWithoutDiff.querySelector('summary'),null);assert.match(fileWithoutDiff.querySelector('.step-change-stats').textContent,/行数未知/);
  assert.match(batch.querySelector('.files-stats').textContent,/已知 \+1-0.*1 个文件行数未知/);
  group.open=false;group.open=true;
  assert.equal(batch.open,false);assert.equal(created.open,false);

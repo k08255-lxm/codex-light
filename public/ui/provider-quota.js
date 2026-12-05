@@ -42,6 +42,7 @@ export function mountProviderQuotas({ make, read }) {
     }
     if (!fragments.length) fragments.push(make('span', '暂无额度窗口'));
     if (data.resetCredits !== null) fragments.push(make('span', '重置卡 '+data.resetCredits+' 张','provider-credit-count'));
+    if (row.refreshed && data.checkedAt) fragments.push(make('small','已刷新 · '+localTime(data.checkedAt),'fine'));
     host.replaceChildren(...fragments);
     row.workspace.textContent = data.workspaceName || '';
     row.workspace.hidden = !data.workspaceName;
@@ -54,35 +55,34 @@ export function mountProviderQuotas({ make, read }) {
     row.next=Math.min(Date.now()+300_000,...resets);
     paint(row);
   }
-  async function load(row) {
-    const revision=row.revision;
+  async function load(row, fresh=false) {
     running++; row.loading = true;
+    row.refresh.disabled=true;
+    row.host.setAttribute('aria-busy','true');
     try {
-      const data = await read(row.id);
+      const data = await read(row.id, fresh);
       if (!rows.has(row.host)) return;
       if (row.email && data.email && row.email.toLowerCase() !== data.email.toLowerCase()) throw new Error('账号已改变，请重新打开供应商设置。');
-      if(row.revision===revision)apply(row,data);
+      if(fresh)row.refreshed=true;
+      apply(row,data);
     } catch (error) {
-      if (!rows.has(row.host)||row.revision!==revision) return;
+      if (!rows.has(row.host)) return;
       row.data = null;
       row.next = Infinity;
-      const retry = make('button', '重试', 'provider-quota-retry');
-      retry.type = 'button';
-      retry.onclick = () => { row.next = 0; row.host.textContent = '正在读取额度…'; tick(); };
-      row.host.replaceChildren(make('span', error.message || '额度暂不可用'), retry);
+      row.host.replaceChildren(make('span', error.message || '额度暂不可用'));
       row.host.title = error.message;
-    } finally { running--; row.loading = false; tick(); }
+    } finally { running--; row.loading = false; row.refresh.disabled=false; row.host.setAttribute('aria-busy','false'); tick(); }
   }
 
-  function tick() {
+  function tick(updateCountdowns=false) {
     for (const row of rows.values()) {
       if (!row.visible || row.loading) continue;
       if (row.next <= Date.now()) { if (running < 2) void load(row); }
-      else if (row.data) paint(row);
+      else if (updateCountdowns && row.data) paint(row);
     }
   }
   return {
-    attach(name, { id, email, planType }) {
+    attach(name, { id, email, planType }, refresh) {
       const plan = make('span', PLAN[planType] || planType, 'plan-badge');
       plan.hidden = !planType;
       const workspace = make('small', '', 'fine');
@@ -90,15 +90,15 @@ export function mountProviderQuotas({ make, read }) {
       const title = make('div', '', 'provider-account-title');
       name.replaceWith(title); title.append(name, plan, workspace);
       const host = make('div', '正在读取额度…', 'provider-quota');
-      rows.set(host, { id, email, host, plan, workspace, next: 0, revision:0, visible: false });
+      host.setAttribute('role','status');
+      rows.set(host, { id, email, host, plan, workspace, refresh, next: 0, visible: false });
       observer.observe(host);
-      timer ??= setInterval(tick, 60_000);
+      timer ??= setInterval(()=>tick(true), 60_000);
       return host;
     },
-    update(id,data) {
-      for(const row of rows.values())if(row.id===id&&(!row.email||!data.email||row.email.toLowerCase()===data.email.toLowerCase())){
-        row.revision++;apply(row,data);
-      }
+    refresh(host) {
+      const row=rows.get(host);
+      if(row&&!row.loading)return load(row,true);
     },
     clear() { observer.disconnect(); rows.clear(); clearInterval(timer); timer = null; },
   };

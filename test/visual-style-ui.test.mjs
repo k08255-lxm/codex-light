@@ -41,7 +41,7 @@ test('low-frequency settings motion is scoped; conversation scrolling remains im
  // The owner explicitly requested visible settings/disclosure motion. Do not
  // restore the old global scale/slide ban or permit it on conversation content.
  assert.doesNotMatch(css,/--motion-press|transition:\s*all|@keyframes\s+fade-in|animation:\s*fade-in|menu-enter|panel-enter/);
- assert.match(css,/:root :is\(\.stage,\.settings-section,\.work\[role="tabpanel"\]\):not\(\.hidden\)\{animation:page-enter 200ms var\(--ease-out\)\}/);
+ assert.match(css,/:root :is\(\.stage:not\(\.settings\),\.settings-section,\.work\[role="tabpanel"\]\):not\(\.hidden\)\{animation:page-enter 200ms var\(--ease-out\)\}/);
  assert.match(css,/@keyframes page-enter\{from\{opacity:0\}to\{opacity:1\}\}/);
  const approved=new Map([
   ['.reasoning-track:is([data-dragging],[data-thumb-hover]) .effort-thumb',/transform:\s*scale\(1\.142857\)/],

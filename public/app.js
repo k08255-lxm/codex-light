@@ -17,6 +17,7 @@ import { mountUpdateIndicator, mountAndroidUpdateIndicator } from './ui/update-i
 import { mountContextDetails } from './ui/context-details.js';
 import {mountSessionSpeed} from './ui/session-speed.js';
 import {mountSessionUsage} from './ui/session-usage.js';
+import {createCostCurrency} from './ui/cost-currency.js';
 import {mountMobileAbout} from './ui/mobile-about.js';
 import {createQuestionIgnores} from './ui/question-ignores.js';
 import { bootstrapToken } from './ui/access.js';
@@ -60,7 +61,7 @@ import { DshLiveMonitor } from './dsh-live.js';
 import { PendingMutations, pendingForScope, PendingReconciler, outcomeFromError, lookupDecision, canReleaseUnknownSkill, sendAvailability, ConnectionBootstrap, SessionDefaultsBridge } from './submissions.js';
 import { mountHistoryAutoLoad, mountThreadAutoLoad, captureHistoryAnchor, restoreHistoryAnchor } from './ui/history-auto-load.js';
 import { compactTimelineMedia } from './ui/turn-timeline.js';
-import { mountRuntimePanel } from './runtime-panel.js';
+import { mountRuntimePanel, mountNodeRuntimePanel } from './runtime-panel.js';
 import { mountWslRuntimePanel } from './wsl-runtime-panel.js';
 import { mountEngineOnboarding } from './engine-onboarding.js';
 import { AttachmentDraft, FileAttachmentDraft, validateFileSelection, validateImageSelection, desktopFileReference, fileAttachmentCard, fileSizeLabel } from './attachments.js';
@@ -82,7 +83,8 @@ const $ = id => document.getElementById(id);
 hydrateIcons(document);
 const contextDetails=mountContextDetails(document);
 const sessionSpeed=mountSessionSpeed(document,(threadId,history)=>api('/api/statistics/session-speed',history?{threadId}:{threadId,liveOnly:true}));
-const sessionUsage=mountSessionUsage(document,(threadId,history)=>api('/api/statistics/session-cost',history?{threadId}:{threadId,preferCachedHistory:true}));
+const costCurrency=createCostCurrency(()=>api('/api/pricing/exchange-rates',{}));
+const sessionUsage=mountSessionUsage(document,(threadId,history)=>api('/api/statistics/session-cost',history?{threadId}:{threadId,preferCachedHistory:true}),costCurrency);
 mountWelcomeGreeting(document.querySelector('#welcome h1'));
 let localSession; try { localSession = sessionStorage; } catch { localSession = {getItem(){throw new Error('会话存储不可用');},setItem(){throw new Error('会话存储不可用');},removeItem(){throw new Error('会话存储不可用');}}; }
 const readSession = key => { try { return localSession.getItem(key); } catch { return null; } };
@@ -98,6 +100,7 @@ function applyAccessMode(lan) {
   $('about-root').hidden = paired; $('mobile-about').hidden = !paired;
   const next = paired ? mobileAbout : desktopAbout;
   if (aboutView !== next) {
+    if(paired)nodeRuntimePanel.update(null);
     aboutView.deactivate(); aboutView = next;
     if (currentRoute === 'settings' && state.settingsPage === 'about') void aboutView.activate();
   }
@@ -308,7 +311,7 @@ const questionIgnores=createQuestionIgnores({scope:()=>state.serverInstance,
   write:(threadId,itemId,serverInstance)=>api('/api/questions/ignore',{threadId,itemId,serverInstance}),
   onIgnored:(threadId,itemId)=>questionNotifications?.answered(threadId,itemId),
   onError:error=>notice('暂时无法读取已忽略的提问：'+error.message,true)});
-const conversation = mountConversation($('messages'), { scrollController:conversationScroll,questionIgnores,
+const conversation = mountConversation($('messages'), { scrollController:conversationScroll,questionIgnores,costCurrency,
   onFork:(threadId,lastTurnId)=>forkCurrentThread(lastTurnId,threadId),
   readTurnUsage:(threadId,turnIds)=>api('/api/statistics/turns',{threadId,turnIds}),
   ensurePrices:()=>api('/api/pricing/ensure',{}),getContext:()=>state.contexts.get(state.thread?.id), onLocalLink: previewLocalFile, getCwd: () => state.thread?.cwd || state.cwd, getThreadId:()=>state.thread?.id, onAnswerAsync:payload=>answerAsync(payload), artifacts: artifactView, onOpenAgent:(id,kind)=>{showDetails(true);dshView.openAgent(id,kind);} });
@@ -547,7 +550,7 @@ const providersView = mountProvidersView($('settings-providers'), { api, paired:
 // Activation also reads the login-operation snapshot. Only authoritative account events
 // invalidate account-scoped views; a read-only snapshot merely refreshes this page.
 const accountLoginPanel=mountAccountLoginPanel($('account-login-controls'),{api:accountApi,readOnly:access.lan,onAccountChanged:async()=>{if(currentRoute==='account')await refreshAccount();}});
-const statsView = mountStatistics($('stats-root'), { api, notice, readQuota:()=>api('/api/statistics/quota-estimate',{}), onPickFolder: async () => { if (!projectsState.canPickFolder) return null; const result = await api('/api/desktop/pick-folder', {}, { timeoutMs: 310000 }); return result.path || null; } });
+const statsView = mountStatistics($('stats-root'), { api, notice, costCurrency,saveCurrency:value=>preferencesView.setCostCurrency(value), readQuota:()=>api('/api/statistics/quota-estimate',{}), onPickFolder: async () => { if (!projectsState.canPickFolder) return null; const result = await api('/api/desktop/pick-folder', {}, { timeoutMs: 310000 }); return result.path || null; } });
 const accountQuota = mountAccountQuota($('account-quota'), { rpc, onOpen: () => route('account'), onChange: desktopCompanion.quota });
 const accountIdentity = createAccountIdentityController({
   rpc,
@@ -573,11 +576,15 @@ const androidUpdateHost=document.documentElement.dataset.mobileShell==='android'
 const updateIndicator = !androidUpdateHost&&!access.lan ? mountUpdateIndicator(updateHost, {onOpen:()=>route('settings',{section:'about'})}) : null;
 if(androidUpdateHost)mountAndroidUpdateIndicator(updateHost,window,$('mobile-app-update'));
 let announcedUpdate='',announcedNode='';
+const nodeRuntimePanel=mountNodeRuntimePanel($('node-runtime-panel'),{check:()=>api('/api/app-update/node-check',{})});
 function updateNodeRuntime(status){
-  desktopAbout.updateNode(status);
+  nodeRuntimePanel.update(status);
   if(status?.available&&status.latest!==announcedNode){
     announcedNode=status.latest;
-    notice('Node.js v'+status.latest+' 可用，在「设置 → 关于」查看运行环境更新。');
+    notifications.show('Node.js v'+status.latest+' 可更新。',false,{label:'查看运行环境',open:()=>{
+      openSettings('engines');
+      $('node-runtime-check').focus();
+    }});
   }
 }
 function applyAutomaticUpdate(status) {
@@ -666,7 +673,8 @@ function updateAttachmentControls() {
 }
 function currentSendAvailability(){
  if(pendingMutations.storageError)return{disabled:true,reason:'本地消息状态记录无法安全保存，暂不能发送新消息。',action:null};
- if(chatPendingRecords().length)return{disabled:true,reason:'正在同步上一条消息状态，完成后即可继续发送。',action:'pending'};
+ const pending=chatPendingRecords();
+ if(pending.length)return{disabled:true,quiet:true,reason:pending.some(row=>row.status!=='inFlight'||row.restored)?'发送结果待确认':'正在发送…'};
  const hasContent=hasDraft();
  // While a task runs the composer offers steer/queue instead of being blocked.
  if(state.busy&&state.thread&&!state.sending&&!state.loadingThread&&state.connected&&state.serverInstance&&!state.uploadingImages)return{disabled:!hasContent,reason:'',action:null,running:true};
@@ -758,7 +766,7 @@ function route(name, { section, back = false } = {}) {
   // Deactivate pages being left so their polling/reads stop.
   if (previous === 'usage' && name !== 'usage') statsView.deactivate();
   if (previous === 'account' && name !== 'account') { accountView.deactivate(); accountLoginPanel.deactivate(); }
-  if (previous === 'settings' && name !== 'settings') { providersView.deactivate(); pluginPanel.deactivate(); skillsView.deactivate(); aboutView.deactivate(); lanView.deactivate(); runtimePanel?.setActive?.(false); wslRuntimePanel.setActive(false); }
+  if (previous === 'settings' && name !== 'settings') { dshConnectionView.deactivate(); dshConfigView.deactivate(); providersView.deactivate(); pluginPanel.deactivate(); skillsView.deactivate(); aboutView.deactivate(); lanView.deactivate(); runtimePanel?.setActive?.(false); wslRuntimePanel.setActive(false); }
   if (previous === 'chat' && name !== 'chat') slashMenu.close();
   if (name === 'usage') statsView.activate();
   if (name === 'account') { accountView.activate(); accountLoginPanel.activate(); }
@@ -1345,7 +1353,7 @@ function renderPendingMutations() {
   }
   for(const marker of records){
     const row=el('div','pending-inline');row.setAttribute('role','status');
-    const status=el('span','pending-inline-status','正在同步消息状态…');
+    const status=el('span','pending-inline-status',marker.status==='pending'?'已提交，等待回执。':'发送结果待确认。');
     const failure=pendingReconcileErrors.get(marker.requestId);if(failure)status.title=failure;
     row.append(status);
     const view=el('button','subtle','查看原对话');view.type='button';view.disabled=!state.connected||state.sending;view.addEventListener('click',()=>inspectRelatedRequest(marker).catch(e=>notice(e.message,true)));row.append(view);
@@ -1976,11 +1984,11 @@ function applyThreadSessions(params) {
   updateControls(); renderThreads();watchExternalTurn();drainAll();
 }
 async function syncStatus() {
-  const updateRevision=desktopAbout.revision;
+  const updateRevision=desktopAbout.revision,nodeRevision=nodeRuntimePanel.revision;
   const status = await api('/api/status'); applyAccessMode(state.lan || status.access === 'lan'); state.cliVersion = typeof status.version==='string'&&status.version ? boundedText(status.version,300) : null; state.desktop = status.desktop === true; state.canSyncNativeTheme = status.canSyncNativeTheme ?? state.desktop; state.canImportSkill = status.canImportSkill === true; state.runtimeTarget=status.runtimeTarget==='wsl'?'wsl':'native';applyRuntimeTarget(); if($('version-info'))$('version-info').textContent=state.cliVersion||'未知'; document.body.classList.toggle('native-desktop',state.desktop); $('runtime-close-info').textContent='停止服务会中断正在运行的本应用任务。'; $('reopen-info').textContent=state.desktop?'重新打开窗口可查看对话历史。':status.reopenAvailable===true?'可通过启动器重新打开本地界面。':status.reopenAvailable===false?'关闭后可能需要重新运行启动器。':''; if(!state.desktop&&status.reopenError)$('reopen-info').textContent+=' '+boundedText(status.reopenError,800); if(state.serverInstance !== (status.serverInstance || null)){resetContext();sessionControls.reset();deactivatePendingReconciler();historyCaps.unsupported.clear();pluginPanel.reset();configPanel.reset();resetUsage();resetRuntimePanel();dshLive.reset();if(state.serverInstance)remoteReset({statusMessage:'本地服务已切换。',pairMessage:'服务已切换，旧配对码已隐藏。',devicesMessage:'刷新后可查看当前服务的设备。'});}state.serverInstance = status.serverInstance || null; state.demo = !!status.demo; setConnected(status.connected, status.demo ? '演示模式 · 不调用模型' : undefined); if(state.desktop){await loadDesktopState();preferencesView.syncHostTheme();} preferencesView.offerFirstTheme(); $('mode-info').textContent = status.demo ? '演示模式，不消耗额度' : '本地 Codex app-server';
   // Replace with the server's current set; unchanged instances keep their card and draft.
   if(aboutView===mobileAbout)mobileAbout.setHostVersion(status.appVersion);
-  if(status.nodeUpdate&&aboutView===desktopAbout)updateNodeRuntime(status.nodeUpdate);
+  if(aboutView===desktopAbout&&nodeRuntimePanel.revision===nodeRevision&&!nodeRuntimePanel.checking)updateNodeRuntime(status.nodeUpdate);
   if(status.appUpdate&&aboutView===desktopAbout&&desktopAbout.revision===updateRevision)applyAutomaticUpdate(status.appUpdate);
   applyThreadSessions(status.threadSessions); const pending = new Map(); for (const request of status.pendingRequests || []) if (validRequestId(request?.id)) { const key = requestKey(request.id), known = state.requests.get(key); pending.set(key, known && known.bridgeRequestToken === request.bridgeRequestToken ? known : request); } state.requests = pending; renderRequests();
   if (status.demo) notice('当前是演示模式：仅测试界面和协议，不会调用真实模型。'); engineOnboarding.start(); return status;
@@ -2189,11 +2197,12 @@ function selectSettingsSection(section = 'general') {
   if(section==='account'||section==='usage'){route(section);return;}
   if(section==='lan')section='remote';
   const sections = ['general','engines','dsh','archived','remote','plugins','skills','appearance','notifications','shortcuts','configuration','providers','about','storage'];
-  const page = (['storage','engines'].includes(section) && state.lan) || !sections.includes(section) ? 'general' : section; state.settingsPage = page;
+  const page = (['storage','engines'].includes(section) && state.lan) || !sections.includes(section) ? 'general' : section;
+  if(state.settingsPage!==page)document.querySelector('.settings-content').scrollTop=0;
+  state.settingsPage = page;
   selectRailRoute('settings',page);
   for (const name of sections) $('settings-' + name).classList.toggle('hidden', name !== page);
   for (const item of document.querySelectorAll('[data-settings-section]')) item.classList.toggle('active', item.dataset.settingsSection === section);
-  document.querySelector('.settings-content').scrollTop = 0;
   let ready;
   if (page === 'dsh' && !state.lan) { ready=dshConnectionView.activate(); if(state.runtimeTarget!=='wsl')dshConfigView.activate();else dshConfigView.deactivate(); } else { dshConnectionView.deactivate(); dshConfigView.deactivate(); }
   if (page === 'configuration' && !state.lan) titleSettings.activate();
@@ -2391,6 +2400,7 @@ $('thread-menu').addEventListener('keydown',event=>{if(event.key==='ArrowDown'||
 
 $('refresh-archived').addEventListener('click',()=>loadArchived()); $('more-archived').addEventListener('click',()=>loadArchived(true));
 const preferencesView = createPreferences({ document, window, state, $, el, api, notice, confirm: text => confirm(text), onChange:(preferences,appearance)=>{
+  costCurrency.select(preferences.costCurrency);
   if(state.desktop)desktopCompanion.appearance(preferences.desktopCompanion,appearance,preferences.desktopCompanionSize,preferences.desktopCompanionAlwaysOnTop);
   questionNotifications?.sync(state.requests,{notify:false});
 } });

@@ -70,7 +70,7 @@ export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWi
   showWindowSize();
  }
  async function saveWindow(clear){
-  if(!snapshot||busy||!windowModel.value)return;
+  if(!snapshot||busy||unknown||!windowModel.value)return;
   const model=windowModel.value,size=clear?null:Number(windowSize.value);
   if(!clear&&(!Number.isSafeInteger(size)||size<=0)){windowStatus.textContent='请输入大于零的整数。';windowSize.focus();return;}
   const version=generation;busy=true;sync();windowStatus.textContent='正在保存…';
@@ -108,9 +108,9 @@ export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWi
   for(const control of inputs.values())control.disabled=busy||unknown;
   container.setAttribute('aria-busy',String(busy));
   windowPanel.hidden=!snapshot||!setContextWindow;
-  windowModel.disabled=busy;windowSize.disabled=windowSave.disabled=busy||!windowModel.value;
+  windowModel.disabled=busy||unknown;windowSize.disabled=windowSave.disabled=busy||unknown||!windowModel.value;
   catalogRefresh.disabled=busy;
-  windowClear.disabled=busy||!Object.hasOwn(snapshot?.contextWindows||{},windowModel.value);
+  windowClear.disabled=busy||unknown||!Object.hasOwn(snapshot?.contextWindows||{},windowModel.value);
  }
  function clearPlan(){prepared=null;diff.replaceChildren();}
  function options(control,values,selected,label){
@@ -148,14 +148,18 @@ export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWi
  }
  async function load(message=''){
   if(busy||disposed)return;
-  const version=++generation;busy=true;clearPlan();inputs.clear();snapshot=null;fields.replaceChildren();sync();
+  const version=++generation;busy=true;clearPlan();sync();
   status.textContent='正在读取配置…';
   try{
    const data=await read();if(!current(version))return;
    if(!data?.fields||typeof data.fields!=='object')throw Error();
-   snapshot=data;unknown=false;renderFields();if(setContextWindow){showModels();windowStatus.textContent='';}
+   const fieldsChanged=!snapshot||changes().length||JSON.stringify([snapshot.fields,snapshot.models])!==JSON.stringify([data.fields,data.models]);
+   snapshot=data;unknown=false;if(fieldsChanged)renderFields();if(setContextWindow){showModels();windowStatus.textContent='';}
    status.textContent=message||(inputs.size?'':'当前环境没有可修改的选项。');
-  }catch{if(current(version))status.textContent='配置读取失败，可重新读取。';}
+  }catch{if(current(version)){
+   unknown=true;
+   status.textContent=snapshot?'配置刷新失败，显示上次读取的配置。请重新读取后再修改。':'配置读取失败，可重新读取。';
+  }}
   finally{if(current(version)){busy=false;sync();}}
  }
  async function commit(plan){

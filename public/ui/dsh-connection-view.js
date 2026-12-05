@@ -45,7 +45,7 @@ export function describeConnection(status, result = null) {
     if (runtime.state==='cancelled') return info('warn','已配置 · 启动已取消',source,'重新打开会话后再检查。');
     if (runtime.state==='starting') return info('warn','已配置 · 正在启动',source,waiting);
     if (runtime.state==='notStarted') return info('warn','已配置 · 尚未启动',source,waiting);
-    if (runtime.observation==='listed') return info('idle','已配置 · 待测试',source);
+    if (runtime.observation==='listed') return info('idle','已配置 · 已列出工具目录',source);
     if (runtime.observation==='missing') return info('warn','已配置 · Codex 未报告此桥',source,'重新打开会话后检查；若仍未出现，请核对配置是否生效。');
     return info('warn','已注册，尚未确认连接',`${source}${runtime.observation==='unavailable'?'无法读取 Codex 的 MCP 运行状态。':''} ${waiting}`);
   }
@@ -80,6 +80,7 @@ export function describeConnectionTest(test) {
     listed:'只发现了工具目录，Codex 没有确认连接。',
     missing:'Codex 没有报告此桥的运行状态；重新打开会话后再试。',
     unavailable:'无法读取 Codex 的 MCP 运行状态；重新连接 Codex 后再试。',
+    requestFailed:'无法取得本次连接测试结果，请重新检查连接。',
   };
   return {title:test.outcome==='failed'?'连接测试未通过':'连接测试未能确认',detail:reasons[test.reason]||reasons.unavailable};
 }
@@ -92,11 +93,17 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
   const root = el(document, 'section', 'dshcfg dshconn');
   host.replaceChildren(root);
 
-  async function load(mine = ++generation, reloadCatalog = false) {
+  async function load(mine, reloadCatalog = false) {
     busy = true; render();
     try { const next = await api('/api/dsh/connection/status', mode ? { mode } : {}); if (mine !== generation) return; if(next.modelStatusAvailable&&!next.modelDefaults&&status?.modelDefaults) next.modelDefaults=status.modelDefaults; status = next; if(next.modelStatusAvailable&&(!next.modelDefaults||reloadCatalog)) void refreshModels(reloadCatalog); }
     catch (error) { if (mine !== generation) return; status = null; message = { text: `无法读取连接状态：${error.message}`, error: true }; }
     finally { if (mine === generation) { busy = false; render(); } }
+  }
+  async function checkConnection(reloadCatalog = false) {
+    const mine = ++generation;
+    testing = false; testResult = null;
+    await load(mine, reloadCatalog);
+    await testConnection(mine);
   }
   async function refreshModels(full = false) {
     if (!active || !status || (!status.modelDefaults&&!status.modelStatusAvailable)) return;
@@ -132,8 +139,9 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     try {
       const plan = await api('/api/dsh/connection/plan', { ...(mode ? { mode } : {}), ...(executablePath && !status?.dsh?.installed ? { executablePath } : {}) });
       planned = true;
-      result = await api('/api/dsh/connection/connect', { planId: plan.planId, confirmed: true });
+      const next = await api('/api/dsh/connection/connect', { planId: plan.planId, confirmed: true });
       if (mine !== generation) return;
+      result = next;
       message = { text: result.warning || (result.reload?.queued ? '已注册，MCP 刷新已排队；正在等待 Codex 报告实际连接状态。' : '已注册。'), error: !!result.warning };
       onChange();
     } catch (error) {
@@ -142,28 +150,26 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
       message = { text: unknown ? `未收到连接结果：${error.message}。已重新读取连接状态。` : error.code === 'MCP_ALREADY_CONFIGURED' ? `${error.message}。现有配置可继续使用。` : error.message, error: true };
     } finally {
       connecting = false;
-      if (mine === generation) { busy = false; await load(mine); follow(mine); }
+      if (mine === generation) { busy = false; await load(mine); await follow(mine); await testConnection(mine); }
+      else if (active) await checkConnection();
     }
   }
 
-  async function testConnection() {
-    if (!active || busy || testing || connecting || savingModel || !status || status.selectionRequired) return;
+  async function testConnection(mine) {
+    if (!active || mine !== generation || !['bundled','external'].includes(status?.registration?.state)) return;
+    if (status.runtime?.state && status.runtime.state !== 'connected') return;
     testing = true;
-    testResult = null;
-    const mine = ++generation;
-    const focus = document.activeElement?.classList?.contains('dshconn-test');
-    render();
+    renderConnection();
     try {
       const next = await api('/api/dsh/connection/testConnection', mode ? {mode} : {});
       if (mine !== generation || !active) return;
       testResult = next;
     } catch {
-      if (mine === generation && active) testResult = {outcome:'inconclusive',reason:'unavailable'};
+      if (mine === generation && active) testResult = {outcome:'inconclusive',reason:'requestFailed'};
     } finally {
       if (mine === generation && active) {
         testing = false;
-        render();
-        if(focus)root.querySelector('.dshconn-test')?.focus();
+        renderConnection();
       }
     }
   }
@@ -174,17 +180,21 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     const heading=el(document,'h2','section-title card-title');
     heading.append(icon(document,'plug'),document.createTextNode('DSH MCP 连接'));
     titles.append(heading);
-    const reload = refreshButton(document,'重新检查连接'); reload.disabled = busy || testing;
-    reload.addEventListener('click', () => { if (savingModel || testing) return; testResult=null; message = { text: '', error: false }; load(undefined, true); });
+    const reload = refreshButton(document,'重新检查连接'); reload.disabled = busy || testing || connecting || savingModel;
+    reload.addEventListener('click', () => {
+      if (savingModel || busy || testing || connecting) return;
+      message = {text:'',error:false};
+      void checkConnection(true);
+    });
     head.append(titles, reload);
     return head;
   }
   function modePicker() {
     const field = el(document, 'label', 'field', 'DSH 所在环境');
-    const picker = el(document, 'select');picker.setAttribute('aria-label', 'DSH 所在环境');picker.disabled = busy || connecting || testing;
+    const picker = el(document, 'select');picker.setAttribute('aria-label', 'DSH 所在环境');picker.disabled = connecting || savingModel;
     for(const [value,label] of [['','请选择'],['native-wsl','WSL 原生 DSH'],['windows','Windows DSH']]){const option=el(document,'option','',label);option.value=value;picker.append(option);}
     picker.value=mode||'';
-    picker.addEventListener('change',()=>{if(busy||connecting||testing||savingModel){picker.value=mode||'';return;}mode=picker.value||null;status=null;testResult=null;result=null;pathDraft='';message={text:'',error:false};load();});
+    picker.addEventListener('change',()=>{if(connecting||savingModel){picker.value=mode||'';return;}mode=picker.value||null;status=null;result=null;pathDraft='';message={text:'',error:false};void checkConnection();});
     field.append(picker);
     return field;
   }
@@ -215,6 +225,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     fact('注册', ({ none: '未注册', bundled: `已注册（随包桥 · ${status.registration?.serverName}）`, external: `已有外部配置（${status.registration?.serverName}，已保留）`, otherMode:'已配置另一种环境', unknown: '未知' })[status.registration?.state] || '未知');
     if (result) fact('MCP 刷新', result.reload?.queued ? '已排队' : `未完成：${result.reload?.error?.message || '客户端不支持'}`);
     if (status.registration?.state === 'bundled' || status.registration?.state === 'external') {
+      fact('Codex 报告',describeConnection(status,result).label);
       if(status.runtime?.tools?.subagent===false)fact('缺少工具','启动和等待工具未齐备');
     }
     return list;
@@ -308,7 +319,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     }
     async function save(selection) {
       if (busy || savingModel) return;
-      savingModel = true; updateButtons();
+      savingModel = true; updateButtons(); renderConnection();
       const target = status, currentMode = mode, mine = generation;
       try {
         const next = await api('/api/dsh/connection/saveModel', {...(currentMode ? {mode:currentMode} : {}), selection});
@@ -319,13 +330,14 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
         onModelSaved();
         if (mine === generation && ['DSH_PROVIDER_AMBIGUOUS', 'DSH_MODEL_REQUIRED'].includes(target.dsh?.diagnostic?.code)) {
           message = { text: feedback.textContent, error: false };
-          load();
+          void checkConnection();
         }
       } catch (error) { feedback.className = 'inline-error'; feedback.textContent = error.message; }
       finally {
         savingModel = false; updateButtons();
+        if (active && status === target) renderConnection();
         if (active && status !== target) {
-          if (mine !== generation && mode === currentMode) load();
+          if (mine !== generation && mode === currentMode) void checkConnection();
           else render();
         }
         if (catalogRefreshPending) refreshModels();
@@ -340,18 +352,18 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     reset.addEventListener('click', () => save(null));
     row.append(submit, reset); form.append(row); panel.append(form,feedback); fillOptions(); return panel;
   }
-  function render() {
+  function connectionCard() {
     const connection=el(document,'section','settings-card dsh-connection-card');
     connection.append(header());
-    root.replaceChildren(connection);
     if(context==='wsl'||status?.selectionRequired||mode)connection.append(modePicker());
     if(mode==='windows'&&(context==='wsl'||status?.mode==='windows'))connection.append(el(document,'p','runtime-blocked','WSL 调用 Windows DSH 仅支持 Windows 盘项目（例如 /mnt/c/...）。Linux /home 等原生目录不可用；请改用 WSL 原生 DSH，或选择 Windows 盘项目。'));
-    if (!status) { connection.append(el(document, 'p', 'empty-line', busy ? '正在检查…' : '尚未检查')); appendMessage(connection); return; }
-    if(status.selectionRequired){connection.append(el(document,'p','fine',describeConnection(status).detail));appendMessage(connection);return;}
+    if (!status) { if(busy || !message.error) connection.append(el(document, 'p', 'empty-line', busy ? '正在检查…' : '尚未检查')); appendMessage(connection); return connection; }
+    if(status.selectionRequired){connection.append(el(document,'p','fine',describeConnection(status).detail));appendMessage(connection);return connection;}
     const view = describeConnection(status, result);
     const checked=testResult&&describeConnectionTest(testResult);
     const box = el(document, 'div', 'dshcfg-activation'); box.dataset.tone = checked?({passed:'ok',failed:'fail',inconclusive:'warn'}[testResult.outcome]):view.tone; box.setAttribute('role', 'status');
-    const line = el(document, 'div', 'dshcfg-activation-line'); line.append(el(document, 'span', 'agent-state', checked?.title||view.label));
+    const label = busy ? '正在读取连接状态…' : testing ? '正在测试 DSH 连接…' : checked?.title || view.label;
+    const line = el(document, 'div', 'dshcfg-activation-line'); line.append(el(document, 'span', 'agent-state', label));
     const meta=el(document,'div','dsh-status-meta fine');
     if(status.runtime?.tools)meta.append(el(document,'span','',status.runtime.tools.count+' 项工具'));
     const time=testResult?.checkedAt??status.checkedAt;
@@ -360,29 +372,34 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     box.append(line);
     if(status.runtime?.tools||stamp)box.append(meta);
     if(checked?.detail||view.detail)box.append(el(document,'p','',checked?.detail||view.detail));
-    if(!checked&&view.next)box.append(el(document,'p','dshconn-next',view.next));
+    if(view.next && (!checked || status.runtime?.state==='connected' && view.tone==='warn'))box.append(el(document,'p','dshconn-next',view.next));
     const details=el(document,'details','dshconn-details');
     details.open=factsOpen;
     details.addEventListener('toggle',()=>{if(details.isConnected)factsOpen=details.open;});
     details.append(el(document,'summary','','连接详情'),facts());
-    const probe = el(document,'button','btn small dshconn-test',testing?'正在测试…':'立即测试');
-    probe.type='button';probe.disabled=testing||busy||connecting||savingModel;
-    probe.addEventListener('click',()=>{void testConnection();});
-    if(['bundled','external'].includes(status.registration?.state)&&status.runtime?.state!=='disabled'){
-      probe.classList.add('dshconn-test-actions');
-      line.append(probe);
-    }
     box.append(details);
     connection.append(box);
     for(const limitation of status.limitations||[])connection.append(el(document,'p','runtime-blocked',String(limitation)));
     if (view.action) connection.append(actions(view));
-    if (status.modelDefaults) root.append(modelSettings());
     appendMessage(connection);
+    return connection;
   }
+  function render() {
+    root.replaceChildren(connectionCard());
+    if (status?.modelDefaults) root.append(modelSettings());
+  }
+  function renderConnection() { root.firstElementChild.replaceWith(connectionCard()); }
   function appendMessage(connection) { if (!message.text) return; const p = el(document, 'p', message.error ? 'inline-error' : 'fine', message.text); p.setAttribute('role', 'status'); connection.append(p); }
   render();
   return {
-    activate() { active = true; testing=false; testResult=null; if(context!==runtimeTarget()){context=runtimeTarget();mode=null;status=null;result=null;pathDraft='';} message = { text: '', error: false }; return load(); },
+    activate() {
+      const target = runtimeTarget();
+      if (active && context === target) return;
+      active = true;
+      message = {text:'',error:false};
+      if (context !== target) { context=target; mode=null; status=null; result=null; pathDraft=''; }
+      return checkConnection();
+    },
     refreshModels,
     // Leaving the page stops follow-ups; an in-flight connect still finishes server-side and is re-read on return.
     deactivate() { active = false; testing=false; testResult=null; generation++; catalogGeneration++; catalogRefreshPending = false; busy = connecting; },

@@ -11,6 +11,8 @@ select:not([multiple]):is(:not([size]),[size="0"],[size="1"]) {
   -webkit-tap-highlight-color:transparent;
 }
 select:disabled { opacity:.55; cursor:not-allowed; }
+select optgroup { font-weight:600; }
+select optgroup option { font-weight:400; }
 @media (hover:hover) {
   select:not(:disabled):hover { border-color:var(--secondary); }
 }
@@ -75,7 +77,7 @@ select:disabled { opacity:.55; cursor:not-allowed; }
 .app-select-list[data-keyboard] [data-active] { outline:2px solid var(--focus); outline-offset:-2px; }
 @media(hover:hover) { .app-select-list [role="option"]:not([aria-disabled="true"]):hover { background:var(--selected); } }
 .app-select-list [aria-disabled="true"], .app-select-group { color:var(--muted); }
-.app-select-group { padding:5px 10px; font-size:.8125rem; }
+.app-select-group { padding:5px 10px; font-size:.8125rem; font-weight:600; }
 @media(pointer:coarse) { .app-select-list [role="option"] { min-height:44px; } }
 @media(prefers-reduced-motion:no-preference) {
   :root:not([data-reduced-motion="true"]) select::picker-icon { transition:transform 120ms ease; }

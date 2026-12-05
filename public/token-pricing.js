@@ -46,7 +46,8 @@ export function estimateTokenCost(usage,pricing){
  const parts=combined?[['inputIncludingCacheWrite',input-cached,pricing.input]]:[['input',validInput?input-cached-written:null,price(pricing.input)],['cacheWrite',validInput?written:null,price(pricing.cacheWrite)]];
  parts.push(['cacheRead',validCached?cached:null,price(pricing.cacheRead)],['output',separateReasoning?(validOutput?output-reasoning:null):output,price(pricing.output)]);
  if(separateReasoning)parts.push(['reasoning',validOutput?reasoning:null,price(pricing.reasoning)]);
- const components=parts.map(([kind,count,rate])=>({kind,tokens:count,usd:count===0?0:count!==null&&rate!==null?count*rate/1e6:null,pricePerMillion:rate}));
+ const includedRequest=pricing.matchedBy==='subscription-auto-review' && tokens(usage.totalTokens)!==null;
+ const components=parts.map(([kind,count,rate])=>({kind,tokens:count,usd:count===0||includedRequest&&rate===0?0:count!==null&&rate!==null?count*rate/1e6:null,pricePerMillion:rate}));
  const sum=components.reduce((n,x)=>n+(x.usd??0),0);
  const complete=!pricing.unsupportedReason&&components.every(x=>x.usd!==null&&Number.isFinite(x.usd))&&Number.isFinite(sum);
  // Expose a subtotal separately; never turn an unknown counter or price into 0.

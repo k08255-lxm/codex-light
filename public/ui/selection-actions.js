@@ -1,7 +1,8 @@
 import {icon} from '../icons.js';
 import {encodeAnnotationMessage,readAnnotationMessage} from './annotation-records.js';
+import {copyMessageSelection,enableLinkSelection,messageRanges,readMessageSelection} from './message-selection.js';
 
-const ownerSelector='[data-selection-source], #messages .message-text';
+const fileOwner='[data-selection-source]';
 const excluded='button, textarea, input, [contenteditable="true"], [aria-hidden="true"]';
 const element=node=>node?.nodeType===1?node:node?.parentElement;
 
@@ -10,8 +11,12 @@ function readSelection(document, threadId) {
   if(!threadId||!selection?.rangeCount||selection.isCollapsed)return null;
   const range=selection.getRangeAt(0);
   const start=element(range.startContainer),end=element(range.endContainer);
-  const owner=start?.closest(ownerSelector);
-  if(!owner||end?.closest(ownerSelector)!==owner||start.closest(excluded)||end.closest(excluded))return null;
+  const owner=start?.closest(fileOwner),endOwner=end?.closest(fileOwner);
+  if(!owner && !endOwner){
+    const ref=readMessageSelection(range);
+    return ref && {...ref,threadId};
+  }
+  if(!owner||endOwner!==owner||start.closest(excluded)||end.closest(excluded))return null;
   const itemId=owner.closest('[data-item-id]')?.dataset.itemId;
   const turnId=owner.closest('[data-turn-id]')?.dataset.turnId;
   const source=owner.dataset.selectionSource;
@@ -38,9 +43,6 @@ function readSelection(document, threadId) {
       // File offsets are columns in the boundary lines, independent of preview paging or hunk layout.
       startOffset=first.offset;endOffset=last.offset+last.text.length;
     }
-  }else{
-    const prefix=range.cloneRange();prefix.selectNodeContents(owner);prefix.setEnd(range.startContainer,range.startOffset);
-    startOffset=prefix.toString().length;endOffset=startOffset+range.toString().length;
   }
   if(!text.trim())return null;
   return {threadId,turnId,itemId,source,startLine,endLine,side,text,startOffset,endOffset,anchor:owner,range:range.cloneRange()};
@@ -87,15 +89,24 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
     node.style.top=Math.max(top+8,Math.min(above>=top+8?above:rect.bottom+7,top+height-box.height-8))+'px';
   }
   function bounds(ref){
+    if(ref.parts?.length>1){
+      for(const part of ref.parts)for(const rect of part.range.getClientRects()){
+        if(rect.bottom>=0&&rect.top<=win.innerHeight)return rect;
+      }
+    }
     if(ref.range && ref.range.startContainer.isConnected){
       const rects=ref.range.getClientRects();
       if(rects.length)return rects[0];
     }
     return ref.anchor?.getBoundingClientRect();
   }
+  function placeEditor(){
+    if(editing)place(editor,bounds(editing)||input.getBoundingClientRect());
+  }
+  const editorResize = new win.ResizeObserver(placeEditor);
   function hideMenu(){menu.remove();current=null;}
   function closeEditor(restore=false){
-    const focus=editing?.anchor,hadMark=!!editing?.id;editing=null;editor.remove();note.value='';
+    const focus=editing?.anchor,hadMark=!!editing?.id;editing=null;editorResize.disconnect();editor.remove();note.value='';
     if(restore&&focus?.isConnected)focus.focus?.({preventScroll:true});
     if(hadMark)schedule();
   }
@@ -114,7 +125,7 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
     cancel.textContent=readOnly?'关闭':'取消';cancel.setAttribute('aria-label',cancel.textContent);
     note.value=ref.note||'';save.disabled=!ref.text.trim()&&!note.value.trim();
     (ref.anchor?.closest('dialog[open]')||document.body).append(editor);
-    const rect=bounds(ref)||input.getBoundingClientRect();place(editor,rect);
+    placeEditor();editorResize.observe(editor);
     (readOnly?cancel:note).focus({preventScroll:true});
     if(ref.id)schedule();
   }
@@ -125,8 +136,8 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
   }
   function put(ref,comment,focus){
     if(!ref||ref.threadId!==getThread()||ref.threadId!==activeThread)return;
-    const {text,source,startLine,endLine,side,turnId,itemId,threadId,startOffset,endOffset}=ref;
-    const entry={id:ref.id||win.crypto.randomUUID(),text,source,startLine,endLine,side,turnId,itemId,threadId,startOffset,endOffset,note:comment};
+    const {text,source,startLine,endLine,side,turnId,itemId,endTurnId,endItemId,threadId,startOffset,endOffset}=ref;
+    const entry={id:ref.id||win.crypto.randomUUID(),text,source,startLine,endLine,side,turnId,itemId,endTurnId,endItemId,threadId,startOffset,endOffset,note:comment};
     const list=refs().slice(),i=list.findIndex(r=>r.id===entry.id);
     if(i<0)list.push(entry);else list[i]=entry;
     if(encodeAnnotationMessage(input.value,list).length>input.maxLength){notice('选文和草稿超过消息长度限制，请缩短后重试。',true);return;}
@@ -159,6 +170,8 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
   }
   function schedule(){win.cancelAnimationFrame(frame);frame=win.requestAnimationFrame(()=>{update();paintMarks();});}
   document.addEventListener('selectionchange',schedule);
+  document.addEventListener('copy',copyMessageSelection);
+  enableLinkSelection(document);
   document.addEventListener('pointerdown',e=>{
     if(menu.contains(e.target)||editor.contains(e.target)||manager.contains(e.target))return;
     if(!tray.contains(e.target))closeManager();
@@ -169,7 +182,7 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
   document.addEventListener('pointercancel',()=>{dragging=false;schedule();});
   document.addEventListener('scroll',e=>{if(!editor.contains(e.target)&&!menu.contains(e.target))schedule();},true);
   win.addEventListener('resize',schedule);
-  win.visualViewport?.addEventListener('resize',()=>{if(editing){const rect=bounds(editing);if(rect)place(editor,rect);}else schedule();});
+  win.visualViewport?.addEventListener('resize',()=>{if(editing)placeEditor();else schedule();});
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&(editing||current)){
       e.preventDefault();e.stopPropagation();
@@ -222,24 +235,6 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
       }
     }
   }
-  function textRange(ref){
-    if(ref.source)return fileRange(ref);
-    if(!ref.itemId||!Number.isInteger(ref.startOffset))return;
-    const owner=document.querySelector('#messages [data-item-id="'+win.CSS.escape(ref.itemId)+'"] .message-text');
-    if(!owner||!owner.getClientRects().length)return;
-    const walker=document.createTreeWalker(owner,win.NodeFilter.SHOW_TEXT),range=document.createRange();
-    const last=ref.endOffset??ref.startOffset+ref.text.length;
-    let offset=0,begun=false;
-    for(let node=walker.nextNode();node;node=walker.nextNode()){
-      const next=offset+node.length;
-      if(!begun&&ref.startOffset<next){range.setStart(node,ref.startOffset-offset);begun=true;}
-      if(begun&&last<=next){
-        range.setEnd(node,last-offset);
-        return range.toString().replace(/\s/g,'')===ref.text.replace(/\s/g,'')?range:null;
-      }
-      offset=next;
-    }
-  }
   function paintMarks(){
     // Changing the DOM under a live selection can dismiss Android's native
     // ActionMode or move a drag handle. Wait until the selection is released.
@@ -249,7 +244,8 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
     const highlights=[],retained=new Set();
     const addMark=(ref,index)=>{
       if(retained.has(ref.id))return;
-      const range=textRange(ref);if(!range)return;
+      const ranges=ref.source?[fileRange(ref)]:messageRanges(document,ref);
+      const range=ranges.at(-1);if(!range)return;
       let mark=marks.get(ref.id);
       if(!mark){
         mark=button('查看注释 '+index,null,()=>{
@@ -266,7 +262,7 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
         mark.dataset.index=String(index);mark.setAttribute('aria-label','查看注释 '+index);
       }
       mark.title=ref.note||ref.text||location(ref);
-      if((editing?.id&&editing.id===ref.id)||document.activeElement===mark||hoveredMark===mark)highlights.push(range);
+      if((editing?.id&&editing.id===ref.id)||document.activeElement===mark||hoveredMark===mark)highlights.push(...ranges);
       const end=range.endContainer,offset=range.endOffset;
       const content=ref.source&&element(end).closest('[data-selection-content]');
       if(!mark.isConnected||content&&!content.contains(mark)){
@@ -308,7 +304,7 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
           closeManager();storeRefs(refs().filter(r=>r.id!==ref.id));
           if(tray.firstElementChild)showManager(tray.firstElementChild);else input.focus({preventScroll:true});
         },true));
-      row.append(el('span','selection-index',String(index+1)+'。'),body,controls);
+      row.append(el('span','selection-index',String(index+1)),body,controls);
       manager.append(row);
     }
     managerAnchor=trigger;trigger.setAttribute('aria-expanded','true');
@@ -334,7 +330,11 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
     paintMarks();
   }
   return {
-    setThread(id){if(id!==activeThread){hide();activeThread=id;sent.clear();render();}},
+    setThread(id){if(id!==activeThread){
+      const selection=document.getSelection();
+      if(activeThread && element(selection?.anchorNode)?.closest('#messages'))selection.removeAllRanges();
+      hide();activeThread=id;sent.clear();render();
+    }},
     reset(){drafts.clear();sent.clear();hide();render();},
     entries:refs,dismiss,get isOpen(){return !!editing||!!current||manager.isConnected;},
     consume(rows){const ids=new Set(rows.map(r=>r.id));storeRefs(refs().filter(r=>!ids.has(r.id)));},
@@ -353,7 +353,7 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
           for(const [i,row] of records.entries()){
             const src=row.source;
             if(!src||(!src.messageId&&!src.path)||src.threadId&&src.threadId!==activeThread)continue;
-            history.set(row.id,{id:row.id,itemId:src.messageId,turnId:src.turnId,source:src.path,startLine:src.startLine,endLine:src.endLine,side:src.side,
+            history.set(row.id,{id:row.id,itemId:src.messageId,turnId:src.turnId,endItemId:src.endMessageId,endTurnId:src.endTurnId,source:src.path,startLine:src.startLine,endLine:src.endLine,side:src.side,
               text:row.text,note:row.annotation,threadId:activeThread,startOffset:src.startOffset,endOffset:src.endOffset,index:i+1,sent:true});
           }
         }

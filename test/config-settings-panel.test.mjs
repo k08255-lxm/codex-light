@@ -28,6 +28,26 @@ test('per-model window controls display, save and clear the chosen model indepen
 });
 function setup(overrides={}){const root=new El('div',doc),calls=[];const panel=mountConfigSettingsPanel(root,{clock:()=>0,read:async()=>{calls.push(['read']);return view();},plan:async edits=>{calls.push(['plan',edits]);return {planId:'p',expiresAt:120000,diff:[{key:'model',from:'old',to:'new',source:'用户层'}],warnings:['安全警告']};},apply:async p=>{calls.push(['apply',p]);return {outcome:'succeeded',status:'okOverridden'};},...overrides});return {root,panel,calls};}
 async function prepare(x){await x.panel.activate();const select=all(x.root).find(n=>n.tag==='select');select.value='new';select.listeners.change();await button(x.root,'保存更改').listeners.click();}
+test('rereading keeps the form in place and a failed read leaves its previous values read-only',async()=>{
+ let read=()=>view();
+ const x=setup({read:()=>read()});
+ await x.panel.activate();
+ const select=all(x.root).find(n=>n.tag==='select');
+ let rejectRead;
+ read=()=>new Promise((_,reject)=>{rejectRead=reject;});
+ const pending=x.panel.activate();
+ assert.ok(all(x.root).includes(select));
+ assert.equal(select.disabled,true);
+ rejectRead(Error('offline'));
+ await pending;
+ assert.match(text(x.root),/显示上次读取/);
+ assert.ok(all(x.root).includes(select));
+ assert.equal(select.disabled,true);
+ read=()=>view();
+ await x.panel.activate();
+ assert.ok(all(x.root).includes(select));
+ assert.equal(select.disabled,false);
+});
 test('entry refreshes configuration and preserves a dirty draft',async()=>{const x=setup();await x.panel.activate();await x.panel.activate();assert.equal(x.calls.length,2);const select=all(x.root).find(n=>n.tag==='select');select.value='new';select.listeners.change();await x.panel.activate();assert.equal(x.calls.length,2);assert.equal(select.value,'new');assert.match(text(x.root),/保留尚未提交/);});
 test('save with a permission warning asks once and automatically rereads the confirmed result',async()=>{const x=setup();await prepare(x);assert.match(text(x.root),/安全警告/);assert.equal(x.calls.length,2);await button(x.root,'确认更改').listeners.click();assert.deepEqual(x.calls[2],['apply',{planId:'p',confirmed:true}]);assert.deepEqual(x.calls[3],['read']);assert.match(text(x.root),/更高优先级/);});
 test('ordinary changes save on first click',async()=>{let writes=0;const x=setup({plan:async()=>({planId:'p',expiresAt:100,diff:[],warnings:[]}),apply:async()=>{writes++;return {outcome:'succeeded',status:'ok'};}});await prepare(x);assert.equal(writes,1);assert.match(text(x.root),/已保存/);});

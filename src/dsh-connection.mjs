@@ -180,7 +180,7 @@ export class DshConnectionService {
    return {...base,checkedAt:this.clock(),registration:{state:'unknown',serverName:SERVER},runtime:{state:null},canConnect:false,error:{code:'CODEX_CONFIG_UNAVAILABLE',message:'无法读取 Codex MCP 配置'}};
   }
  }
- // Only a user-triggered test invokes dsh_list through the app-server's read-only session.
+ // Page entry and manual rechecks share one in-flight read-only probe per environment.
  testConnection(input={}){
   strict(input,['mode']);
   const bundle=this.selectBundle(input.mode);

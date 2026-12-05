@@ -43,7 +43,7 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
   };
   let threadId = null, model = null, provider = null, turnId = null, baseline = null, snapshot = null, blocked = false, identityBlocked = false, metadataSeen = false;
   let ownSubagent=false,subagentRootTime=null,awaitingOwnerSettings=false,settingsModel=null;
-  let childFile=false,guardianParent=null,invalidReceipt=false,pendingResponse=null;
+  let childFile=false,guardianParent=null,accountScoped=false,invalidReceipt=false,pendingResponse=null;
   let firstResponseRecord=Infinity;
   const compactedResponses=new Set();
   const scopedReceipts=new Map();
@@ -96,6 +96,7 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
       const id = uuid(payload?.id);
       if(!metadataSeen){
         childFile=Boolean(uuid(payload?.parent_thread_id)||uuid(payload?.source?.subagent?.thread_spawn?.parent_thread_id));
+        accountScoped=payload?.account_scoped===true && !!string(payload.creator_account_id);
         if(payload?.source?.subagent?.other==='guardian')guardianParent=uuid(payload.parent_thread_id);
       }
       if (metadataSeen) { diagnose('repeated-session-meta',i+1); blocked = true; identityBlocked = true; }
@@ -167,12 +168,20 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
     if(payload.info==null&&!seen.size&&!baseline)continue;
     if (!total || typeof total !== 'object' || Array.isArray(total)) { diagnose('missing-cumulative-total',i+1);if(turnId)coverageGaps.add(turnId); baseline = null; continue; }
     const current = usageCounters(total), timestamp = string(row.timestamp);
+    const limits=payload.rate_limits;
+    const subscriptionPlan=accountScoped && limits?.limit_id==='codex' &&
+      [limits.primary,limits.secondary].some(window=>number(window?.window_minutes)>0 && Number.isFinite(window.used_percent)) &&
+      typeof limits.plan_type==='string' && /^[a-z][a-z0-9_]{0,63}$/.test(limits.plan_type) && limits.plan_type!=='unknown'
+      ?limits.plan_type:null;
     // The live counter omits compaction, so its endpoint can differ from the
     // response ledger for every subsequent request. Pair only the matching
     // adjacent notification, using its own turn and all reported counters.
     if(pendingResponse && pendingResponse.turnId===turnId && current.totalTokens!==null &&
         JSON.stringify(pendingResponse.tokens)===JSON.stringify(usageCounters(payload.info?.last_token_usage))){
       pendingResponse.liveEndTokens=current.totalTokens;
+      // Only the owning account-scoped response paired to its Codex quota
+      // notification supplies subscription evidence for a native provider alias.
+      if(subscriptionPlan && pendingResponse.model==='codex-auto-review')pendingResponse.codexPlan=subscriptionPlan;
     }
     pendingResponse=null;
     if(declaredVersion==='0.157.1'&&!Object.hasOwn(total,'cache_write_input_tokens'))diagnose('declared-version-cache-write-default',i+1);
@@ -194,7 +203,7 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
     let confirmed=null;
     if(!blocked){
       const receipt=requestReceipt({threadId,turnId,endTokens:current.totalTokens,timestamp,
-        tokens:usageCounters(payload.info?.last_token_usage),model:turns.get(turnId)?.model||model,provider,serviceTier});
+        tokens:usageCounters(payload.info?.last_token_usage),model:turns.get(turnId)?.model||model,provider,serviceTier,codexPlan:subscriptionPlan});
       if(receipt && (!baseline || receipt.tokens.totalTokens<=current.totalTokens-baseline.totalTokens)){requests.push(receipt);confirmed=receipt;}
     }
     // A fully observed first request can anchor zero only with an explicit turn start
@@ -206,7 +215,8 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
     if (!baseline) {
       diagnose('initial-baseline-unattributed',i+1);if(turnId)coverageGaps.add(turnId);
       if(confirmed)increments.push({record:i+1,timestamp,turnId,model:confirmed.model,provider,serviceTier,
-        endTokens:confirmed.endTokens,tokens:confirmed.tokens,modelAttribution:confirmed.model?'observed-context':'unknown',kind:'observed-last-request'});
+        endTokens:confirmed.endTokens,tokens:confirmed.tokens,...(confirmed.codexPlan&&{codexPlan:confirmed.codexPlan}),
+        modelAttribution:confirmed.model?'observed-context':'unknown',kind:'observed-last-request'});
       baseline = current; continue;
     }
     const decreasing = Object.keys(fields).some(key => current[key] !== null && baseline[key] !== null && current[key] < baseline[key]);
@@ -218,7 +228,7 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
         const turnModel=turnId?turns.get(turnId)?.model||null:model;
         const parts=meteredParts(difference,confirmed,serviceTier);
         for(const part of parts)increments.push({record:i+1,timestamp,model:turnModel,provider,turnId,...part,
-          ...(confirmed && part===parts.at(-1)?{endTokens:confirmed.endTokens}:{}),
+          ...(confirmed && part===parts.at(-1)?{endTokens:confirmed.endTokens,...(confirmed.codexPlan&&{codexPlan:confirmed.codexPlan})}:{}),
           modelAttribution:turnModel === null ? 'unknown' : 'observed-context',kind:'observed-cumulative-difference'});
         if (!turnModel) diagnose('model-unknown',i+1);
       }

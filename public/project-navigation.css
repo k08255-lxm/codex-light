@@ -77,6 +77,16 @@
 }
 .project-navigation .project-group.selected .project-group-select { color: var(--text); }
 .project-navigation .project-group-threads { min-width: 0; padding-inline-start: 32px; }
+@supports (interpolate-size: allow-keywords) {
+  .project-navigation .project-group-threads {
+    interpolate-size:allow-keywords;
+    display:block; block-size:auto; overflow:clip;
+  }
+  .project-group-threads.user-fold {
+    transition:block-size var(--motion-panel) var(--ease-out), opacity var(--motion-feedback) var(--ease-out);
+  }
+  .project-navigation .project-group-threads[hidden] { display:block; block-size:0; opacity:0; }
+}
 .project-navigation .project-thread-row { position: relative; margin-bottom: 2px; min-width: 0; }
 .project-navigation .project-group-thread {
   position: relative;

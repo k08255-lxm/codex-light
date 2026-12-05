@@ -15,12 +15,19 @@ export class MobileTaskRoutes {
     this.changed = changed;
   }
 
-  #set(id, root, parent = null, name = '') {
+  #set(id, root, parent = null, name = '', confirmedUser = false) {
     if (!validTaskId(id)) return;
     const previous = this.#routes.get(id);
     // Spawn evidence remains valid even if an older engine omits its lineage on read.
-    if (root && previous?.root === false) return;
-    parent = validTaskId(parent) ? parent : previous?.parent || null;
+    if (root && previous?.root === false && !confirmedUser) return;
+    parent = root ? null : validTaskId(parent) ? parent : previous?.parent || null;
+    if (parent && parent !== previous?.parent) {
+      const seen = new Set([id]);
+      for (let ancestor=parent; ancestor; ancestor=this.#routes.get(ancestor)?.parent) {
+        if (seen.has(ancestor)) return;
+        seen.add(ancestor);
+      }
+    }
     name = this.#pendingNames.get(id) ?? (name || previous?.name || '');
     this.#pendingNames.delete(id);
     if (previous?.root === root && previous.parent === parent && previous.name === name) return;
@@ -38,7 +45,7 @@ export class MobileTaskRoutes {
     const hidden = parent || subAgent || thread.ephemeral
       || ['subagent', 'guardian_review'].includes(thread.threadSource);
     if (!hidden && !listed && !thread.source && thread.threadSource !== 'user') return;
-    this.#set(thread.id, !hidden, parent, displayName(thread.name));
+    this.#set(thread.id, !hidden, parent, displayName(thread.name), thread.threadSource==='user');
   }
   nameOf(id) { return this.#routes.get(id)?.name || ''; }
 
@@ -59,8 +66,10 @@ export class MobileTaskRoutes {
     if (method === 'thread/name/updated') this.rename(id, Object.hasOwn(params,'threadName') ? params.threadName : params.name);
     if (method !== 'item/started' && method !== 'item/completed') return;
     const item = params.item;
-    if (item?.type === 'subAgentActivity') this.#set(item.agentThreadId, false, params.threadId);
-    if (item?.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') {
+    // An interaction in a child can point back to its parent or to a sibling.
+    if (!validTaskId(params.threadId)) return;
+    if (item?.type === 'subAgentActivity' && item.kind === 'started') this.#set(item.agentThreadId, false, params.threadId);
+    if (item?.type === 'collabAgentToolCall' && item.tool === 'spawnAgent' && (!item.senderThreadId || item.senderThreadId===params.threadId)) {
       for (const id of item.receiverThreadIds || []) this.#set(id, false, params.threadId);
     }
   }

@@ -1,6 +1,24 @@
 import { confirmApp } from './app-confirm-dialog.js';
 import {Terminal} from './vendor/xterm.mjs';
 import {FitAddon} from './vendor/addon-fit.mjs';
+import {safeLink} from './markdown.js';
+
+export function terminalLinkHandler(doc,isDisposed,confirm=confirmApp){
+ const hosts=new Set(doc.querySelector('meta[name="codex-light-trusted-link-hosts"]')?.content.split(' '));
+ return {
+  allowNonHttpProtocols:false,
+  async activate(event,uri){
+   if(!event.isTrusted || isDisposed())return;
+   const href=safeLink(uri);
+   if(!href)return;
+   const url=new URL(href), win=doc.defaultView;
+   // WebView2 applies its native policy to every user-initiated new window.
+   const direct=url.protocol==='https:' && !url.port && hosts.has(url.hostname);
+   if(!win.chrome?.webview && !direct && !await confirm(doc,'打开终端中的外部链接？\n'+href))return;
+   if(!isDisposed())win.open(href,'_blank','noopener,noreferrer');
+  }
+ };
+}
 // Host owns visual layout. api(path,body), subscribe(handler)->unsubscribe are supplied.
 // No web links addon, clipboard bridge, external scripts, or automatically executed input.
 export function mountTerminal({container,status,api,subscribe,cwd}){
@@ -20,7 +38,7 @@ export function mountTerminal({container,status,api,subscribe,cwd}){
   }
   return {background,foreground};
  }
- const terminal=new Terminal({allowProposedApi:false,allowTransparency:false,scrollback:2000,convertEol:false,fontSize:13,fontFamily:'Consolas, monospace',theme:terminalTheme(),disableStdin:true,linkHandler:{allowNonHttpProtocols:false,async activate(event,uri){let url;try{url=new URL(uri);}catch{return;}if(!['https:','http:'].includes(url.protocol)||url.username||url.password)return;const doc=container.ownerDocument;if(!await confirmApp(doc,'打开终端中的外部链接？\n'+url.href))return;if(disposed)return;doc.defaultView.open(url.href,'_blank','noopener,noreferrer');}}});
+ const terminal=new Terminal({allowProposedApi:false,allowTransparency:false,scrollback:2000,convertEol:false,fontSize:13,fontFamily:'Consolas, monospace',theme:terminalTheme(),disableStdin:true,linkHandler:terminalLinkHandler(container.ownerDocument,()=>disposed)});
  const appearanceObserver=new MutationObserver(()=>{terminal.options.theme=terminalTheme();});
  appearanceObserver.observe(container.ownerDocument.documentElement,{attributes:true,attributeFilter:['data-theme','data-visual-style']});
  const fit=new FitAddon();terminal.loadAddon(fit);terminal.open(container);fit.fit();

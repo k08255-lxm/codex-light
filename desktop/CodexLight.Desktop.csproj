@@ -6,7 +6,7 @@
     <UseWPF>true</UseWPF><EnableDefaultPageItems>false</EnableDefaultPageItems>
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
     <AssemblyName>CodexLight</AssemblyName><ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.4.31</Version>
+    <Version>0.4.32</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Product>码舱 CodeCang</Product><Title>码舱 CodeCang</Title>
   </PropertyGroup>
@@ -24,6 +24,7 @@
   </ItemGroup>
   <ItemGroup>
     <Page Include="Companion/CompanionWindow.xaml" />
+    <EmbeddedResource Include="../public/trusted-external-hosts.txt" LogicalName="CodeCang.TrustedExternalHosts" />
     <EmbeddedResource Include="Companion/Art/*.png" LogicalName="CodeCang.Companion.%(Filename).png" />
     <EmbeddedResource Include="Companion/Art/Motion/*.png" LogicalName="CodeCang.Companion.Motion.%(Filename).png" />
     <EmbeddedResource Include="Companion/clips.json;Companion/Motion.ps" LogicalName="CodeCang.Companion.%(Filename)%(Extension)" />

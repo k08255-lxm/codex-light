@@ -20,7 +20,7 @@ try{
   const host=el('div','agent-inspector-content');container.append(host);document.body.append(container);
   const command=(id,text)=>({id,type:'commandExecution',status:'completed',command:text,aggregatedOutput:`output ${text}`});
   const turn=(id,items)=>({id,status:'completed',items});
-  const two=[turn('two-old',[command('first-command','old task command'),{id:'two-first-message',type:'agentMessage',text:'Two-task previous output'}]),turn('two-new',[{id:'two-second-message',type:'agentMessage',text:'Two-task latest output'}])];
+  const two=[turn('two-old',[{id:'before-tool',type:'agentMessage',text:'Before the tool'},command('first-command','old task command'),{id:'two-first-message',type:'agentMessage',text:'Two-task previous output'}]),turn('two-new',[{id:'two-second-message',type:'agentMessage',text:'Two-task latest output'}])];
   const long=Array.from({length:4},(_,n)=>{
    const items=Array.from({length:n===0?125:12},(_,m)=>({id:`long-${n}-text-${m}`,type:'agentMessage',text:n===0?`Historical event ${m}`:`Recent ${n} event ${m}`}));
    return turn(`long-${n}`,items);
@@ -71,6 +71,22 @@ try{
  await panel.locator('[data-turn-id="two-old"] summary').first().click();
  await panel.locator('[data-turn-id="two-old"] details[open]').waitFor();
  await panel.getByText('Two-task previous output',{exact:true}).waitFor();
+ const group=panel.locator('.agent-operation-summary').first();
+ if(await group.evaluate(n=>n.parentElement.open))await group.click();
+ assert.equal(await group.getAttribute('aria-label'),'1 项操作');
+ const native=await group.evaluate(summary=>{
+  const [before,after]=summary.closest('.agent-run').querySelectorAll('.agent-markdown p');
+  getSelection().setBaseAndExtent(before.firstChild,0,after.firstChild,after.firstChild.length);
+  return {text:getSelection().toString(),select:getComputedStyle(summary).userSelect};
+ });
+ assert.equal(native.select,'none');assert.doesNotMatch(native.text,/项操作|old task command/);
+ const copy=page.evaluate(()=>new Promise(resolve=>{
+  document.addEventListener('copy',e=>Object.defineProperty(e,'clipboardData',{value:new DataTransfer()}),{capture:true,once:true});
+  window.addEventListener('copy',e=>{resolve(e.clipboardData.getData('text/plain'));e.preventDefault();},{once:true});
+ }));
+ await page.keyboard.press('Control+c');
+ assert.equal(await copy,'Before the tool\n\nTwo-task previous output');
+ await group.click();assert.ok(await group.evaluate(n=>n.parentElement.open));await group.click();
  console.log('PASS: same native agent shows both tasks immediately, and the first task remains readable and expandable');
  await panel.getByRole('button',{name:'返回子代理列表'}).click();
  await panel.locator('[data-agent-id="long"]').click();

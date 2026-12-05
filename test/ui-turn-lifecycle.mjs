@@ -108,8 +108,27 @@ try {
       client.emit('event',{method:'turn/started',params:{threadId:thread.id,turn:incomplete}});
       return {turn:incomplete};
     };
-    await page.locator('#prompt').fill(firstText);await page.locator('#send').click();
-    await page.locator('#messages .userMessage').filter({hasText:firstText}).waitFor();
+    async function sendWithDelayedReceipt(text,method) {
+      let release;
+      const gate=new Promise(resolve=>{release=resolve;});
+      const matches=request=>request?.method===method&&request.params.input[0]?.text===text;
+      const hold=async route=>{
+        if(matches(route.request().postDataJSON()))await gate;
+        await route.continue();
+      };
+      await page.route('**/api/rpc',hold);
+      try {
+        await page.locator('#prompt').fill(text);
+        await Promise.all([page.waitForRequest(request=>request.url().endsWith('/api/rpc')&&matches(request.postDataJSON())),page.locator('#send').click()]);
+        assert.equal(await page.locator('#send').isDisabled(),true);
+        assert.equal(await page.locator('#send-state').isVisible(),false);
+        assert.equal(await page.locator('#pending-submissions').isVisible(),false);
+      } finally {release();}
+      await page.locator('#messages .userMessage').filter({hasText:text}).waitFor();
+      await page.unroute('**/api/rpc',hold);
+    }
+    await sendWithDelayedReceipt(firstText,'turn/start');
+    await sendWithDelayedReceipt('补充到当前任务','turn/steer');
     await page.locator('#stop').click();await page.locator('#stop').waitFor({state:'hidden'});
     await page.locator('#prompt').fill(nextText);await page.locator('#send').click();
     await page.locator('#messages .userMessage').filter({hasText:nextText}).waitFor();

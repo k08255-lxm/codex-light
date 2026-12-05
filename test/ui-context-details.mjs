@@ -215,6 +215,33 @@ try{
   lastAmount=Number((await pages[0].page.locator('#session-cost-label').textContent()).split('$').at(-1));
  }
  assert.equal(costHistoryReads,readsBeforeLive,'new receipts extend cached historical cost with the popover closed');
+ for(const {page} of pages){
+  const arrived=Promise.withResolvers(),releaseRate=Promise.withResolvers();
+  await page.route('**/api/pricing/exchange-rates',async route=>{
+   arrived.resolve();await releaseRate.promise;
+   await route.fulfill({json:{base:'USD',stale:false,rates:{CNY:{rate:7,date:'2026-12-04'}}}});
+  });
+  await page.locator('#rail-usage').click();
+  const select=page.getByLabel('费用显示币种'),detail=page.getByRole('dialog',{name:'费用明细'});
+  await select.selectOption('CNY');await arrived.promise;
+  const first=page.locator('.cost-trigger').first();
+  await first.filter({hasText:'USD $'}).click();await detail.waitFor();
+  releaseRate.resolve();
+  await detail.locator('.cost-heading').filter({hasText:'CN¥'}).waitFor();
+  assert.match(await detail.innerText(),/Frankfurter.*2026-12-04/);
+  assert.match(await detail.locator('.cost-parts').innerText(),/USD \/ M/);
+  await page.keyboard.press('Escape');
+  await page.locator('.balance-window strong').first().filter({hasText:'CN¥'}).waitFor();
+  await page.locator('#rail-home').click();
+  await page.locator('#session-usage[aria-label*="CN¥"]').click();
+  assert.equal(await page.locator('#session-cost-unit').textContent(),'预估费用（CNY）');
+  assert.match(await page.locator('#session-cost-status').textContent(),/Frankfurter.*2026-12-04/);
+  await page.screenshot({path:path.join(output,`currency-${page.viewportSize().width}.png`)});
+  await page.goto(app.url);await page.locator('#rail-usage').click();
+  await page.waitForFunction(()=>document.querySelector('.stats-currency')?.value==='CNY');
+  await select.selectOption('USD');
+  await first.filter({hasText:'$'}).waitFor();
+ }
  assert.deepEqual(errors,[]);
  console.log('Desktop and 1220×2656 simulated phone: anchored context and speed, historical TTFT, focus, outside dismissal, live updates and reconnection passed.');
 }finally{await browser?.close();await app.close();await rm(dir,{recursive:true,force:true});}
