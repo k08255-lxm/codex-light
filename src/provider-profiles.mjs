@@ -304,7 +304,15 @@ async function atomic(file, data) {
   const handle = await open(temp, 'wx', 0o600);
   try {
     try { await handle.writeFile(data); await handle.sync(); } finally { await handle.close(); }
-    await rename(temp, file);
+    // Windows can temporarily deny replacement while another handle closes.
+    // Retry the atomic rename only; the account refresh has already run.
+    for (let attempt=0;;attempt++) {
+      try { await rename(temp, file); break; }
+      catch (error) {
+        if (process.platform!=='win32' || !['EPERM','EBUSY','EACCES'].includes(error.code) || attempt>=5) throw error;
+        await delay(25 * 2**attempt);
+      }
+    }
   } finally { await unlink(temp).catch(e => { if (e.code !== 'ENOENT') throw e; }); }
 }
 // The Windows pipe / Linux abstract socket is released by the kernel even after
