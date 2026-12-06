@@ -76,8 +76,12 @@ test('the engine choice rules use shared role tokens only, never a fixed colour'
 
 test('engine choice text clears 4.5:1 and the selected frame 3:1 in all six theme combinations', t => {
   // Every value is read from the stylesheet, so the check follows the rules instead of a copy of them.
-  const body = selector => { const match = new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{([^}]*)\\}').exec(sources[0]); assert.ok(match, `${selector} rule is present`); return match[1]; };
-  const property = (rule, name) => { const match = new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*([^;]+)`).exec(rule); return match ? match[1].trim() : null; };
+  const body = selector => {
+    const rules = declarations.filter(rule => rule.selector.split(',').some(part => part.trim() === selector));
+    assert.ok(rules.length, selector + ' rule is present');
+    return Object.assign({}, ...rules.map(rule => rule.props));
+  };
+  const property = (rule,name) => rule[name];
   const optionRule = body('.engine-option');
   const selectedRule = body('.engine-option:has(input:checked)');
   const optionBackground = property(optionRule, 'background');
