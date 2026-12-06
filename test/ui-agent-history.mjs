@@ -40,7 +40,14 @@ try{
    if(input.kind==='status')return {result:{agent_id:'delegated',status:'completed'}};
    if(input.kind==='history'){
     const items=input.before?Array.from({length:70},(_,index)=>({event_id:index+1,seq:index+1,taskTurn:1,type:'assistant/message',text:'DSH older event '+index})):
-      [{event_id:101,seq:101,taskTurn:2,type:'assistant/final',text:'DSH previous task output'},...Array.from({length:70},(_,index)=>({event_id:102+index,seq:102+index,taskTurn:3,type:'assistant/message',text:'DSH latest event '+index}))];
+      [{event_id:91,taskTurn:2,type:'tool/call',summary:{name:'read',path:'src/example.js',callId:'r'}},
+       {event_id:92,taskTurn:2,type:'tool/call',summary:{name:'pwsh',command:'git status',callId:'p'}},
+       {event_id:93,taskTurn:2,type:'tool/result',summary:{callId:'p',status:'failed'}},
+       {event_id:94,taskTurn:2,type:'tool/result',summary:{callId:'r',status:'completed'}},
+       {event_id:95,taskTurn:2,type:'tool/result',summary:{}},
+       {event_id:96,taskTurn:2,type:'tool/call',summary:{name:'edit',callId:'edit-1'}},
+       {event_id:97,taskTurn:2,type:'tool/result',summary:{}},
+       {event_id:101,seq:101,taskTurn:2,type:'assistant/final',text:'DSH previous task output'},...Array.from({length:70},(_,index)=>({event_id:102+index,seq:102+index,taskTurn:3,type:'assistant/message',text:'DSH latest event '+index}))];
     return {threadId:'parent',agentId:'delegated',result:{direction:'backward',agent_id:'delegated',events:items,tail_cursor:171,before_cursor:input.before?null:101,has_older:!input.before}};
    }
    if(input.kind==='events')return {result:{events:[],next_cursor:171,has_more:false}};
@@ -59,7 +66,11 @@ try{
    if(params.cursor&&retry){retry=false;throw new Error('fixture retryable error');}
    const start=params.cursor?Number(params.cursor):0;
    return {data:[...source].reverse().slice(start,start+params.limit),nextCursor:start+params.limit<source.length?String(start+params.limit):null};
-  },readDshTask:async()=>{},el});
+  },readDshTask:async()=>{},readToolDetail:async(parent,agent,event,results)=>{
+    if(event===96&&results.includes(97))return {name:'edit',arguments:{file_path:'public/example.css',old_string:'margin: 0',new_string:'margin: 4px'},status:'completed',output:'Edit applied',resultId:97};
+    if(parent!=='parent'||agent!=='delegated'||event!==91||results.join(',')!=='94')throw Error('unexpected detail query');
+    return {name:'read',arguments:{file_path:'src/example.js',offset:12},status:'completed',output:'Loaded from the DSH tool result',resultId:94};
+  },el});
   window.fixtureHistory=inspection;
   dsh.setContext({threadId:'parent',serverInstance:'fixture',connected:true,visible:true});
   inspection.render();
@@ -101,6 +112,7 @@ try{
  });
  await panel.getByRole('button',{name:'重试加载更早的任务'}).click();
  await panel.getByText('Historical event 124',{exact:true}).waitFor();
+ assert.equal(await panel.locator('.agent-history-controls').count(),0);
  assert.equal(await panel.locator('[data-turn-id="long-0"] .agent-markdown').count(),125);
  const restored=await panel.locator(`[data-item-id="${anchor.itemId}"]`).evaluate(node=>node.getBoundingClientRect().top-node.closest('.inspector-body').getBoundingClientRect().top);
  assert.ok(Math.abs(restored-anchor.offset)<4,`scroll anchor ${anchor.offset} -> ${restored}`);
@@ -109,8 +121,23 @@ try{
  await panel.locator('[data-agent-id="delegated"]').click();
  await panel.getByText('DSH previous task output',{exact:true}).waitFor();
  assert.equal(await panel.locator('.agent-run').count(),2);
- await panel.getByRole('button',{name:'加载更早的任务'}).click();
+ await panel.locator('.agent-operation-summary').click();
+ const operations=panel.locator('.agent-tool-record');
+ assert.equal(await operations.count(),3);
+ assert.match(await operations.nth(0).textContent(),/已读取.*src\/example\.js/);
+ assert.match(await operations.nth(1).textContent(),/git status.*失败/);
+ await operations.nth(0).locator('summary').click();
+ await operations.nth(0).getByText('Loaded from the DSH tool result',{exact:true}).waitFor();
+ assert.match(await operations.nth(0).textContent(),/offset.*12/s);
+ await operations.nth(2).locator('summary').click();
+ await operations.nth(2).getByText(/修改前[\s\S]*margin: 0[\s\S]*修改后[\s\S]*margin: 4px/).last().waitFor();
+ await page.evaluate(()=>window.fixtureHistory.render());
+ assert.ok(await operations.nth(0).evaluate(n=>n.open));
+ assert.ok(await operations.nth(2).evaluate(n=>n.open));
+ assert.equal(await panel.getByRole('button',{name:'加载更早的任务'}).count(),0);
+ await panel.evaluate(node=>{node.scrollTop=0;node.dispatchEvent(new WheelEvent('wheel',{deltaY:-90,bubbles:true}));});
  await panel.getByText('DSH older event 0',{exact:true}).waitFor();
+ assert.equal(await panel.locator('.agent-history-controls').count(),0);
  assert.ok(await panel.locator('.agent-run .agent-markdown').count()>100);
  assert.deepEqual(await panel.locator('.agent-run .agent-run-heading strong').allTextContents(),['任务 1','任务 2','任务 3']);
  assert.ok((await page.evaluate(()=>window.fixtureHistoryCalls)).every(call=>['thread/read','thread/turns/list'].includes(call.method)));

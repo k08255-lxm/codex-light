@@ -46,9 +46,9 @@ export function mountSessionUsage(document,readCost,currency=createCostCurrency(
     const childTokens=get('session-child-tokens');
     showCount(childTokens,childTotal?.totalTokens,incompleteUsage,child?.count===0&&!incompleteUsage?'暂无记录':'—');
     const coverage=[];
-    if (missingChildren) coverage.push('已取得 '+child.measuredCount+' / '+child.count+' 个子代理的用量。');
+    if (missingChildren) coverage.push(child.missingDsh===child.count-child.measuredCount?'DSH 尚未返回累计用量。':'已取得 '+child.measuredCount+' / '+child.count+' 个子代理的用量。');
     if (child?.measuredPartial || incompleteUsage&&!missingChildren&&!child?.discoveryPartial) coverage.push('部分子代理用量尚未完整记录。');
-    if (child?.discoveryPartial) coverage.push('子代理历史尚未查全。');
+    if (child?.discoveryReason) coverage.push(child.discoveryReason);
     if (missingMain && childTotal?.totalTokens!=null) coverage.push('主对话用量尚未取得。');
     get('session-child-status').textContent=coverage.join('');
     get('session-cache-hit').textContent=hit??'—';
@@ -61,13 +61,13 @@ export function mountSessionUsage(document,readCost,currency=createCostCurrency(
     get('session-cost').textContent=cost?.usd==null?'—':(partial?'已知部分 ':'')+amount;
     const caption=cost?.usd==null?'费用 —':(partial?'已知部分 ':'≈')+amount;
     const missingTokens=count!=null&&Number.isSafeInteger(cost?.coveredTokens)?count-cost.coveredTokens:0;
-    const details=[cost?.reason,child?.reason,...coverage];
+    const details=[...new Set([cost?.reason,child?.reason].filter(Boolean))];
     if(missingTokens>0)details.push(missingTokens.toLocaleString('zh-CN')+' 个 token 尚未完整计价。');
     const status=error||(cost?.usd!=null
       ? partial?details.filter(Boolean).join(' ')||'部分请求缺少完整的用量或参考单价。':'按各模型的参考单价估算。'
       : cost?details.filter(Boolean).join(' ')||'暂无可计价的模型用量记录。':'正在读取费用…');
     get('session-cost-label').textContent='· '+caption;
-    get('session-cost-label').title='本次对话预估费用（'+currency.unit+'） · '+[status,currency.note].filter(Boolean).join(' ');
+    get('session-cost-label').title='本次对话预估费用（'+currency.unit+'） · '+[status,...coverage,currency.note].filter(Boolean).join(' ');
     get('session-cost-status').textContent=[status,currency.note].filter(Boolean).join(' ');
     button.setAttribute('aria-label',[get('session-token-label').textContent,hit&&'缓存命中 '+hit,'预估费用 '+(cost?.usd==null?'未知':(partial?'已知部分 ':'')+amount),'查看用量明细'].filter(Boolean).join('，'));
   }

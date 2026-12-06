@@ -2,7 +2,6 @@ import {contextFields} from '../public/context-usage.js';
 import {dshLifecycleEvent,dshToolResultParentThreadId} from '../public/dsh.js';
 import {validTaskId as validId} from './mobile-task-routes.mjs';
 
-const maxChildren=128, maxPages=8;
 const parentOf=thread=>thread?.parentThreadId||thread?.source?.subAgent?.thread_spawn?.parent_thread_id;
 function spawned(parent,item) {
   if(item?.type==='subAgentActivity'&&item.kind==='started')return [item.agentThreadId];
@@ -18,8 +17,8 @@ function dshChild(parent,item,live) {
 // A thread's own context meter and its descendants' independent requests have
 // different meanings. This index carries lineage and exposes additive usage only.
 export class ConversationChildUsage {
-  constructor({rpc,readUsage,onChanged=()=>{},now=Date.now}) {
-    Object.assign(this,{rpc,readUsage,onChanged,now});
+  constructor({rpc,readUsage,readDshOwner,readDshUsage,onChanged=()=>{},now=Date.now}) {
+    Object.assign(this,{rpc,readUsage,readDshOwner,readDshUsage,onChanged,now});
     this.reset();
   }
   reset() {
@@ -84,75 +83,78 @@ export class ConversationChildUsage {
   }
   async discover(root,scans) {
     const current=()=>this.scans===scans;
-    let partial=false;
+    const issues=new Set();
     // Explicit parent metadata also protects against older engines silently
     // ignoring the ancestor filter. Never assign an unfiltered listing to root.
     for(const archived of [false,true]){
       let cursor=null;
-      for(let page=0;page<maxPages&&current();page++){
+      const seen=new Set();
+      while(current()){
         try{
           const result=await this.rpc.call('thread/list',{ancestorThreadId:root,sourceKinds:['subAgent','subAgentThreadSpawn'],modelProviders:[],archived,limit:64,...(cursor&&{cursor})});
-          if(!current())return true;
-          if(!Array.isArray(result?.data)){partial=true;break;}
+          if(!current())return '';
+          if(!Array.isArray(result?.data)){issues.add('引擎未返回子代理目录。');break;}
           for(const thread of result.data)if(validId(parentOf(thread)))this.remember(thread);
           if(!result.nextCursor)break;
-          if(result.nextCursor===cursor||page===maxPages-1){partial=true;break;}
+          if(seen.has(result.nextCursor)){issues.add('子代理目录返回了重复的分页位置。');break;}
+          seen.add(result.nextCursor);
           cursor=result.nextCursor;
-        }catch{partial=true;break;}
+        }catch{issues.add('读取子代理目录失败。');break;}
       }
     }
     // MCP children do not appear in the native index. Persisted spawn items
     // also recover native lineage on older engines. A copied item in a user
     // fork needs independent evidence of the original owner.
-    // Budget a first page for the root and every measured child, with a
-    // bounded allowance for older activity in those conversations.
-    const pageBudget=1+maxChildren+maxPages;
-    let lookups=maxChildren;
     const queue=[],visited=new Set();
     const enqueue=parent=>{
       if(visited.has(parent))return;
-      if(visited.size>=1+maxChildren){partial=true;return;}
       visited.add(parent);queue.push({parent,cursor:null,seenCursors:new Set()});
     };
     enqueue(root);
     for(const child of this.descendants(root))enqueue(child);
-    // Share the page budget across threads. A long main conversation can use
-    // the spare pages after shorter children finish, without starving them.
+    // Round-robin cursors let small child threads finish alongside a long parent.
     for(let index=0;index<queue.length&&current();index++){
-      if(index>=pageBudget){partial=true;break;}
       const {parent,cursor,seenCursors}=queue[index];
       try{
         const result=await this.rpc.call('thread/items/list',{threadId:parent,sortDirection:'desc',limit:64,...(cursor&&{cursor})});
-        if(!current())return true;
-        if(!Array.isArray(result?.data)){partial=true;continue;}
+        if(!current())return '';
+        if(!Array.isArray(result?.data)){issues.add('引擎未返回任务记录。');continue;}
         for(const {item} of result.data){
           const dsh=dshChild(parent,item,false);
           if(dsh)this.addDsh(parent,dsh);
-          else if(item?.tool==='dsh_start'&&dshLifecycleEvent(item)&&!dshToolResultParentThreadId(item.result))partial=true;
+          else if(item?.tool==='dsh_start'&&!dshToolResultParentThreadId(item.result)){
+            const dispatch=dshLifecycleEvent(item);
+            if(dispatch?.kind==='started'&&validId(dispatch.id)&&!this.dsh.has(dispatch.id)){
+              try{
+                const owner=await this.readDshOwner?.(parent,dispatch.id);
+                if(!current())return '';
+                if(owner===parent)this.addDsh(parent,dispatch.id);
+                else if(!owner)issues.add('DSH 未提供这项任务所属的对话。');
+              }catch{issues.add('读取 DSH 任务归属失败。');}
+            }
+          }
           for(const child of spawned(parent,item)){
             if(!validId(child)||visited.has(child))continue;
             if(!this.parents.has(child)&&item.senderThreadId===parent)this.link(parent,child);
             if(!this.parents.has(child)){
-              if(!lookups){partial=true;continue;}
-              lookups--;
               try{
                 const {thread}=await this.rpc.call('thread/read',{threadId:child,includeTurns:false});
-                if(!current())return true;
+                if(!current())return '';
                 if(thread?.id===child)this.remember(thread);
-              }catch{partial=true;continue;}
+              }catch{issues.add('读取子代理所属对话失败。');continue;}
             }
             if(this.parents.get(child)===parent)enqueue(child);
-            else if(!this.parents.has(child))partial=true;
+            else if(!this.parents.has(child))issues.add('引擎未提供子代理所属的对话。');
           }
         }
         if(result.nextCursor){
-          if(seenCursors.has(result.nextCursor)){partial=true;continue;}
+          if(seenCursors.has(result.nextCursor)){issues.add('任务历史返回了重复的分页位置。');continue;}
           seenCursors.add(result.nextCursor);
           queue.push({parent,cursor:result.nextCursor,seenCursors});
         }
-      }catch{partial=true;}
+      }catch{issues.add('读取任务历史失败。');}
     }
-    return partial;
+    return [...issues].join('');
   }
   async read(root) {
     if(!validId(root))throw new TypeError('对话标识无效');
@@ -163,18 +165,20 @@ export class ConversationChildUsage {
       scans.set(root,scan);
       if(scans.size>64)scans.delete(scans.keys().next().value);
     }
-    const discoveryPartial=await scan.promise;
+    const discoveryReason=await scan.promise,discoveryPartial=Boolean(discoveryReason);
     let tokenPartial=discoveryPartial,measuredPartial=false;
     const assertCurrent=()=>{if(scans!==this.scans)throw new Error('计量所属的引擎已切换');};
     assertCurrent();
-    const all=this.descendants(root),children=[...all].slice(0,maxChildren);
-    let dshCount=0;
-    for(const parent of this.dsh.values())if(parent===root||all.has(parent))dshCount++;
-    if(all.size>maxChildren||dshCount)tokenPartial=true;
+    const all=this.descendants(root),children=[...all];
+    const dshAgents=[...this.dsh].filter(([,parent])=>parent===root||all.has(parent));
+    const sources=[...children.map(id=>({id})),...dshAgents.map(([id,parent])=>({id,parent}))];
+    let missingDsh=0;
     let total=null,usd=null,coveredTokens=0,measuredCount=0,costPartial=false;
     const breakdowns=[],reasons=new Set();
-    for(let i=0;i<children.length;i+=3){
-      const batch=await Promise.allSettled(children.slice(i,i+3).map(async id=>{
+    for(let i=0;i<sources.length;i+=3){
+      const group=sources.slice(i,i+3);
+      const batch=await Promise.allSettled(group.map(async({id,parent})=>{
+        if(parent)return this.readDshUsage?.(parent,id);
         let thread=this.descriptions.get(id);
         if(!thread){
           try{
@@ -187,9 +191,9 @@ export class ConversationChildUsage {
         return this.readUsage(thread);
       }));
       assertCurrent();
-      for(const entry of batch){
+      for(const [slot,entry] of batch.entries()){
         const value=entry.status==='fulfilled'&&entry.value;
-        if(!Number.isSafeInteger(value?.total?.totalTokens)){tokenPartial=true;costPartial=true;continue;}
+        if(!Number.isSafeInteger(value?.total?.totalTokens)){if(group[slot].parent)missingDsh++;tokenPartial=true;costPartial=true;continue;}
         measuredCount++;
         const {inputTokens,cachedInputTokens,outputTokens}=value.total;
         breakdowns.push({inputTokens,cachedInputTokens,outputTokens});
@@ -205,8 +209,8 @@ export class ConversationChildUsage {
     tokenPartial ||= measuredPartial;
     // Preserve usable components of mixed records when their strict sum is unknown.
     const mixed=breakdowns.length>1&&['inputTokens','cachedInputTokens','outputTokens'].some(key=>total[key]===null);
-    return {count:all.size+dshCount,measuredCount,total,...(mixed&&{breakdowns}),usd,coveredTokens,
-      ...(reasons.size&&{reason:[...reasons].join('；')}),discoveryPartial,measuredPartial,tokenPartial,partial:tokenPartial||costPartial};
+    return {count:sources.length,missingDsh,measuredCount,total,...(mixed&&{breakdowns}),usd,coveredTokens,
+      ...(reasons.size&&{reason:[...reasons].join('；')}),discoveryPartial,discoveryReason,measuredPartial,tokenPartial,partial:tokenPartial||costPartial};
   }
   descendsFrom(id,root) {
     const seen=new Set();

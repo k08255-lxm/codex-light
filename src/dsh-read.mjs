@@ -2,8 +2,10 @@ import {DshTaskStore,isDshItem,dshToolResultAgentId,dshToolResultParentThreadId,
 import {isAbsoluteWorkingDirectory} from './security.mjs';
 import {DshReaderSession} from './dsh-reader-session.mjs';
 import {DshChangeReader} from './dsh-changes.mjs';
+import {readDshToolDetail} from './dsh-tool-detail.mjs';
+import {dshUsageReceipt} from '../public/dsh.js';
 
-const READ_TOOLS={status:'dsh_status',events:'dsh_events',history:'dsh_events',changes:'dsh_events'};
+const READ_TOOLS={status:'dsh_status',events:'dsh_events',history:'dsh_events',changes:'dsh_events',toolDetail:'dsh_events'};
 const MAX_PENDING=16;
 const MAX_ID=200;
 const MAX_CWD=4096;
@@ -38,6 +40,34 @@ export class DshReadService {
   return !dshResultError(reply) && dshListSnapshot(reply).available;
  }
  isReaderThread(id){return this.reader.isReaderThread(id);}
+ async historyCwd(parent){
+  const generation=this.generation;
+  let cwd=this.bindings.get(parent);
+  if(!cwd){
+   const {thread}=await this.rpc.call('thread/read',{threadId:parent,includeTurns:false});
+   if(thread?.id!==parent||!boundedString(thread.cwd,MAX_CWD)||!isAbsoluteWorkingDirectory(thread.cwd))return null;
+   cwd=thread.cwd;
+  }
+  if(generation!==this.generation)throw new Error(STALE);
+  return cwd;
+ }
+ async usage(parent,agentId){
+  const cwd=await this.historyCwd(parent);
+  if(!cwd)return null;
+  const result=await this.reader.call(cwd,'dsh_status',{agent_id:agentId,include_usage:true});
+  const receipt=dshUsageReceipt(result);
+  return !dshResultError(result)&&dshToolResultAgentId(result)===agentId&&receipt?.parent===parent?receipt:null;
+ }
+ async historicalOwner(parent,agentId){
+  const generation=this.generation,cwd=await this.historyCwd(parent);
+  if(!cwd)return null;
+  const cached=this.provenance.get(agentId);
+  if(cached?.cwd===cwd&&cached.parent)return cached.parent;
+  const reply=await this.reader.call(cwd,'dsh_status',{agent_id:agentId,legacy:true});
+  if(generation!==this.generation)throw new Error(STALE);
+  if(dshResultError(reply)||dshToolResultAgentId(reply)!==agentId)return null;
+  return dshToolResultParentThreadId(reply);
+ }
  _store(threadId){
   let store=this.threads.get(threadId);
   if(!store){store=new DshTaskStore(100);store.reset(threadId);this.threads.set(threadId,store);}
@@ -153,12 +183,13 @@ export class DshReadService {
   this.pending.set(key,operation);return operation;
  }
  async read(input,{verifyCurrentTask=false}={}){
-  strictKeys(input,['threadId','agentId','kind','after','before','taskHistory']);
+  strictKeys(input,input?.kind==='toolDetail'?['threadId','agentId','kind','eventId','resultIds']:['threadId','agentId','kind','after','before','taskHistory']);
   const threadId=requireId(input.threadId,'对话标识');
   const agentId=requireId(input.agentId,'任务标识');
   const kind=input.kind;
   const tool=typeof kind==='string'&&Object.hasOwn(READ_TOOLS,kind)?READ_TOOLS[kind]:null;
   if(!tool)throw new Error('仅允许读取 DSH 状态或事件');
+  if(kind==='toolDetail'&&(!Number.isSafeInteger(input.eventId)||input.eventId<=0||!Array.isArray(input.resultIds)||input.resultIds.length>8||input.resultIds.some(id=>!Number.isSafeInteger(id)||id<=input.eventId)))throw new Error('工具详情事件标识无效');
   const hasAfter=input.after!==undefined;
   if(hasAfter&&kind!=='events')throw new Error('仅事件读取支持分页游标');
   const after=hasAfter?validateCursor(input.after):undefined;
@@ -174,12 +205,18 @@ export class DshReadService {
    ?{agent_id:agentId,legacy:true}
    :kind==='history'?{agent_id:agentId,direction:'backward',limit:80,max_chars:48000,...(before!==undefined?{before}:{})}
    :{agent_id:agentId,include_progress:true,include_tool_events:true,include_descendants:true,limit:100,max_chars:12000,...(hasAfter?{after}:{}),...(input.taskHistory?{include_task_history:true}:{})};
-  const key=JSON.stringify(['read',threadId,agentId,kind,after??null,before??null,!!input.taskHistory]);
+  const key=JSON.stringify(['read',threadId,agentId,kind,after??null,before??null,!!input.taskHistory,input.eventId,input.resultIds]);
   if(this.pending.has(key))return this.pending.get(key);
   if(this.pending.size>=MAX_PENDING)throw new Error('同时查询过多，请等待已有查询结束');
   const cachedProof=this.provenance.get(agentId),proof=cachedProof?.cwd===bindingCwd?cachedProof:null;
   const taskAtRead=verifyCurrentTask?this.threads.get(threadId)?.tasks.get(agentId):null;
-  const request=kind==='changes'
+  const request=kind==='toolDetail'?readDshToolDetail(async(id,cursor)=>{
+    if(generation!==this.generation||this.bindings.get(threadId)!==bindingCwd)throw new Error(STALE);
+    const reply=await this.reader.call(bindingCwd,tool,{agent_id:agentId,event_id:id,include_descendants:true,include_tool_events:true,max_chars:65536,...(cursor?{after:cursor}:{})});
+    const parent=dshToolResultParentThreadId(reply),returned=dshToolResultAgentId(reply);
+    if(parent&&parent!==threadId||returned&&returned!==agentId)throw new Error('DSH 工具详情不属于当前任务');
+    return reply;
+  },input.eventId,input.resultIds):kind==='changes'
    ?this.changes.read(`${threadId}:${agentId}`,agentId,(name,args)=>{
      if(generation!==this.generation||this.bindings.get(threadId)!==bindingCwd)throw new Error(STALE);
      return this.reader.call(bindingCwd,name,args);
@@ -204,7 +241,7 @@ export class DshReadService {
     const toolError=dshResultError(result);if(toolError)throw new Error(toolError);
     const parent=dshToolResultParentThreadId(result),returned=dshToolResultAgentId(result);
     if(parent&&parent!==threadId||returned&&returned!==agentId)throw new Error('DSH 返回了其他对话或任务的历史，已丢弃');
-   }else if(kind!=='changes')this._settle(threadId,generation,tool,argumentsValue,result,{expectedAgentId:agentId});
+   }else if(kind!=='changes'&&kind!=='toolDetail')this._settle(threadId,generation,tool,argumentsValue,result,{expectedAgentId:agentId});
    return {threadId,agentId,tool,result,checkedAt:new Date().toISOString()};
   }).finally(()=>{if(this.pending.get(key)===operation)this.pending.delete(key);});
   this.pending.set(key,operation);return operation;

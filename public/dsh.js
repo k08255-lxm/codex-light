@@ -174,7 +174,7 @@ export function dshResultError(result) {
   return text(content.filter(row => row?.type === 'text').map(row => row.text).join('\n') || failed.message || failed.error || 'DSH 工具返回错误', 4000);
 }
 
-const DETAIL_KEYS = ['name', 'tool', 'command', 'path', 'status', 'exit_code', 'exitCode', 'call_id', 'callId', 'id'];
+const DETAIL_KEYS = ['name', 'tool', 'command', 'path', 'pattern', 'status', 'exit_code', 'exitCode', 'call_id', 'callId', 'id'];
 const scalar = value => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 function pickedDetail(value) {
   const out = {};
@@ -253,6 +253,7 @@ function normalizeEvent(event) {
   const continuation = event.continuation_cursor === undefined || event.continuation_cursor === null ? undefined : event.continuation_cursor;
   if (!eventId && seq === null && !eventText && !summary && !details && !chunk) return null;
   const row = { event_id: eventId, seq, type };
+  if(typeof event.time==='string'&&Number.isFinite(Date.parse(event.time)))row.time=event.time;
   const edit=projectDelegatedEdit(event);
   if(edit?.changes.length)row.changes=edit.changes;
   if(typeof event.success==='boolean')row.success=edit.success;
@@ -387,6 +388,8 @@ export function dshFilterListResult(result, allowedIds) {
   const encoded = JSON.stringify(out);
   return { content: [{ type: 'text', text: encoded }], structuredContent: out };
 }
+export function dshEventPagePayload(result){return resultPayload(result,row=>Array.isArray(row.events));}
+export function dshUsageReceipt(result){return resultPayload(result,row=>row.usage&&typeof row.usage==='object')?.usage;}
 export function dshEventsSnapshot(result, { after = 0, retainChanges = false } = {}) {
   const payload = resultPayload(result, row => Array.isArray(row.events) || row.next_cursor !== undefined || row.nextCursor !== undefined || row.has_more !== undefined);
   if (!payload) return { available: false, agent_id: '', events: [], next_cursor: after ?? 0, has_more: false, final_text: '', final_event_id: null, last_event: '' };

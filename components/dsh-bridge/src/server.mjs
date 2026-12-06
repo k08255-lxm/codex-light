@@ -62,7 +62,11 @@ export function makeServer(manager, {desktop = false, desktopQueue = false} = {}
     if(!manager.get(a.agent_id).external)throw new Error('dsh_send requires an attached external Web session; use dsh_followup for bridge agents');
     return manager.external.send(a.agent_id,a.task,a.mode).then(value=>receipt(value,'send'));
   }));
-  register('dsh_status','Read compact lifecycle status. Use legacy:true only when the complete historical state is required.',{...id,legacy:z.boolean().default(false)},async a=>status(await observe(a.agent_id),{full:a.legacy}),true);
+  register('dsh_status','Read compact lifecycle status. Use include_usage for cumulative model usage receipts, or legacy for the full state.',{...id,legacy:z.boolean().default(false),include_usage:z.boolean().default(false)},async a=>{
+    const result=status(await observe(a.agent_id),{full:a.legacy});
+    if(a.include_usage)result.usage=(await import('./usage.mjs')).readAgentUsage(manager.db,a.agent_id);
+    return result;
+  },true);
   register('dsh_list','List persistent DSH agents, active ones first and then by most recent activity, capped at limit rows and max_chars of text, whichever comes first. The response reports total stored, matched when a filter ran, and how many rows it omitted. Narrow with status, cwd or match (a substring of name or cwd, or an agent_id prefix) to find an older agent instead of raising limit. legacy:true returns the complete per-agent record, which runs several thousand characters per row and so fills the budget in a couple of rows.',{
     limit:z.number().int().min(1).max(200).default(20),
     status:z.enum(['starting','running','interrupting','idle','completed','interrupted','error','context_exhausted','closed']).optional(),

@@ -156,9 +156,11 @@ export function* activityItems(items) {
 }
 
 export function describeItem(item,now=Date.now()) {
-  const done = itemState(item) !== 'running';
+  const done = itemState(item) !== 'running' && item.status !== 'recorded';
   const images = artifactCandidates(item);
   if (images.length && ['imageView','dynamicToolCall','functionCallOutput'].includes(item.type)) return { icon: 'image', verb: done ? '已查看' : '查看', target: `${images.length} 张图像` };
+  if(item.type==='functionCallOutput'&&item.toolResult)return {icon:'info',verb:'工具结果',target:''};
+  if(item.fileTool)return {icon:'edit',verb:(item.status==='completed'?'已':'')+(item.fileTool.write?'写入':'编辑'),target:item.fileTool.path?.split(/[\\/]/).at(-1)||'文件',title:item.fileTool.path};
   const read = Array.isArray(item.commandActions) ? item.commandActions.find(action => action?.type === 'read' && action.path) : null;
   const search=Array.isArray(item.commandActions)?item.commandActions.find(action=>action?.type==='search'):null;
   const listing=Array.isArray(item.commandActions)?item.commandActions.find(action=>action?.type==='listFiles'):null;
@@ -167,7 +169,7 @@ export function describeItem(item,now=Date.now()) {
       if (read) return { icon: 'file', verb: done ? '已读取' : '读取', target: firstLine(read.name || read.path) };
       if(search)return {icon:'search',verb:done?'已搜索':'搜索',target:firstLine(search.query||search.path)};
       if(listing)return {icon:'folder',verb:done?'已查看':'查看',target:firstLine(listing.path||'文件列表')};
-      return { icon: 'terminal', verb: done ? '已运行' : '运行', target: firstLine(item.command), code: true };
+      return { icon: 'terminal', verb: done ? '已运行' : '运行', target: firstLine(item.command || item.commandLabel), code: true };
     case 'fileChange': {
       const change = item.changes?.length === 1 ? item.changes[0] : null;
       const kind = change?.kind?.type || change?.kind;
@@ -215,6 +217,11 @@ function activityDetail(item, artifacts, includeGenerated = false) {
   if(item.error||item.failure)add('错误', item.error || item.failure);
   if (item.type === 'commandExecution') {
     add('', commandHeading(item));
+    if(item.detailArgs){const {command,cmd,...args}=item.detailArgs;add('参数',args);}
+  } else if(item.fileTool){
+    add('文件',item.fileTool.path);
+    add('修改前',item.fileTool.before);add('修改后',item.fileTool.after);
+    add('写入内容',item.fileTool.content);add('结果',item.result);
   } else if (item.type === 'reasoning') {
     const summary=listText(item.summary);
     add('', hasDetailValue(summary)?summary:listText(item.content));
@@ -259,26 +266,46 @@ export function renderCompactionRecord(document,item){
  node.setAttribute('role','status');node.append(icon(document,'archive',{size:14}),el(document,'span','compaction-label'));
  updateCompactionRecord(node,item);return node;
 }
-export function renderActivityRecord(document,item,{artifacts=null}={}){
- const content=activityDetail(item,artifacts,true);
- const info=describeItem(item),state=itemState(item),node=el(document,content.expandable?'details':'div','step agent-tool-record');
- node.dataset.state=state;
- node.dataset.running=String(state==='running');
- const summary=el(document,content.expandable?'summary':'div','step-summary');summary.title=item.command||info.title||info.target||info.verb;
- const symbol=el(document,'span','step-icon');symbol.append(icon(document,info.icon,{size:14}));
- const target=el(document,'span','step-target'+(info.code?' code':''),info.target);
- const status=el(document,'span','step-state',[STATE_TEXT[state],Number.isFinite(item.durationMs)?formatDuration(item.durationMs):''].filter(Boolean).join(' · '));
- summary.append(symbol,el(document,'span','step-verb',info.verb),target);
- if(item.type==='fileChange') {
-  node.classList.add('file-step');
-  const counts=el(document,'span','step-change-stats');summary.append(counts);
-  updateFileStats(counts,item);
+export function renderActivityRecord(document,item,{artifacts=null,loadDetail=null}={}){
+ let content=activityDetail(item,artifacts,true);
+ const expandable=content.expandable||!!loadDetail;
+ const node=el(document,expandable?'details':'div','step agent-tool-record');
+ const summary=el(document,expandable?'summary':'div','step-summary');
+ function drawSummary(){
+  const info=describeItem(item),state=itemState(item);
+  node.dataset.state=state;
+  node.dataset.running=String(state==='running');
+  summary.title=item.command||info.title||info.target||info.verb;
+  summary.replaceChildren();
+  const symbol=el(document,'span','step-icon');symbol.append(icon(document,info.icon,{size:14}));
+  const target=el(document,'span','step-target'+(info.code?' code':''),info.target);
+  const status=el(document,'span','step-state',[STATE_TEXT[state],Number.isFinite(item.durationMs)?formatDuration(item.durationMs):''].filter(Boolean).join(' · '));
+  summary.append(symbol,el(document,'span','step-verb',info.verb),target);
+  if(item.type==='fileChange') {
+   node.classList.add('file-step');
+   const counts=el(document,'span','step-change-stats');summary.append(counts);
+   updateFileStats(counts,item);
+  }
+  summary.append(status);
  }
- summary.append(status);node.append(summary);
- if(!content.expandable)return node;
- node.addEventListener('toggle',()=>{
-  if(!node.open||node.childElementCount>1)return;
+ node.append(summary);drawSummary();
+ if(!expandable)return node;
+ let loading=false;
+ node.addEventListener('toggle',async()=>{
+  if(!node.open||loading||node.childElementCount>1)return;
   const body=el(document,'div','step-detail');
+  if(loadDetail){
+   loading=true;body.textContent='正在读取工具详情…';node.append(body);
+   try{
+    item=await loadDetail();content=activityDetail(item,artifacts,true);
+    drawSummary();body.replaceChildren();loadDetail=null;
+   }catch(error){
+    body.textContent=error.message||'工具详情读取失败';
+    const retry=el(document,'button','btn ghost small','重试');retry.type='button';
+    retry.addEventListener('click',()=>{body.remove();node.dispatchEvent(new Event('toggle'));});
+    body.append(retry);return;
+   }finally{loading=false;}
+  }
   if(content.images.length)body.append(artifacts.strip(content.images));
   if(content.diff)updateFileDetail(node,item.changes[0]);
   if(item.type==='commandExecution'){
@@ -288,6 +315,7 @@ export function renderActivityRecord(document,item,{artifacts=null}={}){
    if(['mcpToolCall','dynamicToolCall','functionCallOutput'].includes(item.type))body.append(createConsoleCode(document,'step-output',content.text));
    else body.append(el(document,'pre','',content.text));
   }
+  if(item.detailNote)body.append(el(document,'p','fine',item.detailNote));
   if(body.childElementCount)node.append(body);
  });
  return node;
@@ -546,7 +574,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
   const usageSource=readTurnUsage?createTurnUsageSource(readTurnUsage):null;
   const userOpen = new Map(); // process key -> boolean chosen by the user
   const agentExpanded = new Map();
-  const agentDetails = new Map();
+  const workChoices = new Map();
   const fileState = new Map(); // Expanded paths survive viewport unmounts.
   const galleryKey = Symbol('completed turn images');
   const longPositions = new Map(); // Reading position survives viewport-only unmounts.
@@ -994,10 +1022,10 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const closeWork = el(document, 'button', 'turn-work-close', '收起本轮过程');
     closeWork.type = 'button'; closeWork.append(icon(document, 'up', {size: 14}));
     work.append(closeWork);
-    summary.addEventListener('click', () => scrollController?.pause(summary));
+    summary.addEventListener('click', () => {workChoices.set(id,!work.open);scrollController?.pause(summary);});
     closeWork.addEventListener('click', () => {
       scrollController?.pause(summary);
-      work.open = false;
+      workChoices.set(id,false);work.open = false;
       summary.focus({preventScroll: true});
       if(!scrollController)summary.scrollIntoView({block: 'nearest'});
     });
@@ -1265,6 +1293,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         const rest = children.filter(child => outside.has(child));
         const insertion = firstUser ? rest.indexOf(firstUser) + 1 : 0;
         if (intermediates.length) {
+          if(!view.work.parentElement)view.work.open=workChoices.get(turn.id)??(agentExpanded.get(turn.id)===true);
           setText(view.workLabel, footer || ('已处理 ' + turn.processCount + ' 步'));
           view.work.dataset.kind = turn.status;
           reconcile(view.workBody, intermediates);
@@ -1346,7 +1375,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const info=describeItem(items.at(-1),now);
     updateOperationSummary(process.summary,process.label.dataset.caption,`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`);
   } }
-  function clear() { timeline?.clear();usageSource?.clear();longPositions.clear(); lastList=[];heights.clear();placeholders.clear(); for(const view of turns.values())releaseTurn(view);turns.clear(); longPositions.clear(); userOpen.clear(); agentExpanded.clear(); agentDetails.clear(); fileState.clear(); runningClocks = []; host.replaceChildren(); artifacts?.clear(); }
+  function clear() { timeline?.clear();usageSource?.clear();longPositions.clear(); lastList=[];heights.clear();placeholders.clear(); for(const view of turns.values())releaseTurn(view);turns.clear(); longPositions.clear(); userOpen.clear(); agentExpanded.clear(); workChoices.clear(); fileState.clear(); runningClocks = []; host.replaceChildren(); artifacts?.clear(); }
   function revealItem(itemId) {
     const turn = lastList.find(row => row.items?.some(item => item.id === itemId));
     if (!turn) return null;

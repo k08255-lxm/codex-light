@@ -9,7 +9,7 @@ import {
 } from './dsh.js';
 
 const DEFAULT_LIST_INTERVAL = 5000;
-const DEFAULT_EVENT_INTERVAL = 3000;
+const DEFAULT_EVENT_INTERVAL = 1500;
 const DEFAULT_MAX_PAGES = 3;
 const DEFAULT_MAX_BACKOFF = 30000;
 const MAX_AGENTS = 100;
@@ -174,7 +174,12 @@ export class DshLiveMonitor {
     const latest=[...new Set(agent.events.map(event=>event.taskTurn).filter(Boolean))].slice(-3);
     const first=latest.length?agent.events.findIndex(event=>event.taskTurn===latest[0]):-1;
     const limit=Math.max(agent.legacyWindow,first<0?0:agent.events.length-first);
-    return agent.events.slice(-limit);
+    const start=Math.max(0,agent.events.length-limit);
+    return agent.events.slice(Math.min(start,agent.pinnedStart??start));
+  }
+  pinVisibleHistory(){
+    const agent=this.agents.get(this.selectedAgentId);
+    if(agent?.historySupported===false)agent.pinnedStart=agent.events.length-this._visibleEvents(agent).length;
   }
 
   async _readHistory(op,before){
@@ -251,7 +256,11 @@ export class DshLiveMonitor {
 
   _scheduleEvents(delay) {
     if (!this.selectedAgentId || !this._actionable()) return;
-    this._schedule('events', delay, () => { void this._pollEvents(); });
+    this._schedule('events', delay, async () => {
+      const id=this.selectedAgentId,selection=this.selectionGeneration,context=this.generation,agent=this.agents.get(id);
+      if(isActiveStatus(agent?.status)&&!agent.hasMore)await this._pollStatus(id);
+      if(context===this.generation&&selection===this.selectionGeneration)void this._pollEvents();
+    });
   }
 
   setContext(next = {}) {
@@ -498,6 +507,7 @@ export class DshLiveMonitor {
       // A new lifecycle round owns a new final display. The event history and cursor stay.
       agent.finalClearedAt = new Date(this.now()).toISOString();
       agent.answer = '';
+      agent.partial_text = '';
       agent.finalText = '';
       agent.finalEventId = null;
     }
@@ -688,7 +698,7 @@ export class DshLiveMonitor {
         } else {
           agent.eventsStopped = false;
           agent.eventEndRound = null;
-          if (this._actionable()) this._scheduleEvents(roundCurrent ? this.eventInterval : 0);
+          if (this._actionable()) this._scheduleEvents(roundCurrent ? (agent.hasMore ? 80 : this.eventInterval) : 0);
         }
         this._emit('events-settled');
         return true;

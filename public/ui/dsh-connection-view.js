@@ -376,12 +376,14 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     const line = el(document, 'div', 'dshcfg-activation-line');
     line.append(el(document,'span',busy||testing?'loading-label':'agent-state',label));
     const meta=el(document,'div','dsh-status-meta fine');
+    const source={external:'外部桥',bundled:'码舱随包桥'}[status.registration?.state];
+    if(source)meta.append(el(document,'span','',source));
     if(status.runtime?.tools)meta.append(el(document,'span','',status.runtime.tools.count+' 项工具'));
     const time=testResult?.checkedAt??status.checkedAt;
     const stamp = Number.isFinite(time) && Math.abs(time)<=8.64e15 ? new Date(time) : null;
     if(stamp){const checkedAt=el(document,'time','fine',busy?'正在复查…':`检查于 ${stamp.toLocaleTimeString()}`);checkedAt.dateTime=stamp.toISOString();checkedAt.title=stamp.toLocaleString();meta.append(checkedAt);}
     box.append(line);
-    if(status.runtime?.tools||stamp)box.append(meta);
+    if(meta.childElementCount)box.append(meta);
     if(checked?.detail||view.detail)box.append(el(document,'p','',checked?.detail||view.detail));
     if(view.next && (!checked || status.runtime?.state==='connected' && view.tone==='warn'))box.append(el(document,'p','dshconn-next',view.next));
     const details=el(document,'details','dshconn-details');

@@ -122,7 +122,8 @@ export function createDshView({ document, state, $, dshLive, dshTasks, api, rpc,
     $('dsh-live-refresh').disabled = !snapshot.actionable;
     $('dsh-live-refresh').title = snapshot.actionable ? '刷新子代理' : snapshot.pauseReason || '自动刷新已暂停';
   }
- const inspector=createAgentInspector({document,state,host:$('dsh-tasks'),dshTasks,dshLive,rpc,readDshTask,el,onAnswerAsync,questionIgnores,artifactFactory,onLocalLink});
+ const readToolDetail=async(threadId,agentId,eventId,resultIds)=>(await api('/api/dsh/read',{threadId,agentId,kind:'toolDetail',eventId,resultIds})).result;
+ const inspector=createAgentInspector({document,state,host:$('dsh-tasks'),dshTasks,dshLive,rpc,readDshTask,readToolDetail,el,onAnswerAsync,questionIgnores,artifactFactory,onLocalLink});
   $('dsh-live-refresh').addEventListener('click',()=>inspector.refresh());
   function renderDshTasks(){renderDshLiveMeta();inspector.render();}
   function openAgent(id,kind){return inspector.open(id,kind);}

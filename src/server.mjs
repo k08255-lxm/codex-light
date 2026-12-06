@@ -2,6 +2,7 @@ import {createStatisticsRecovery} from './statistics-recovery.mjs';
 import {NativeStorageMaintenance} from './native-storage-maintenance.mjs';
 import {StorageOperationReservation} from './storage-operation-reservation.mjs';
 import {DshWakeup} from './dsh-wakeup.mjs';
+import {localDshUsage,priceDshUsage} from './dsh-usage.mjs';
 import {WslNativeDshBridge} from './dsh-wsl-native.mjs';
 import {WslWindowsDshBridge} from './dsh-wsl-windows.mjs';
 import {StorageMaintenance} from './storage-maintenance.mjs';
@@ -503,7 +504,13 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }
  const contextLive=new Map(),contextFiles=new Map(),contextReads=new Map(),timingCache=new Map();
  const contextRoots=wslActive?(wslCandidate?['sessions','archived_sessions'].map(dir=>wslPathToHost(wslCandidate.codexHome+'/'+dir,wslCandidate.distribution)):[]):defaultRolloutRoots();
- const childUsage=new ConversationChildUsage({rpc,onChanged:threadId=>broadcast({method:'bridge/childUsageChanged',params:{threadId}}),
+ const childUsage=new ConversationChildUsage({rpc,readDshOwner:(parent,id)=>dsh.historicalOwner(parent,id),onChanged:threadId=>broadcast({method:'bridge/childUsageChanged',params:{threadId}}),
+  readDshUsage:async(parent,id)=>{
+   const config=await dshConnection.read();
+   if(!config.exists||config.value?.enabled===false)return null;
+   const receipt=await localDshUsage(config.value,parent,id)??await dsh.usage(parent,id);
+   return priceDshUsage(receipt,pricing);
+  },
   readUsage:async thread=>{
    if(thread.path)rememberContext(contextFiles,thread.id,thread.path);
    await readThreadContext(thread.id,true,true);
@@ -1432,7 +1439,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(demo)throw new Error('演示模式不读取真实 DSH 任务');
      if(!rpc.connected)throw new Error('Codex 尚未连接');
      const snapshot=await dsh.read(input);
-     if(input.kind!=='history')broadcast({method:'bridge/dshSnapshot',params:snapshot});json(res,200,snapshot);return;
+     if(input.kind!=='history'&&input.kind!=='toolDetail')broadcast({method:'bridge/dshSnapshot',params:snapshot});json(res,200,snapshot);return;
     }
     if(url.pathname==='/api/respond'){
      if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['id','bridgeRequestToken','result','error'].includes(key))||!validServerRequestId(input.id)||Object.hasOwn(input,'error')===Object.hasOwn(input,'result'))throw new Error('审批响应参数无效');

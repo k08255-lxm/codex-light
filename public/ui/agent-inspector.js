@@ -10,7 +10,7 @@ import {asyncInputDefinition,asyncInputBodyText,createAsyncInputCard,asyncAnswer
 import {captureHistoryAnchor,restoreHistoryAnchor,mountHistoryAutoLoad} from './history-auto-load.js';
 
 // One list, one detail view, one scrolling parent. Reads happen only on opening or refreshing.
-export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,readDshTask,el,onAnswerAsync,questionIgnores,artifactFactory,onLocalLink}){
+export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,readDshTask,readToolDetail,el,onAnswerAsync,questionIgnores,artifactFactory,onLocalLink}){
  const cache=new Map();let selected=null,scope=null,scopeServer=null,listScroll=0,olderRequest=null;
  const partKeys=new WeakMap();
  const asyncInputs=new Map(), inputByNode=new WeakMap();
@@ -18,13 +18,15 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
  let readGeneration=0,activeReads=0,nextRefresh=0;
  const visible=()=>document.visibilityState!=='hidden'&&!host.closest('.hidden');
  const expandedTools=new Set();
+ const toolDetails=new Map();
  const groupOpenChoices=new Map();
  const scroller=host.closest('.inspector-body')||host.parentElement;
- const earlier=el('button','btn subtle agent-history-older','加载更早的任务');earlier.type='button';
+ const earlier=el('button','btn ghost small agent-history-older','加载更早的任务');earlier.type='button';
  const historyStatus=el('p','muted agent-history-status');historyStatus.setAttribute('role','status');
  const historyControls=el('div','agent-history-controls');historyControls.append(earlier,historyStatus);
  const historyLoader=mountHistoryAutoLoad({container:scroller,button:earlier,status:historyStatus,
-  label:'加载更早的任务',endLabel:'已到任务历史开头',getKey:()=>`${scopeServer}:${scope}:${selected}`,
+  label:'加载更早的任务',endLabel:'',getKey:()=>`${scopeServer}:${scope}:${selected}`,
+  shouldFill:()=>scroller.clientHeight>0&&scroller.scrollHeight<=scroller.clientHeight,
   canLoad:()=>state.connected&&visible()&&!!selected&&(selected.startsWith('native:')?
    cache.get(`${scope}:${selected.slice(7)}`)?.history?.hasOlder:
    dshLive.snapshot().selected?.has_older===true),load:loadOlder});
@@ -75,7 +77,16 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
  clockTimer?.unref?.();
  function markdown(text,cwd,threadId=state.thread?.id){const body=el('div','agent-markdown');const directory=cwd||(threadId===state.thread?.id?state.thread?.cwd||state.cwd:'');body.append(renderMarkdown(document,boundedText(text,65536),{cwd:directory,complete:true,...(onLocalLink?{onLocalLink:(ref,node)=>onLocalLink(ref,node,threadId)}:{})}));return body;}
  function toolRecord(item,key,artifacts){
-  const id=`${scope}:${key}`,record=renderActivityRecord(document,item,{artifacts});
+  const id=`${scope}:${key}`,owner=scope,record=renderActivityRecord(document,item,{artifacts,loadDetail:item.detailQuery&&readToolDetail?async()=>{
+   const {agentId,eventId,resultIds}=item.detailQuery;
+   const cacheKey=JSON.stringify([owner,agentId,eventId]);
+   const data=toolDetails.get(cacheKey)??await readToolDetail(owner,agentId,eventId,resultIds);
+   if(data.resultId&&owner===scope){toolDetails.set(cacheKey,data);if(toolDetails.size>64)toolDetails.delete(toolDetails.keys().next().value);}
+   const detail=eventRecord({type:'tool/call'},data,data);
+   if(!data.resultId)detail.detailNote='尚未取得与这次调用对应的结果。';
+   else if(!data.output)detail.detailNote='工具未返回文本输出。';
+   return detail;
+  }:null});
   if(record.tagName!=='DETAILS'){expandedTools.delete(id);return record;}
   record.open=expandedTools.has(id);
   record.firstElementChild.addEventListener('click',()=>{if(record.open)expandedTools.delete(id);else expandedTools.add(id);});
@@ -83,16 +94,23 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   return record;
  }
  function object(value){if(value&&typeof value==='object'&&!Array.isArray(value))return value;if(typeof value==='string'&&value.length<=65536){try{const parsed=JSON.parse(value);return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:null;}catch{}}return null;}
- function eventRecord(event){
-  const data=object(event.details)||object(event.data)||object(event.content)||{};
-  const call=object(data.call)||object(data.tool_call)||data;
+ function eventRecord(event,call,receipt){
   const args=object(call.arguments)||object(call.args)||object(call.input)||{};
   const command=call.command||args.command||args.cmd;
-  const status=call.status||(/error|fail/i.test(event.type)?'failed':/start|running/i.test(event.type)?'inProgress':'completed');
-  const changes=call.changes||args.changes;
+  const name=String(call.name||call.tool||'').toLowerCase();
+  const status=receipt?.status||call.status||(event.type==='tool/call'?'recorded':/error|fail/i.test(event.type)?'failed':/start|running/i.test(event.type)?'inProgress':'completed');
+  const changes=event.changes||call.changes||args.changes;
   if(Array.isArray(changes))return {type:'fileChange',status,changes};
-  if(typeof command==='string')return {type:'commandExecution',status,command,aggregatedOutput:event.text||call.output||'',exitCode:call.exit_code??call.exitCode,durationMs:call.durationMs,commandActions:call.commandActions};
-  return {type:'dynamicToolCall',status,tool:String(call.name||call.tool||event.type||'工具'),arguments:call.arguments||call.args||call.input||event.details,result:event.text||event.summary||''};
+  const path=call.path||args.file_path||args.path,pattern=call.pattern||args.pattern;
+  if(['edit','write','edit_file','write_file'].includes(name))return {type:'dynamicToolCall',status,
+   fileTool:{path,write:name.startsWith('write'),before:args.old_string,after:args.new_string,content:args.content},result:receipt?.output||event.text||''};
+  let actions=call.commandActions;
+  if(name==='read')actions=[{type:'read',path:path||'文件'}];
+  if(name==='grep')actions=[{type:'search',query:pattern||path||'文件内容'}];
+  if(name==='glob')actions=[{type:'listFiles',path:pattern||path||'文件列表'}];
+  if(typeof command==='string'||actions||['pwsh','bash','powershell'].includes(name))return {type:'commandExecution',status,command,commandLabel:name==='pwsh'?'PowerShell':name,detailArgs:call.arguments,aggregatedOutput:receipt?.output||event.text||call.output||'',exitCode:receipt?.exitCode??call.exit_code??call.exitCode,durationMs:call.durationMs,commandActions:actions};
+  if(event.type==='tool/result')return {type:'functionCallOutput',status,output:event.text||event.summary||call.output||'',toolResult:true};
+  return {type:'dynamicToolCall',status,tool:String(call.name||call.tool||event.type||'工具'),arguments:call.arguments||call.args||call.input||event.details,result:receipt?.output||event.text||event.summary||''};
  }
  function heading(row){const head=el('div','agent-row-head'),title=el('strong','agent-row-name',name(row)),life=lifecycle(row);title.title=row.path||row.name||row.id||row.agentId;const status=el('span','agent-state',life.label);status.dataset.tone=life.tone;head.append(title,status,duration(row));return head;}
  function entry(row){const button=el('button','agent-row');button.type='button';button.dataset.agentId=row.id||row.agentId;button.append(agentAvatar(document,row.id||row.agentId));const content=el('span','agent-row-copy');content.append(heading(row),metadata(row));const latest=row.native?row.message||row.prompt:row.progress||row.last_event||row.mcpProgress||row.partial_text||row.answer;if(latest){const line=el('span','agent-row-progress',String(latest).split(/\r?\n/).filter(Boolean).at(-1));line.title=boundedText(latest,1000);content.append(line);}button.append(content,icon(document,'right',{size:14}));button.addEventListener('click',()=>open(row.id||row.agentId,row.native?'native':'dsh'));return button;}
@@ -137,9 +155,10 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   const changed=row.native?(row.lastSeenMs||0)>saved.checkedAt:String(row.updated_at||'')!==saved.observed;
   const starting=saved.waitingForRecord===true;
   const interval=starting?1000:saved.error?15000:5000;
+  const refreshInterval=row.native&&identity(row)===selected?1500:5000;
   if(!force&&saved.checkedAt){
    if(starting||saved.error){if(Date.now()-saved.checkedAt<interval)return;}
-   else if(!changed&&(!active||Date.now()-saved.checkedAt<interval))return;
+   else if(!changed&&(!active||Date.now()-saved.checkedAt<refreshInterval))return;
   }
   saved.queued=true;
   readQueue.push({row,saved,scope,server:scopeServer,generation:readGeneration});
@@ -206,8 +225,12 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
  }
  function hydrate(){
   if(!visible()||!state.connected||scope!==state.thread?.id)return;
-  nextRefresh=Date.now()+5000;
-  for(const row of rows())queueRead(row);
+  const list=rows(),activeNative=selected?.startsWith('native:')&&list.some(row=>identity(row)===selected&&lifecycle(row).tone==='run');
+  nextRefresh=Date.now()+(activeNative?1500:5000);
+  for(const row of list){
+   if(!row.native&&identity(row)===selected&&dshLive.snapshot().actionable)continue;
+   queueRead(row);
+  }
   if([...cache.values()].some(saved=>saved.waitingForRecord))nextRefresh=Date.now()+1000;
  }
  function appendSequence(part,items,key,cwd,running,threadId=null,artifacts=null,history=null){
@@ -219,7 +242,7 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    const groupKey=`${key}:group:${batch[0].id}`,id=`${scope}:${groupKey}`;
    const group=part(groupKey,()=>{
     const node=el('details','agent-operation-group');node.open=expandedTools.has(id);
-    node.addEventListener('toggle',()=>{if(!node.isConnected)return;if(node.open)expandedTools.add(id);else expandedTools.delete(id);});
+    node.addEventListener('toggle',()=>{if(!node.isConnected)return;if(node.open){expandedTools.add(id);if(selected?.startsWith('dsh:'))dshLive.pinVisibleHistory?.();}else expandedTools.delete(id);});
     const summary=el('summary','agent-operation-summary');
     summary.append(el('span',''),el('span','agent-operation-latest'),icon(document,'down',{size:14}));
     node.append(summary,el('div','agent-operation-items'));node.dataset.itemId=groupKey;
@@ -272,6 +295,15 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   }
   flush(true);
  }
+ function taskHeading(label,status,time,id){
+  const head=el('header','agent-run-heading'),title=el('strong','',label);
+  if(id)title.title=id;
+  head.append(title);
+  if(status)head.append(el('span','',status));
+  const started=stamp(time);
+  if(started!==null){const date=new Date(started),node=el('time','',date.toLocaleString());node.dateTime=date.toISOString();head.append(node);}
+  return head;
+ }
  function renderNativeDetail(row,part){
   const saved=cache.get(`${scope}:${row.id}`);
   if(saved?.error)part('native-error',()=>el('p','inline-error',saved.error),saved.error);
@@ -289,9 +321,7 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    const group=part(`turn:${turn.id}`,()=>{const node=el('section','agent-run');node.dataset.turnId=turn.id;return node;});
    renderParts(group,emit=>{
     emit('heading',()=>{
-     const head=el('header','agent-run-heading'),title=el('strong','',turn.id==='unattributed'?'任务记录（未提供轮次）':`任务 ${turn.ordinal||turn.id.slice(0,8)}`);title.title=turn.id;head.append(title,el('span','',({inProgress:'进行中',completed:'已完成',failed:'失败',interrupted:'已停止'})[turn.status]||''));
-     const started=stamp(turn.startedAt);if(started!==null){const time=el('time','',new Date(started).toLocaleString());time.dateTime=new Date(started).toISOString();head.append(time);}
-     return head;
+     return taskHeading(turn.id==='unattributed'?'任务记录':`任务 ${turn.ordinal||turn.id.slice(0,8)}`,({inProgress:'进行中',completed:'已完成',failed:'失败',interrupted:'已停止'})[turn.status],turn.startedAt,turn.id);
     },JSON.stringify([turn.ordinal,turn.status,turn.startedAt]));
     appendSequence(emit,visible,`${row.id}:${turn.id}`,saved.thread.cwd,turn.status==='inProgress',row.id,saved.artifacts,history);
    });
@@ -302,10 +332,39 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   const live=snapshot.selectedAgentId===row.agentId?snapshot.selected:null;
   const finalText=live?.final_text||row.finalText||live?.answer||row.answer||'';
   const events=live?.events?.length?live.events:row.liveEvents||[];
+  const details=events.map(event=>{
+   const data=object(event.details)||object(event.data)||object(event.summary)||object(event.content)||{};
+   return object(data.call)||object(data.tool_call)||data;
+  });
+  // Only explicit call IDs associate results. Older bridges send empty result receipts.
+  const pending=new Map(),receipts=new Map(),consumed=new Set();
+  events.forEach((event,index)=>{
+   const data=details[index],callId=data.callId||data.call_id||event.callId;
+   const key=callId&&JSON.stringify([event.taskTurn??null,event.scope??null,callId]);
+   if(key&&event.type==='tool/call')pending.set(key,index);
+   if(event.type!=='tool/result')return;
+   if(key&&pending.has(key)){
+    receipts.set(pending.get(key),{eventId:Number(event.event_id),status:data.status,exitCode:data.exitCode??data.exit_code,output:event.text||data.output});
+    pending.delete(key);consumed.add(index);
+   }else if(!data.status&&!event.text&&!event.summary&&!Object.keys(data).length)consumed.add(index);
+  });
+  const candidates=new Map(),queries=new Map();
+  for(let index=events.length-1;index>=0;index--){
+   const event=events[index],eventId=Number(event.event_id);
+   if(!Number.isSafeInteger(eventId)||eventId<=0)continue;
+   const key=JSON.stringify([event.taskTurn??null,event.scope??null]);
+   if(event.type==='tool/result'&&!details[index].callId&&!details[index].call_id){
+    candidates.set(key,[eventId,...(candidates.get(key)||[]).slice(0,7)]);
+   }else if(event.type==='tool/call'){
+    const match=receipts.get(index);
+    queries.set(index,{agentId:row.agentId,eventId,resultIds:match?[match.eventId]:candidates.get(key)||[]});
+   }
+  }
   const toItem=(event,index)=>{
    const id=String(event.event_id||event.seq||index);
    if(event.type==='user/message')return {id,type:'userMessage',content:[{type:'text',text:event.text||''}]};
-   if(/tool|command|function|file.?change/i.test(event.type)||event.details||object(event.text)||object(event.summary))return {...eventRecord(event),id};
+   if(event.type.startsWith('assistant/'))return {id,type:'agentMessage',text:event.text||''};
+   if(/tool|command|function|file.?change/i.test(event.type)||event.details||object(event.text)||object(event.summary))return {...eventRecord(event,details[index],receipts.get(index)),id,detailQuery:queries.get(index)};
    return {id,type:'agentMessage',text:event.text||event.summary||''};
   };
   const items=events.map(toItem);
@@ -313,39 +372,48 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   if(prompt&&!events.some(event=>event.type==='user/message'))part('prompt',()=>{const node=markdown(prompt,row.cwd);node.classList.add('agent-user-input');return node;},JSON.stringify([row.cwd,prompt]));
   const groups=[];
   for(const [index,event]of events.entries()){
+   if(consumed.has(index))continue;
    const task=Number.isSafeInteger(event.taskTurn)&&event.taskTurn>0?event.taskTurn:null;
    let group=groups.at(-1);
    if(!group||group.task!==task){
-    group={task,id:task&&!groups.some(value=>value.task===task)?`turn:${task}`:`event:${items[index].id}`,items:[],status:''};groups.push(group);
+    const previous=groups.at(-1);
+    group={task,id:task&&!groups.some(value=>value.task===task)?`turn:${task}`:!previous?'unattributed':`event:${items[index].id}`,items:[],status:''};groups.push(group);
    }
    group.items.push(items[index]);
+   if(event.type==='task/start')group.startedAt=event.time;
    if(event.taskStatus)group.status=event.taskStatus;
   }
   for(const [index,group]of groups.entries()){
    const section=part(`task:${group.id}`,()=>{const node=el('section','agent-run');node.dataset.taskTurn=String(group.task??'unknown');node.dataset.turnId=`dsh:${row.agentId}:${group.id}`;return node;});
    renderParts(section,emit=>{
-    emit('heading',()=>{const head=el('header','agent-run-heading');head.append(el('strong','',group.task?`任务 ${group.task}`:'任务记录（未提供轮次）'));if(group.status)head.append(el('span','',dshStatusLabel({status:group.status})));return head;},group.status);
+    emit('heading',()=>taskHeading(group.task?`任务 ${group.task}`:'任务记录',group.status&&dshStatusLabel({status:group.status}),group.startedAt),JSON.stringify([group.status,group.startedAt]));
     appendSequence(emit,group.items,`${row.agentId}:run:${group.id}`,row.cwd,index===groups.length-1&&lifecycle(row).tone==='run');
    });
   }
   if(finalText&&!items.some(item=>item.type==='agentMessage'&&item.text===finalText))part('result',()=>markdown(finalText,row.cwd),JSON.stringify([row.cwd,finalText]));
-  let progress;
-  if(!events.length&&!finalText){
-   progress=live?.partial_text||row.partial_text||live?.progress||row.progress;
-   if(progress)part('progress',()=>markdown(progress,row.cwd),JSON.stringify([row.cwd,progress]));
+  let progress='';
+  if(lifecycle(row).tone==='run'){
+   const stream=live?.partial_text??row.partial_text??'';
+   // DSH accumulates public text across steps in the current task. Only show its uncommitted tail.
+   const lastEvent=events.at(-1);
+   const spoken=events.filter(event=>event.scope!=='descendant'&&event.taskTurn===lastEvent?.taskTurn&&event.type==='assistant/message'&&event.text);
+   const last=spoken.at(-1)?.text;
+   const offset=last?stream.lastIndexOf(last):-1;
+   progress=offset<0?stream:stream.slice(offset+last.length);
   }
+  if(!progress&&!events.length&&!finalText)progress=live?.progress||row.progress||'';
+  if(progress&&progress!==finalText)part('progress',()=>markdown(progress,row.cwd),JSON.stringify([row.cwd,progress]));
   const errors=new Set([row.error,row.callError,live?.event_error,live?.status_error,state.dshReadErrors.get(`${scope}:${row.agentId}`)].filter(Boolean));
   for(const error of errors)part(`error:${error}`,()=>el('p','inline-error',boundedText(error,2000)));
   const incomplete=live?.has_more||live?.syncing_history;
   if(incomplete)part('incomplete',()=>el('p','muted','正在同步任务事件'));
-  if(live?.history_supported===false)part('history-source',()=>el('p','muted','此 DSH 桥仅支持顺序读取，旧任务正在按记录补齐。'));
   if(!events.length&&!prompt&&!finalText&&!progress&&!errors.size&&!incomplete)part('empty',()=>el('p','muted','尚无内容'));
  }
  function render({older=false}={}){
   const thread=state.thread?.id||null;
   if(scope!==thread||scopeServer!==state.serverInstance){
    scope=thread;scopeServer=state.serverInstance;selected=null;listScroll=0;readGeneration++;nextRefresh=0;historyLoader.reset();
-   readQueue.length=0;for(const saved of cache.values()){saved.artifacts?.clear();saved.imageStore?.clear();}cache.clear();expandedTools.clear();groupOpenChoices.clear();
+   readQueue.length=0;for(const saved of cache.values()){saved.artifacts?.clear();saved.imageStore?.clear();}cache.clear();expandedTools.clear();toolDetails.clear();groupOpenChoices.clear();
   }
   const list=rows(),row=list.find(value=>identity(value)===selected);
   const previousView=host.firstElementChild;
@@ -383,13 +451,13 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    const body=part(`body:${selected}`,()=>el('div','agent-detail-content'));
    renderParts(body,emit=>{
     const hasOlder=row.native?cache.get(`${scope}:${row.id}`)?.history?.hasOlder:dshLive.snapshot().selected?.has_older;
-    if(hasOlder||historyStatus.textContent)emit('history-controls',()=>historyControls);
-    earlier.hidden=!hasOlder;
+    if(hasOlder)emit('history-controls',()=>historyControls);
     emit('metadata',()=>metadata(row),JSON.stringify(agentDisplayMetadata(row)));
     if(row.native)renderNativeDetail(row,emit);else renderDshDetail(row,emit);
    });
   });
   if(anchor)restoreHistoryAnchor(scroller,anchor);else if(follow)scroller.scrollTop=scroller.scrollHeight;
+  if(row)historyLoader.fill();
   if(focusedItem&&!host.contains(focused)){
    const replacement=[...host.querySelectorAll('[data-item-id]')].find(node=>node.dataset.itemId===focusedItem);
    replacement?.querySelector('summary,button')?.focus({preventScroll:true});

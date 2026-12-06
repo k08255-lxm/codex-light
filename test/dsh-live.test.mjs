@@ -80,7 +80,7 @@ test('default browser timers keep the required global receiver and dispose clear
   }
 });
 
-test('list runs every 5s and selected events every 3s only in a visible connected thread', async () => {
+test('list runs every 5s and selected live status and events every 1.5s in a visible connected thread', async () => {
   const h = harness((path, body) => {
     if (path === '/api/dsh/monitor') return listResponse('t1', [{ agent_id: 'a', name: 'A', status: 'running' }]);
     if (body.kind === 'status') return statusResponse('t1', 'a');
@@ -95,11 +95,12 @@ test('list runs every 5s and selected events every 3s only in a visible connecte
   h.monitor.selectAgent('a');
   await h.clock.advance(0);
   assert.equal(h.events().length, 1, 'selection refreshes events immediately');
-  await h.clock.advance(2999);
-  assert.equal(h.events().length, 1, 'events wait three seconds');
+  await h.clock.advance(1499);
+  assert.equal(h.events().length, 1);
   await h.clock.advance(1);
-  assert.equal(h.events().length, 2, 'events poll every three seconds');
-  await h.clock.advance(2000);
+  assert.equal(h.events().length, 2);
+  assert.equal(h.statuses().length, 2);
+  await h.clock.advance(3500);
   assert.equal(h.lists().length, 2, 'list polls every five seconds');
   h.monitor.setContext({ threadId: 't1', connected: false, visible: true, serverInstance: 's1' });
   const stoppedAt = h.calls.length;
@@ -122,7 +123,7 @@ test('events continue numeric/string cursors serially, dedupe repeats, and cap a
   let snapshot = h.monitor.snapshot();
   assert.equal(snapshot.selected.events.length, 3, 'duplicate event is not shown twice');
   assert.equal(snapshot.selected.next_cursor, '12:0:5');
-  await h.clock.advance(3000);
+  await h.clock.advance(1500);
   assert.deepEqual(h.events().map(call => call.body.after), [0, '12:0:3', '12:0:4', '12:0:5']);
   snapshot = h.monitor.snapshot();
   assert.equal(snapshot.selected.syncing_history, false);
@@ -138,8 +139,8 @@ test('more than three pages shows syncing history and continues from the retaine
   await h.open(); h.monitor.selectAgent('a'); await h.clock.advance(0);
   assert.equal(h.events().length, 3, 'one cycle stops after three pages');
   assert.equal(h.monitor.snapshot().selected.syncing_history, true);
-  await h.clock.advance(2999);
-  assert.equal(h.events().length, 3, 'next page waits for the event interval');
+  await h.clock.advance(79);
+  assert.equal(h.events().length, 3, 'yield between history batches');
   await h.clock.advance(1);
   assert.equal(h.events().length, 6, 'the next cycle reads another bounded three pages');
   assert.equal(h.events()[3].body.after, '3', 'cursor continues instead of restarting at zero');
@@ -209,7 +210,7 @@ test('events errors back off and recover on the next scheduled try', async () =>
   const callsAtError = h.events().length;
   await h.clock.advance(2999);
   assert.equal(h.events().length, callsAtError, 'event backoff is longer than its normal interval');
-  await h.clock.advance(3001);
+  await h.clock.advance(1);
   assert.equal(h.events().length, callsAtError + 1);
   assert.equal(h.monitor.snapshot().selected.event_error, null);
   assert.equal(h.monitor.snapshot().selected.events.length, 1);
@@ -300,7 +301,7 @@ test('an event end observed while running is not trusted after a later completed
   await h.open(); h.monitor.selectAgent('a'); await h.clock.advance(0);
   assert.equal(h.monitor.snapshot().selected.events_stopped, false, 'running event end does not stop polling');
   await h.clock.advance(3000);
-  assert.equal(h.events().length, 2, 'running status continues its normal event cadence');
+  assert.equal(h.events().length, 3, 'running status continues its normal event cadence');
   const beforeCompletion = h.events().length;
   completed = true;
   await h.clock.advance(2000);

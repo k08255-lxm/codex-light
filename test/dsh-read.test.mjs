@@ -9,6 +9,27 @@ const client=call=>({connected:true,lifecycle:[],async call(method,params){
  assert.equal(method,'mcpServer/tool/call');assert.equal(params.threadId,'reader-1');return call(method,params);
 }});
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+test('expanded DSH tool details use exact event and call identity, including paged output',async()=>{
+ const events={
+  11:{type:'tool/call',data:{name:'pwsh',callId:'one',arguments:JSON.stringify({command:'git status',env:{PRIVATE:'omitted'}})}},
+  13:{type:'tool/result',data:{message:{toolCallId:'two',content:[{type:'text',text:'different call'}]}}},
+  14:{type:'tool/result',data:{message:{source:{callId:'one'},content:[{type:'text',text:'working tree clean'}],isError:false},meta:{exitCode:0}}}
+ };
+ const s=new DshReadService(client(async(_,{arguments:args})=>{
+  const id=args.event_id;
+  let row={event_id:id,...events[id]};
+  if(id===14){
+   const data=JSON.stringify(row.data);
+   row={event_id:id,type:row.type,data_chunk:args.after?data.slice(20):data.slice(0,20),...(args.after?{}:{continuation_cursor:'14:0:20'})};
+  }
+  return {structuredContent:{events:[row]}};
+ }));
+ s.bindThread({id:'t',cwd});s.observe('t',item('a'));
+ const query={kind:'toolDetail',threadId:'t',agentId:'a',eventId:11,resultIds:[13,14]};
+ assert.deepEqual((await s.read(query)).result,{name:'pwsh',arguments:{command:'git status'},output:'working tree clean',status:'completed',exitCode:0,resultId:14});
+ await assert.rejects(s.read({...query,agentId:'other'}),/尚未观察/);
+ await assert.rejects(s.read({...query,resultIds:[11]}),/事件标识无效/);
+});
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 
 test('bindThread follows the host absolute-path policy and rejects Windows root-relative paths',()=>{

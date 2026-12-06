@@ -95,6 +95,7 @@ body .app{height:calc(100dvh - 38px)}
 .agent-run-heading time{margin-left:auto;font-variant-numeric:tabular-nums}
 .agent-history-controls{display:grid;justify-items:start;gap:6px;margin-bottom:8px}
 .agent-history-status:empty{display:none}
+.agent-history-controls:has(.agent-history-status:empty){display:none}
 .agent-lifecycle-event{display:flex;align-items:center;gap:7px;width:100%;min-height:30px;padding:3px 4px;margin:0;text-align:left;font-size:13px;color:var(--secondary)}
 .agent-lifecycle-event .agent-avatar{width:22px;height:22px;flex:none}
 @media(pointer:coarse){.agent-lifecycle-event{min-height:36px}}

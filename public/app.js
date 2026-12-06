@@ -236,12 +236,16 @@ const sidebarController = (() => {
   };
 })();
 // sidebar-controller:end
+let lastDshUsageRevision='';
 const dshLive = new DshLiveMonitor({
   historyPaging:true,
   api: (path, body) => api(path, body),
   onChange: () => scheduleDshRender(),
   onList: ({ threadId, list, checkedAt }) => {
     if (threadId !== state.thread?.id) return;
+    const revision=JSON.stringify([threadId,list.items.map(row=>[row.agent_id,row.status,row.updated_at])]);
+    if(list.items.length&&revision!==lastDshUsageRevision)sessionUsage.refreshFor(threadId);
+    lastDshUsageRevision=revision;
     if (dshTasks.ingestLiveList(threadId, list, { checkedAt, source: 'DSH 当前对话' })) {scheduleDshRender();scheduleRender();}
   },
   onEvents: ({ threadId, agentId, events, checkedAt, nextCursor, hasMore, syncingHistory }) => {

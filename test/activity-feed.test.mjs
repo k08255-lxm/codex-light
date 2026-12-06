@@ -166,6 +166,11 @@ test('a running team opens by default and manual folding keeps the parent questi
   assert.equal(summary.getAttribute('aria-expanded'),'false');
   assert.equal(host.querySelector('.async-input-card'),input);
   assert.ok(host.querySelector('.turn-process'));
+  summary.click();
+  items.push(agent('final','t','已经完成','final_answer'));
+  ledger.merge({id:'t',status:'completed'});view.render(buildTurns(items,ledger));
+  assert.equal(host.querySelector('.turn-work').open,true);
+  assert.equal(summary.getAttribute('aria-expanded'),'true');
 });
 
 test('a completed DSH team stays folded and opens when a new child run starts',()=>{
@@ -340,6 +345,14 @@ test('native and DSH inspector operations stop feedback when the parent task set
     operations.open=true;host.querySelector('.step').open=true;operations.open=false;operations.open=true;
     assert.equal(host.querySelector('.step').open,false);
     assert.equal(host.querySelector('.step').dataset.running,'true');
+    if(!native){
+      live.selected.events.push({seq:2,type:'assistant/message',text:'第一段公开进度'});
+      live.selected.partial_text='第一段公开进度第二段流式回复';
+      inspector.render();
+      assert.equal(host.textContent.split('第一段公开进度').length,2);
+      assert.match(host.textContent,/第二段流式回复/);
+      assert.equal(host.querySelector('.agent-operation-group').open,true);
+    }
     for(const settled of ['completed','interrupted','failed']) {
       status=settled;row.status=settled==='failed'?'error':settled;
       if(native){inspector.refresh();await new Promise(resolve=>setImmediate(resolve));}else inspector.render();

@@ -1,11 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ConversationChildUsage} from '../src/conversation-child-usage.mjs';
+import {Manager} from '../components/dsh-bridge/src/manager.mjs';
+import {readAgentUsage} from '../components/dsh-bridge/src/usage.mjs';
+import {priceDshUsage} from '../src/dsh-usage.mjs';
 
 const child=(id,parent)=>({id,parentThreadId:parent,path:'/rollouts/'+id});
 const count=amount=>({total:{inputTokens:amount-1,cachedInputTokens:0,cacheWriteInputTokens:0,outputTokens:1,reasoningOutputTokens:0,totalTokens:amount},usd:amount/100,coveredTokens:amount,tokenPartial:false,partial:false});
 const native=id=>({type:'subAgentActivity',kind:'started',agentThreadId:id});
 const dsh=(id,parent)=>({type:'mcpToolCall',server:'dsh_subagent',tool:'dsh_start',status:'completed',result:{structuredContent:{agent_id:id,status:'running',parent_thread_id:parent}}});
+test('DSH counters sum independent responses, fold cache into input, preserve missing receipts, and verify ownership',async()=>{
+ const manager=new Manager({database:':memory:'});
+ try{
+  manager.save({id:'a',parent_thread_id:'root',provider:'test',model:'m'});
+  const tracker=new ConversationChildUsage({rpc:{call:async()=>({data:[]})},readDshUsage:async(parent,id)=>priceDshUsage(readAgentUsage(manager.db,id,parent),{get:()=>null})});
+  tracker.addDsh('root','a');
+  for(const seq of [1,2,2])manager.event('a','assistant/message',{seq,usage:{inputTokens:2,cacheReadTokens:8,outputTokens:1,totalTokens:11}});
+  let result=await tracker.read('root');
+  assert.equal(result.measuredCount,1);assert.equal(result.tokenPartial,false);
+  assert.equal(result.total.totalTokens,22);assert.equal(result.total.inputTokens,20);assert.equal(result.total.cachedInputTokens,16);
+  manager.event('a','assistant/message',{seq:3,interrupted:true});
+  result=await tracker.read('root');assert.equal(result.measuredCount,1);assert.equal(result.tokenPartial,true);
+  assert.equal(readAgentUsage(manager.db,'a','elsewhere'),null);
+ }finally{manager.db.close();}
+});
 
 test('reopen verifies archived and nested children, excludes copied fork history, and deduplicates streamed rows',async()=>{
   const children=[child('grand','child'),child('foreign','other')],reads=[],changed=[];
@@ -48,7 +66,7 @@ test('a cold read follows a long root beyond eight pages and discovers children 
     if(method==='thread/read')return {thread:child(p.threadId,'root')};
     const page=Number(p.cursor??0);
     calls.push([p.threadId,page]);
-    if(p.threadId==='root'&&page<10)return {data:[],nextCursor:String(page+1)};
+    if(p.threadId==='root'&&page<150)return {data:[],nextCursor:String(page+1)};
     return {data:p.threadId==='root'?[{item:native('old-child')}]:[]};
   }};
   for(let restart=0;restart<2;restart++){
@@ -57,7 +75,16 @@ test('a cold read follows a long root beyond eight pages and discovers children 
     assert.equal(result.total.totalTokens,7);assert.equal(result.discoveryPartial,false);
     assert.equal(result.tokenPartial,false);assert.equal(result.partial,false);
   }
-  assert.equal(calls.filter(([id,page])=>id==='root'&&page===10).length,2);
+  assert.equal(calls.filter(([id,page])=>id==='root'&&page===150).length,2);
+});
+
+test('compact DSH dispatch history resolves its owner once and ignores fork copies',async()=>{
+  const owners=[];
+  const tracker=new ConversationChildUsage({rpc:{async call(method){
+    return {data:method==='thread/list'?[]:[{item:dsh('own')},{item:dsh('other')}]};
+  }},readUsage:async()=>count(5),readDshOwner:async(parent,id)=>{owners.push(id);return id==='own'?parent:'another';}});
+  const result=await tracker.read('root');
+  assert.deepEqual(owners,['own','other']);assert.equal(result.count,1);assert.equal(result.discoveryPartial,false);
 });
 
 test('a cursor loop marks discovery incomplete while known children and their breakdowns remain measured',async()=>{

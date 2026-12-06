@@ -191,6 +191,20 @@ export function eventProjection(row, {includeProgress = false, includeDescendant
   for (const key of ['name', 'tool', 'command', 'status', 'path', 'exit_code', 'exitCode', 'call_id', 'callId', 'id']) {
     if (data[key] !== undefined && (typeof data[key] !== 'object' || data[key] === null)) summary[key] = typeof data[key] === 'string' ? data[key].slice(0, 240) : data[key];
   }
+  if (effectiveType === 'tool/call') {
+    let args = data.arguments;
+    if (typeof args === 'string') {
+      try { args = JSON.parse(args); } catch { args = null; }
+    }
+    const fields = {pwsh:'command', bash:'command', read:'file_path', write:'file_path', edit:'file_path', glob:'pattern', grep:'pattern'};
+    const key = fields[String(data.name || '').toLowerCase()];
+    if (key && typeof args?.[key] === 'string') summary[key === 'file_path' ? 'path' : key] = args[key].slice(0, 240);
+  }
+  if (effectiveType === 'tool/result') {
+    const callId = data.message?.toolCallId || data.message?.source?.callId;
+    if (typeof callId === 'string') summary.callId = callId.slice(0, 240);
+    if (typeof data.message?.isError === 'boolean') summary.status = data.message.isError ? 'failed' : 'completed';
+  }
   return {event_id: row.seq, seq: row.seq, type:effectiveType, summary};
 }
 

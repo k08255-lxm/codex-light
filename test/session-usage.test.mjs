@@ -34,6 +34,7 @@ test('session totals follow only the selected parent and distinguish missing chi
   assert.equal(text('session-cached'),'≥ 48 tok');
   assert.equal(text('session-output'),'≥ 30 tok');
   assert.match(text('session-child-status'),/1 \/ 2/);
+  assert.doesNotMatch(text('session-cost-status'),/个子代理的用量/);
   view.refreshFor('parent');
   view.update('another',null);
   reads[3].resolve({usd:null,childUsage:{count:1,measuredCount:0,total:null,tokenPartial:true}});await settled();
@@ -48,7 +49,7 @@ test('partial fields preserve only paired cache counters and distinguish an unfi
   doc.getElementById=id=>{if(!nodes.has(id))nodes.set(id,doc.createElement('div'));return nodes.get(id);};
   const childUsage={count:2,measuredCount:2,total:{totalTokens:90,inputTokens:null,cachedInputTokens:18,outputTokens:null},
     breakdowns:[{inputTokens:40,cachedInputTokens:10,outputTokens:5},{inputTokens:null,cachedInputTokens:8,outputTokens:null}],
-    discoveryPartial:true,tokenPartial:true};
+    discoveryPartial:true,discoveryReason:'任务历史返回了重复的分页位置。',tokenPartial:true};
   const view=mountSessionUsage(doc,async()=>({usd:null,coveredTokens:0,childUsage}));
   view.update('reopened',{totalTokens:20,inputTokens:10,cachedInputTokens:5,outputTokens:10});
   await new Promise(resolve=>setImmediate(resolve));
@@ -57,7 +58,8 @@ test('partial fields preserve only paired cache counters and distinguish an unfi
   assert.equal(text('session-input'),'≥ 35 tok');
   assert.equal(text('session-cached'),'≥ 23 tok');
   assert.equal(text('session-output'),'≥ 15 tok');
-  assert.equal(text('session-child-status'),'子代理历史尚未查全。');
+  assert.equal(text('session-child-status'),'任务历史返回了重复的分页位置。');
+  assert.doesNotMatch(text('session-cost-status'),/分页位置/);
 });
 
 test('a pending live refresh keeps the last priced snapshot including compaction until the next result',async()=>{
