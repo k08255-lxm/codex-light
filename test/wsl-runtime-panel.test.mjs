@@ -64,7 +64,12 @@ test('manual discovery may resolve the default user without claiming save failed
 test('integration uses desktop-local access and hides unsupported Windows operations',()=>{
  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  assert.match(app,/isLocal:\(\)=>!state\.lan&&state\.desktop===true/);
- assert.match(app,/state\.runtimeTarget=status\.runtimeTarget==='wsl'\?'wsl':'native';applyRuntimeTarget\(\)/);
+ const update=app.slice(app.indexOf('const previousRuntime=state.runtimeTarget'),app.indexOf("if($('version-info'))",app.indexOf('const previousRuntime=state.runtimeTarget')));
+ for(const [previous,incoming,target,cleared] of [['native','wsl','wsl',1],['wsl','wsl','wsl',0],['wsl',undefined,'native',1]]){
+  const state={runtimeTarget:previous},applied=[];let resets=0;
+  new Function('state','status','clearFileEvidence','applyRuntimeTarget',update)(state,{runtimeTarget:incoming},()=>resets++,()=>applied.push(state.runtimeTarget));
+  assert.deepEqual(applied,[target]);assert.equal(resets,cleared);
+ }
  assert.match(app,/if\(state\.runtimeTarget!=='wsl'\)dshConfigView\.activate\(\)/);
  assert.match(app,/function runtimePanelShouldBeActive\(\)\{return state\.runtimeTarget!=='wsl'/);
  assert.match(app,/host\.inert=wsl/);
