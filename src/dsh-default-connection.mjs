@@ -99,7 +99,7 @@ export class DshDefaultConnection {
         (legacy&&!isDeepStrictEqual(legacyDesktopInstallation(fresh.value),legacy)))return state('sourceChanged',mode);
       await bundle.prepare(probe,legacy?.runtimeDefaults,legacy?.configDir);
       const desired=await bundle.registration(probe.executablePath,probe);
-      if(legacy)for(const key of ['startup_timeout_sec','tool_timeout_sec','enabled_tools','disabled_tools','required','default_tools_approval_mode']){
+      if(legacy)for(const key of ['environment_id','startup_timeout_sec','tool_timeout_sec','enabled_tools','disabled_tools','required','default_tools_approval_mode']){
         if(config.value[key]!=null)desired[key]=config.value[key];
       }
       if(this.closed||!this.canRun())return state('pending');

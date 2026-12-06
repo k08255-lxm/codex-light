@@ -80,6 +80,9 @@ test('default connects once with versioned write, verifies actual registration, 
 });
 test('legacy active work delays migration; successful retry keeps agent ownership, row ordering, event cursor, model sources and rollback registration',async t=>{
   const f=fixture(t),old=installLegacy(f,'running');
+  old.registration.environment_id='remote';
+  assert.equal((await f.auto.check()).state,'external');assert.equal(fs.existsSync(old.target),false);
+  old.registration.environment_id='local';
   assert.equal((await f.auto.check()).state,'activeTasks');assert.equal(fs.existsSync(old.target),false);
   const db=new DatabaseSync(old.dbFile);db.exec("UPDATE agents SET data=json_set(data,'$.status','completed')");db.close();
   const result=await f.auto.check();assert.equal(result.state,'bundled',result.message);
@@ -95,6 +98,7 @@ test('legacy active work delays migration; successful retry keeps agent ownershi
   assert.equal(fs.readFileSync(path.join(f.bundle.configDir,'subagent-model.json'),'utf8'),fs.readFileSync(path.join(old.config,'subagent-model.json'),'utf8'));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.bundle.stateRoot,'external-bridge-migration.json'))).originalRegistration,old.registration);
   assert.equal(f.cfg.config.mcp_servers.dsh_subagent.tool_timeout_sec,90);
+  assert.equal(f.cfg.config.mcp_servers.dsh_subagent.environment_id,'local');
   assert.ok(fs.existsSync(old.dbFile));
 });
 test('unconfirmed write never reloads and a retry copies newer source events while holding the cutover reservation',async t=>{

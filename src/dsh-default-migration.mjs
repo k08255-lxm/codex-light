@@ -21,7 +21,11 @@ export function legacyDesktopInstallation(value){
     (path.basename(command)!==command&&!localFilePath(command))||!Array.isArray(args)||args.length!==3||
     args[1]!=='mcp'||args[2]!=='--desktop'||!localFilePath(args[0])||!env||
     Object.keys(env).some(key=>!['DSH_SUBAGENT_CONFIG','DSH_SUBAGENT_STATE'].includes(key)))return null;
-  if(Object.entries(value).some(([key,v])=>v!=null&&!['command','args','env','startup_timeout_sec','tool_timeout_sec','enabled','enabled_tools','disabled_tools','required','default_tools_approval_mode'].includes(key)))return null;
+  // Codex 0.174 includes the local execution environment in effective config/read
+  // responses even when the user's TOML omits it. Other environments have their own paths.
+  const {environment_id,...launch}=value;
+  if(environment_id!=null&&environment_id!=='local')return null;
+  if(Object.entries(launch).some(([key,v])=>v!=null&&!['command','args','env','startup_timeout_sec','tool_timeout_sec','enabled','enabled_tools','disabled_tools','required','default_tools_approval_mode'].includes(key)))return null;
   const configDir=env.DSH_SUBAGENT_CONFIG,stateDir=env.DSH_SUBAGENT_STATE;
   if(!localFilePath(configDir)||!localFilePath(stateDir))return null;
   try{
