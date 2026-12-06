@@ -19,6 +19,21 @@ test('parallel aggregate limit and closed lifetime',async()=>{
  const store=new UploadStore({maxTotal:png.length,maxFiles:5});const results=await Promise.allSettled([store.add(stream(png)),store.add(stream(png))]);assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
  const p=store.resolve([results.find(r=>r.status==='fulfilled').value.id])[0].path;await store.close();await assert.rejects(stat(p),/ENOENT/);await assert.rejects(store.add(stream(png)),/已关闭/);
 });
+test('acknowledged and discarded bound images release quota once, retain disk and free encoded read buffers',async t=>{
+ const store=new UploadStore({maxFiles:1,maxTotal:png.length});t.after(()=>store.close());
+ const a=await store.add(stream(png)),file=store.resolve([a.id])[0].path;
+ const first=store.resolveInline([a.id]),second=store.resolveInline([a.id]);
+ await assert.rejects(store.add(stream(png)),/待发送图片数量/);
+ await store.discard([a.id]);const [[left],[right]]=await Promise.all([first,second]);
+ assert.deepEqual(left,right);assert.equal(left.url,'data:image/png;base64,'+png.toString('base64'));
+ assert.equal(store.records.get(a.id).inlinePromise,undefined);
+ const b=await store.add(stream(png));store.confirmSent([a.id]);store.confirmSent([a.id]);
+ assert.equal(store.total,png.length);assert.ok((await readFile(file)).equals(png));
+ assert.deepEqual(await store.resolveInline([a.id]),[left]);
+ const fresh=store.resolve([b.id])[0].path;
+ await store.discard([b.id]);await store.discard([b.id]);await assert.rejects(stat(fresh),/ENOENT/);
+ assert.equal(store.total,0);assert.equal(store.pending.size,0);
+});
 test('close waits for in-flight persistence, is idempotent and resets accounting',async()=>{
  const store=new UploadStore();let release,entered;const gate=new Promise(r=>release=r), started=new Promise(r=>entered=r);
  const original=store.directory.bind(store);store.directory=async()=>{const dir=await original();entered(dir);await gate;return dir;};

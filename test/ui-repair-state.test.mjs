@@ -10,8 +10,8 @@ test('change pill preserves expanded diff nodes and scroll through progress and 
  const view=mountLiveChanges(host,{renderDiff:(_,text)=>{const node=document.createElement('pre');node.textContent=text;return node;}});
  const summary={turnId:'turn',count:1,rows:[{path:'a',fullPath:'a',diffs:['+a'],added:1,removed:0}],added:1,removed:0};
  view.update(summary,'a');host.querySelector('.changes-pill').click();host.querySelector('.changes-file').click();
- const diff=host.querySelector('pre');diff.scrollTop=120;diff.scrollLeft=60;const panel=host.querySelector('.changes-panel');panel.scrollTop=90;
- view.update({...summary,running:true},'a');assert.equal(host.querySelector('pre'),diff);assert.equal(diff.scrollTop,120);assert.equal(panel.scrollTop,90);
+ const diff=host.querySelector('pre');diff.scrollTop=120;diff.scrollLeft=60;const list=host.querySelector('.changes-list');list.scrollTop=90;
+ view.update({...summary,running:true},'a');assert.equal(host.querySelector('pre'),diff);assert.equal(diff.scrollTop,120);assert.equal(list.scrollTop,90);
  view.update({...summary,rows:[{...summary.rows[0],diffs:['+a\n+b'],added:2}]},'a');
  assert.equal(host.querySelector('pre').scrollTop,120);assert.equal(host.querySelector('pre').scrollLeft,60);
  for(const listener of document.listeners.click)listener({target:host.querySelector('pre')});assert.equal(view.isOpen(),true);

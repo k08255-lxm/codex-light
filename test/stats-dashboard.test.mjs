@@ -6,6 +6,14 @@ import { createDocument } from './mini-dom.mjs';
 import { mountStatistics, statisticsQuery, realTokens, freshInput } from '../public/ui/stats-view.js';
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const filterOptions={
+  requestCount:7,
+  models:[{model:'gpt-5-codex',requestCount:3},{model:'shared',requestCount:3},{model:'route-only',requestCount:1}],
+  providers:[
+    {provider:'openai',requestCount:5,models:[{model:'gpt-5-codex',requestCount:3},{model:'shared',requestCount:2}]},
+    {provider:'codecang_abc',requestCount:2,models:[{model:'shared',requestCount:1},{model:'route-only',requestCount:1}]},
+  ],
+};
 const totals = (overrides = {}) => ({
   rowCount: 5, turnCount: 3, submissionCount: 4, requestCount: 7,
   inputTokens: 1000, cachedInputTokens: 400, cacheWriteInputTokens: 100, outputTokens: 200, reasoningOutputTokens: 0, totalTokens: 1200,
@@ -19,6 +27,7 @@ const response = (overrides = {}) => ({
   totals: totals(), trend: [{ start: '2026-12-06T00:00:00Z', ...totals() }],
   models: [{ model: 'gpt-5-codex', ...totals() }],
   providers: [{ provider: 'openai', ...totals() }, { provider: 'codecang_abc', ...totals() }],
+  filterOptions,
   accountOptions: [{ id: 'provider:codecang_abc', label: '我的供应商' }, { id: 'dsh:openai', label: 'DSH · openai' }],
   details: { data: [], nextCursor: null, total: 0 },
   coverage: { notes: [] }, pricing: { available: false }, dsh: { available: true },
@@ -35,8 +44,15 @@ function harness(responder) {
   const view = mountStatistics(host, { api });
   return { document, host, view, calls, pending };
 }
-const button = (host, label) => host.querySelectorAll('button').find(node => node.textContent === label);
-const select = (host, label) => host.querySelector(`[aria-label="${label}"]`);
+const name = node => node.getAttribute('aria-label') || node.textContent.trim();
+const named = (root,selector,label) => {
+  const node=root.querySelectorAll(selector).find(n=>name(n)===label);
+  assert.ok(node,label+' should be available');return node;
+};
+const appButton=(host,label)=>named(host,'[role="radio"]',label);
+const menu=(document,label)=>named(document,'[role="menu"]',label);
+const item=(menu,label)=>named(menu,'[role="menuitemradio"]',label);
+const graphic=node=>node.querySelector('svg')||node.querySelector('img');
 const cells = host => host.querySelector('.kpi-row').querySelectorAll('.kpi').map(cell => [cell.querySelector('.kpi-label').textContent, cell.querySelector('.kpi-value').textContent]);
 const tableText = host => host.querySelector('.data-table')?.textContent || '';
 
@@ -65,30 +81,51 @@ test('a totals row without a request count keeps the request metric unknown', as
   view.deactivate();
 });
 
-test('app filter re-queries with appType and clears the provider and model filters', async () => {
-  const { host, view, calls } = harness(() => response());
+test('app choices show only two labelled icons and reset the selected provider/model without duplicate requests', async () => {
+  const { document,host,view,calls } = harness(() => response());
   view.activate(); await settle();
   assert.equal(calls[0].appType, 'all');
-  const provider = select(host, '按供应商筛选'), model = select(host, '按模型筛选');
-  provider.value = 'openai'; provider.dispatch('change'); await settle();
-  assert.equal(calls[1].provider, 'openai');
-  model.value = 'gpt-5-codex'; model.dispatch('change'); await settle();
-  assert.equal(calls[2].model, 'gpt-5-codex');
-  button(host, 'DSH').click(); await settle();
-  assert.equal(calls[3].appType, 'dsh');
-  assert.equal(calls[3].provider, undefined);
-  assert.equal(calls[3].model, undefined);
-  assert.equal(calls[3].cursor, undefined, 'a filter change starts a fresh first page');
+  const dsh=appButton(host,'DSH'),group=dsh.closest('[role="radiogroup"]');
+  assert.deepEqual(group.querySelectorAll('[role="radio"]').map(name),['全部','Codex','DSH']);
+  assert.equal(appButton(group,'全部').textContent,'全部');
+  assert.equal(graphic(appButton(group,'全部')),null);
+  for(const label of ['Codex','DSH']){
+    const iconChoice=appButton(group,label);assert.ok(graphic(iconChoice));
+    assert.equal(iconChoice.textContent,iconChoice.querySelectorAll('.sr-only').map(n=>n.textContent).join(''),'the accessible name is not a painted label');
+    assert.equal(iconChoice.getAttribute('aria-label'),label);
+  }
+  const trigger=named(host,'button','供应商 / 模型');trigger.click();
+  item(menu(document,'供应商'),'openai').dispatch('pointerenter',{pointerType:'mouse'});
+  assert.equal(calls.length,1,'opening a submenu does not fetch new results');
+  item(menu(document,'模型'),'gpt-5-codex').click();await settle();
+  assert.deepEqual([calls.at(-1).provider,calls.at(-1).model],['openai','gpt-5-codex']);
+  dsh.click();await settle();dsh.click();await settle();
+  assert.equal(calls.length,3);assert.equal(calls.at(-1).appType,'dsh');
+  assert.equal(dsh.getAttribute('aria-checked'),'true');
+  for(const field of ['provider','model','cursor'])assert.equal(calls.at(-1)[field],undefined);
   view.deactivate();
 });
 
-test('a chosen provider stays listed and keeps its alternatives from the unfiltered response', async () => {
-  const { host, view } = harness(index => index === 0 ? response() : response({ providers: [{ provider: 'openai', ...totals() }] }));
+test('the two-level menu keeps all sources after narrowing, scopes duplicate model names, and can clear filters', async () => {
+  const { document,host,view,calls }=harness((_index,body)=>response(body.provider?{providers:[{provider:body.provider,...totals()}],models:[{model:'shared',...totals()}]}:{}));
   view.activate(); await settle();
-  const provider = select(host, '按供应商筛选');
-  assert.deepEqual(provider.children.map(option => option.value), ['', 'openai', 'codecang_abc']);
-  provider.value = 'openai'; provider.dispatch('change'); await settle();
-  assert.deepEqual(select(host, '按供应商筛选').children.map(option => option.value), ['', 'openai', 'codecang_abc'], 'the narrowed result must not hide the other providers');
+  const trigger=named(host,'button','供应商 / 模型'),providers=()=>menu(document,'供应商'),models=()=>menu(document,'模型');
+  const open=()=>trigger.click(),enter=label=>item(providers(),label).dispatch('pointerenter',{pointerType:'mouse'});
+  open();assert.match(item(providers(),'全部供应商').getAttribute('aria-description'),/^7 次请求$/);
+  item(providers(),'openai').click();await settle();
+  assert.deepEqual([calls.at(-1).provider,calls.at(-1).model],['openai',undefined]);
+  open();assert.deepEqual(providers().querySelectorAll('[role="menuitemradio"]').map(name).sort(),['全部供应商','openai','我的供应商'].sort());
+  enter('我的供应商');
+  assert.deepEqual(models().querySelectorAll('[role="menuitemradio"]').map(name).sort(),['全部模型','shared','route-only'].sort());
+  assert.equal(item(models(),'shared').getAttribute('aria-description'),'1 次请求');
+  item(models(),'shared').click();await settle();
+  assert.deepEqual([calls.at(-1).provider,calls.at(-1).model],['codecang_abc','shared']);
+  open();enter('全部供应商');
+  assert.deepEqual(models().querySelectorAll('[role="menuitemradio"]').map(name).sort(),['全部模型','shared','gpt-5-codex','route-only'].sort());
+  assert.equal(item(models(),'shared').getAttribute('aria-description'),'3 次请求','a shared model is offered once with both providers’ requests');
+  item(models(),'shared').click();await settle();assert.deepEqual([calls.at(-1).provider,calls.at(-1).model],[undefined,'shared']);
+  open();item(providers(),'全部供应商').click();await settle();
+  assert.deepEqual([calls.at(-1).provider,calls.at(-1).model],[undefined,undefined]);assert.equal(calls.length,5);
   view.deactivate();
 });
 
@@ -102,7 +139,7 @@ test('a filter change during an in-flight page discards the stale page and queri
   const next = host.querySelector('.table-pager').querySelectorAll('button')[1];
   next.click(); await settle();
   assert.equal(calls[1].cursor, 'c1');
-  button(host, 'DSH').click(); await settle();
+  appButton(host, 'DSH').click(); await settle();
   assert.equal(calls[2].appType, 'dsh');
   assert.equal(calls[2].cursor, undefined);
   resolvers[1](response({ details: { data: [{ id: 'stale', kind: 'request', model: 'stale-model', timestamp: '2026-12-06T02:00:00Z' }], nextCursor: null, total: 1 } }));
@@ -130,6 +167,8 @@ test('log rows show the app, the real provider name and only evidenced speed and
   assert.deepEqual(lines[1].slice(8, 10), ['30.0 tok/s', '1.5s'], 'turn-level speed and first visible output fill in when the request has none');
   assert.deepEqual(lines[2].slice(1, 4), ['Codex', '—', '—']);
   assert.deepEqual(lines[2].slice(8, 10), ['—', '—'], 'no evidence stays unknown');
+  const appCells=host.querySelector('.data-table').querySelectorAll('tr').slice(1).map(row=>row.children[1]);
+  for(const cell of appCells)assert.ok(graphic(cell),'the log app cell includes its icon and visible name');
   view.deactivate();
 });
 

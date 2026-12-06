@@ -66,7 +66,7 @@ import { compactTimelineMedia } from './ui/turn-timeline.js';
 import { mountRuntimePanel, mountNodeRuntimePanel } from './runtime-panel.js';
 import { mountWslRuntimePanel } from './wsl-runtime-panel.js';
 import { mountEngineOnboarding } from './engine-onboarding.js';
-import { AttachmentDraft, FileAttachmentDraft, validateFileSelection, validateImageSelection, desktopFileReference, fileAttachmentCard, fileSizeLabel, confirmRiskyFiles } from './attachments.js';
+import { AttachmentDraft, FileAttachmentDraft, validateFileSelection, validateImageSelection, desktopFileReference, fileAttachmentCard, fileSizeLabel, confirmRiskyFiles, discardImageUploads } from './attachments.js';
 import { mountConversation, renderDiff } from './activity-feed.js';
 import { TurnLedger, buildTurns, FollowUpQueue, contextSnapshot, HistoryPager, historyCapabilities, threadEngine, readEngineChoice, saveEngineChoice, normalizeEngine } from './state.js';
 import { projectPathKey, projectThreadGroups, threadProjectPath } from './projects.js';
@@ -217,7 +217,7 @@ function syncProjectSidebar(){
     button.disabled=state.sending||state.uploadingImages||state.loadingThread||projectsState.busy;
   }
   if(label.textContent!==name+' 项目')label.textContent=name+' 项目';
-  if(badge.textContent!==name)badge.textContent=name;
+  if(badge.textContent!==name)badge.replaceChildren(icon(document,'engine-'+engine),name);
   if(badge.hidden!==!state.thread)badge.hidden=!state.thread;
   if(engine===state.sidebarEngine)return;
   state.sidebarEngine=engine;state.projectScopeError='';
@@ -501,7 +501,7 @@ let offlineSnapshot=null;
 function activity(text, running = false) { $('activity').textContent = text; $('activity').classList.toggle('running', running); }
 async function api(path, body, {timeoutMs=90000,signal}={}) {
   const projectRequest=path==='/api/projects'||path.startsWith('/api/projects/')&&!path.includes('?');
-  const scopeGeneration=projectScopeGeneration;
+  const scopeGeneration=projectRequest?projectScopeGeneration:null;
   if(projectRequest)path+='?engine='+state.sidebarEngine;
   if (!token) { const error = new Error(access.lan ? '请在电脑的“设置 → 远程控制”中生成局域网或公网配对码，再用手机扫码连接。' : '缺少本地访问令牌，请使用启动器重新打开窗口。'); error.outcome = 'notExecuted'; throw error; }
   const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -1463,6 +1463,21 @@ function removeAttachment(id) {
   const url = attachmentPreviews.get(id); if (url) URL.revokeObjectURL(url);
   attachmentPreviews.delete(id); attachmentDraft.remove(id);
 }
+const discardImages=ids=>discardImageUploads(api,ids);
+async function discardDraftImage(id){
+  if(state.sending||state.uploadingImages||!attachmentDraft.ids().includes(id))return;
+  state.uploadingImages=true;renderAttachments();updateControls();
+  try{
+    await discardImages([id]);
+    removeAttachment(id);
+    // Navigation may have moved this particular image to its engine's saved draft.
+    for(const saved of engineDrafts.values()){
+      saved.images=saved.images.filter(image=>image.id!==id);
+      const url=saved.previews.get(id);if(url)URL.revokeObjectURL(url);saved.previews.delete(id);
+    }
+  }catch(error){notice('图片移除未确认，可再次点击取消附带。'+error.message,true);}
+  finally{state.uploadingImages=false;renderAttachments();updateControls();}
+}
 function renderAttachments() {
   const container = $('attachment-tray'); const files = attachmentDraft.values(); const regularFiles = fileAttachmentDraft.values(); const fragment = document.createDocumentFragment();
   container.classList.toggle('hidden', !files.length && !regularFiles.length && !state.uploadingImages);
@@ -1470,15 +1485,16 @@ function renderAttachments() {
     const chip = el('div', 'attachment-chip attachment-image'); const preview = attachmentPreviews.get(file.id);chip.title=file.name;
     if (preview) { const button=el('button','attachment-preview');button.type='button';button.setAttribute('aria-label','预览 '+file.name);const image = el('img'); image.src = preview; image.alt = ''; image.addEventListener('error', () => { image.hidden = true; });button.append(image);button.addEventListener('click',()=>lightbox.open({url:preview,name:file.name}));chip.append(button); }
     if(!preview){const unavailable=el('span','attachment-image-unavailable','预览不可用');chip.append(unavailable);}
-    const remove = el('button', 'icon-btn'); remove.append(icon(document,'close')); remove.type = 'button'; remove.setAttribute('aria-label', '取消附带 ' + file.name); remove.title = '仅取消这次发送，不删除原文件'; remove.disabled = state.sending;
-    remove.addEventListener('click', () => { removeAttachment(file.id); renderAttachments(); updateControls(); }); chip.append(remove); fragment.append(chip);
+    const remove = el('button', 'icon-btn'); remove.append(icon(document,'close')); remove.type = 'button'; remove.setAttribute('aria-label', '取消附带 ' + file.name); remove.title = '仅取消这次发送，不删除原文件';
+    remove.disabled=state.sending||state.uploadingImages;
+    remove.addEventListener('click', () => void discardDraftImage(file.id)); chip.append(remove); fragment.append(chip);
   }
   for (const file of regularFiles) {
     const kind = file.category === 'text' ? '文本文件引用' : '文件引用';
     const chip = fileAttachmentCard(document,file,`${fileSizeLabel(file.size)} · ${kind}${file.riskWarning ? ' · 发送前需确认风险' : ''}`);
     const remove = el('button','icon-btn'); remove.type='button'; remove.append(icon(document,'close')); remove.setAttribute('aria-label','取消附带 '+file.name); remove.disabled=state.sending; remove.addEventListener('click',()=>{fileAttachmentDraft.remove(file.id);renderAttachments();updateControls();}); chip.append(remove); fragment.append(chip);
   }
-  if (state.uploadingImages) fragment.append(el('span', 'attachment-uploading', '正在本地准备附件…'));
+  if (state.uploadingImages) fragment.append(el('span', 'attachment-uploading', '正在处理附件…'));
   container.replaceChildren(fragment);
 }
 async function uploadChosenAttachments(files, kind = 'auto') {
@@ -1631,7 +1647,7 @@ const selectionActions=createSelectionActions({document,input:$('prompt'),tray:$
   onSideChat:ref=>selectionSideChat.open(ref)});
 const composer = createComposer({ document,
   session: { state, followUps, sessionFor, sessionControls, effectiveModel, engine:id=>id?engineForId(id):currentEngine(), available:id=>engineAvailable(id?engineForId(id):currentEngine()) },
-  drafts: { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, clearSubmittedDraft, renderAttachments, selections:selectionActions, autosizePrompt: () => autosizePrompt() },
+  drafts: { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, discardImages, clearSubmittedDraft, renderAttachments, selections:selectionActions, autosizePrompt: () => autosizePrompt() },
   ledger: { performMutation, pendingMutations, scopedPending, currentSendAvailability: () => currentSendAvailability(), renderPendingMutations: () => renderPendingMutations() },
   thread: { restoreThreadReasoning: (...args) => restoreThreadReasoning(...args), loadThreads: (...args) => loadThreads(...args), syncStatus: () => syncStatus(), resetThreadDsh, recordSubmission:recordThreadSubmission, rememberThread:(thread,submittedAt)=>{rememberThread(thread,submittedAt);if(currentRoute==='chat'&&state.thread?.id===thread.id)recordNavigation();} },
   view: { $, el, notice, activity, confirm: text => confirm(text), openImage:view=>lightbox.open(view), updateControls: () => updateControls(), renderMessages: (...args) => renderMessages(...args), scheduleRender: () => scheduleRender(), scrollBottom: () => scrollBottom(), renderContext: () => renderContext(), openProjectDialog: () => openProjectDialog(), openInlineCwd: () => openInlineCwd() } });

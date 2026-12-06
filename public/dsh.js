@@ -42,8 +42,7 @@ export function dshLifecycleEvent(item) {
   const started=['dsh_start','dsh_followup','dsh_send'].includes(item.tool)&&['starting','running'].includes(status);
   const ended=['dsh_wait','dsh_watch','dsh_status','dsh_interrupt','dsh_close'].includes(item.tool)&&['completed','interrupted','error','failed','closed'].includes(status);
   if(!started&&!ended)return null;
-  const generationId=row.generationId || row.generation_id || row.dispatch?.generationId;
-  const taskTurn=row.taskTurn ?? row.turn;
+  const {generationId,taskTurn}=runIdentity(row);
   return {id,...(typeof generationId==='string'?{generationId}:{}),...(Number.isSafeInteger(taskTurn)?{taskTurn}:{}),name:typeof row.name==='string'?row.name:typeof args.name==='string'?args.name:id.slice(0,12),kind:started?'started':status,label:started?(item.tool==='dsh_start'?'已启动':'开始新任务'):({completed:'已完成',interrupted:'已中断',error:'出错',failed:'失败',closed:'已关闭'})[status]};
 }
 export function dshRuntimeStatusLabel(status) { return ({notStarted:'尚未启动',starting:'正在启动',connected:'已连接',authenticationRequired:'需要身份验证',failed:'连接失败',cancelled:'连接已取消',disabled:'已禁用'})[status] || (status ? `未知状态（${text(status,120)}）` : '会话连接状态未知'); }
@@ -162,14 +161,63 @@ function observeTaskRun(task, previous, evidence) {
   };
   task.observedRuns = (start ? [...runs,next] : [...runs.slice(0,-1),next]).slice(-16);
 }
-function mergeRunHistory(previous, incoming) {
-  const runs=new Map((previous || []).map(run=>[run.runId,run]));
+function runIdentity(row) {
+  const generation=row.generationId || row.generation_id || row.callback_generation || row.dispatch?.generationId;
+  const turn=row.taskTurn ?? row.turn;
+  return {...(typeof generation==='string'&&generation.length>0&&generation.length<=256?{generationId:generation}:{}),
+    ...(Number.isSafeInteger(turn)&&turn>0?{taskTurn:turn}:{})};
+}
+function sameRun(left,right){
+  if(left.generationId&&right.generationId)return left.generationId===right.generationId;
+  return left.runId===right.runId || (!!left.taskTurn&&left.taskTurn===right.taskTurn);
+}
+function mergeRunHistory(previous, incoming, older=false) {
+  const runs=[...(previous||[])];
   for(const run of incoming){
-    const known=runs.get(run.runId);
-    if(known && isDshTerminalStatus(known.status) && isActiveStatus(run.status)) continue;
-    runs.set(run.runId,run);
+    const matches=runs.filter(known=>sameRun(known,run));
+    if(!matches.length){
+      const firstSeen=runs.reduce((max,r)=>Math.max(max,r.firstSeen||0),0)+1;
+      const added={...run,firstSeen};
+      if(older)runs.unshift(added);else runs.push(added);
+      continue;
+    }
+    // One receipt may supply only an ordinal and another only a generation.
+    // Collapse these partial identities once the journal explicitly binds both.
+    const aliases=run.generationId&&run.taskTurn?matches:matches.slice(0,1);
+    const known=aliases.reduce((first,r)=>r.firstSeen<first.firstSeen?r:first);
+    const merged={...known};
+    for(const other of aliases)if(other!==known){
+      for(const [key,value] of Object.entries(other))merged[key]??=value;
+      runs.splice(runs.indexOf(other),1);
+    }
+    for(const [key,value] of Object.entries(run))if(value!==undefined)merged[key]=value;
+    const settled=isActiveStatus(run.status)&&aliases.find(r=>isDshTerminalStatus(r.status));
+    if(settled){
+      merged.status=settled.status;merged.endedAt=settled.endedAt;
+    }
+    if(!run.generationId&&run.runId==='turn:'+run.taskTurn)merged.runId=known.runId;
+    if(merged.runId!==known.runId)merged.noticeId=known.noticeId??known.runId;
+    if(Object.keys(merged).some(key=>merged[key]!==known[key]))runs[runs.indexOf(known)]=merged;
   }
-  return [...runs.values()].sort((a,b)=>a.taskTurn-b.taskTurn).slice(-16);
+  const numbered=runs.filter(r=>r.taskTurn).sort((a,b)=>a.taskTurn-b.taskTurn);
+  let index=0;
+  const ordered=runs.map(run=>run.taskTurn?numbered[index++]:run).slice(-16);
+  return previous?.length===ordered.length&&ordered.every((run,i)=>run===previous[i])?previous:ordered;
+}
+function recordIdentifiedRun(previous,evidence,{older=false,tool,task}={}) {
+  const identity=runIdentity(evidence);
+  if(!identity.generationId&&!identity.taskTurn||!taskStatusLabels.has(evidence.status))return null;
+  if(tool==='dsh_start')identity.taskTurn??=1;
+  const run={...identity,runId:identity.generationId??'turn:'+identity.taskTurn,status:evidence.status,
+    startedAt:evidence.started_at||evidence.run_started_at,endedAt:evidence.ended_at||evidence.run_ended_at,
+    task:typeof task==='string'&&task?task.slice(0,320):undefined};
+  const previousRuns=previous?.runs||[],latest=previousRuns.at(-1),known=previousRuns.find(r=>sameRun(r,run));
+  const behindCurrent=known?!sameRun(latest,run):tool==='dsh_start'||(run.taskTurn&&latest?.taskTurn&&run.taskTurn<latest.taskTurn);
+  // A wait/status with an unseen generation and no ordinal cannot displace a known active dispatch.
+  const ambiguousRead=!known&&!run.taskTurn&&['dsh_wait','dsh_status'].includes(tool)&&isActiveStatus(latest?.status);
+  const historical=!!latest&&(older||behindCurrent||ambiguousRead);
+  const stale=historical||known&&isDshTerminalStatus(known.status)&&isActiveStatus(run.status);
+  return {runs:mergeRunHistory(previousRuns,[run],historical),stale};
 }
 export function dshTaskLifecycleNotices(store, threadId) {
   if (!store || typeof store.values !== 'function' || typeof threadId !== 'string' || !threadId) return [];
@@ -182,9 +230,9 @@ export function dshTaskLifecycleNotices(store, threadId) {
       const label = taskStatusLabels.get(status);
       if (!label) continue;
       rows.push({
-        id: JSON.stringify(['dsh-lifecycle',task.agentId,run.runId ?? null]),
+        id: JSON.stringify(['dsh-lifecycle',task.agentId,run.noticeId ?? run.runId ?? null]),
         agentId:task.agentId, source:'dsh', kind:isActiveStatus(status)?'started':status, label,
-        runId:run.runId, taskTurn:run.taskTurn, task:run.task, startedAt:run.startedAt, endedAt:run.endedAt,
+        runId:run.generationId??run.runId, taskTurn:run.taskTurn, task:run.task, startedAt:run.startedAt, endedAt:run.endedAt,
         updatedAt:run.endedAt || run.startedAt || '', name:task.name || task.agentId.slice(0,12),
       });
     }
@@ -466,7 +514,7 @@ export function dshListSnapshot(result) {
     return {
       agent_id: text(row.agent_id, 200),
       ...dshModelMetadata(row),
-      ...(typeof row.generationId === 'string' ? {generationId:row.generationId} : {}),
+      ...runIdentity(row),
       ...(typeof row.ended_at === 'string' ? {ended_at:row.ended_at} : {}),
       name: row.name === undefined || row.name === null ? '' : text(row.name, 300),
       cwd: row.cwd === undefined || row.cwd === null ? '' : text(row.cwd, 4000),
@@ -558,7 +606,7 @@ export function dshStatusSnapshot(result) {
     available: true,
     agent_id: payload.agent_id === undefined || payload.agent_id === null ? '' : text(payload.agent_id, 200),
     ...dshModelMetadata(payload),
-    ...(typeof payload.generationId === 'string' ? {generationId:payload.generationId} : {}),
+    ...runIdentity(payload),
     ...(typeof payload.ended_at === 'string' ? {ended_at:payload.ended_at} : {}),
     status,
     name: payload.name === undefined || payload.name === null ? '' : text(payload.name, 300),
@@ -684,8 +732,25 @@ export class DshTaskStore {
       const previous = this.tasks.get(key) || {}; if (!update.agentId && previous.agentId) update.agentId = previous.agentId;
       this.trackDelegation(update.agentId,item,row,{older});
       if(update.agentId&&Array.isArray(row.events))this.ingestChanges(threadId,update.agentId,row.events,{hasMore:row.has_more});
+      let observed=null;
+      if(update.agentId&&update.status&&lifecycleTools.has(item.tool)){
+        const {generationId,taskTurn}=runIdentity(row);
+        if(generationId||taskTurn){
+          const reported=dshToolResultAgentId(item.result),parent=dshToolResultParentThreadId(item.result);
+          if(item.status!=='completed'||runCallRejected(item,row)||reported==='conflict'||
+            (reported&&args.agent_id&&reported!==args.agent_id)||(parent&&parent!==threadId))continue;
+          const dispatch=runDispatchTime(item);
+          const staleDispatch=dispatch&&previous.runStartedAtMs&&dispatch.at<previous.runStartedAtMs;
+          observed=recordIdentifiedRun(previous,{...row,status:update.status},{older:older||staleDispatch,tool:item.tool,
+            task:['dsh_start','dsh_followup','dsh_send'].includes(item.tool)?args.task:undefined});
+          if(observed?.stale){
+            this.tasks.set(key,{...previous,runs:observed.runs});this.calls.set(item.id,key);continue;
+          }
+        }
+      }
       if (older && this.tasks.has(key)) continue;
       const task = { ...previous, ...update, key, threadId, source: text(source, 120), tool: text(item.tool, 100), callState: text(item.status || 'inProgress', 80), lastCallId: item.id };
+      if(observed)task.runs=observed.runs;
       applyRunStart(task, item, row, update, update.agentId || this.calls.get(item.id));
       // A returned MCP envelope being completed says nothing about the child lifecycle.
       if (!update.status && !previous.status) delete task.status;
@@ -715,7 +780,7 @@ export class DshTaskStore {
     for (const run of snapshot.runs || []) {
       if (typeof run?.agentId !== 'string' || !run.runId || !Number.isSafeInteger(run.taskTurn) || run.taskTurn < 1) continue;
       if (!runsByAgent.has(run.agentId)) runsByAgent.set(run.agentId, []);
-      runsByAgent.get(run.agentId).push({ runId:run.runId, taskTurn:run.taskTurn, status:run.status, startedAt:run.startedAt, endedAt:run.endedAt, task:run.task?.slice(0,320) });
+      runsByAgent.get(run.agentId).push({ runId:run.runId, generationId:runIdentity(run).generationId, taskTurn:run.taskTurn, status:run.status, startedAt:run.startedAt, endedAt:run.endedAt, task:run.task?.slice(0,320) });
     }
     for (const row of snapshot.items.slice(0, 500)) {
       const agentId = text(row?.agent_id, 200); if (!agentId) continue;
@@ -724,6 +789,17 @@ export class DshTaskStore {
       const update = { agentId, key: agentId, threadId, updated_at: row.updated_at === undefined || row.updated_at === null ? previous?.updated_at : text(row.updated_at, 200) };
       const runs = runsByAgent.get(agentId);
       if (runs) update.runs = mergeRunHistory(previous?.runs,runs);
+      const identity=runIdentity(row),journal=runs?.at(-1);
+      const evidence=!identity.generationId&&!identity.taskTurn&&journal&&journal.status===row.status
+        ?{...row,generationId:journal.generationId,taskTurn:journal.taskTurn}:row;
+      const older=previous?.updated_at&&row.updated_at&&snapshotIsOlder(previous.updated_at,row.updated_at);
+      const observed=recordIdentifiedRun(update.runs?{runs:update.runs}:previous,evidence,{older});
+      if(observed)update.runs=observed.runs;
+      if(observed?.stale&&previous){
+        this.tasks.set(agentId,{...previous,runs:update.runs,listCheckedAt:checked,listedAt:checked});
+        if(update.runs!==previous.runs)changed=true;
+        continue;
+      }
       Object.assign(update,dshModelMetadata(row));
       for (const field of ['name','cwd','status','progress','last_event','finish_reason','error','context_tokens','context_limit_tokens','created_at','started_at']) if (row[field] !== undefined && row[field] !== null && row[field] !== '') {
         if (field === 'context_tokens' || field === 'context_limit_tokens') { const numeric = Number(row[field]); update[field] = Number.isFinite(numeric) ? numeric : text(row[field], 120); }
@@ -748,7 +824,7 @@ export class DshTaskStore {
       if (meaningful) task.order = ++this.sequence; else if (!previous) task.order = ++this.sequence;
       if (update.status) observeTaskRun(task,previous,{...row,status:update.status});
       this.tasks.set(agentId, task);
-      if (meaningful || !previous) changed = true;
+      if (meaningful || !previous || update.runs&&update.runs!==previous.runs) changed = true;
     }
     this.trim(); return changed;
   }
@@ -757,6 +833,12 @@ export class DshTaskStore {
     if (threadId !== this.threadId || !agentId || !status?.status) return false;
     const id = text(agentId, 200); const previous = this.tasks.get(id) || {};
     const update = { agentId: id, key: id, threadId };
+    const older=previous.updated_at&&status.updated_at&&snapshotIsOlder(previous.updated_at,status.updated_at);
+    const observed=recordIdentifiedRun(previous,status,{older});
+    if(observed)update.runs=observed.runs;
+    if(observed?.stale){
+      this.tasks.set(id,{...previous,runs:observed.runs,statusCheckedAt:checkedAt||new Date().toISOString()});return true;
+    }
     Object.assign(update,dshModelMetadata(status));
     for (const field of ['status','name','cwd','updated_at','created_at','started_at','progress','last_event','finish_reason','error','context_tokens','context_limit_tokens','partial_text','wait_outcome','next_action']) if (status[field] !== undefined && status[field] !== null && status[field] !== '') {
       if (field === 'context_tokens' || field === 'context_limit_tokens') { const numeric = Number(status[field]); update[field] = Number.isFinite(numeric) ? numeric : text(status[field], 120); }

@@ -119,6 +119,16 @@ try {
   await engine.waitFor();
   assert.equal(await page.locator('#engine-choice input[name="engine-choice"]').count(), 2);
   assert.equal(await page.locator('#engine-choice input[value="codex"]').isChecked(), true);
+  for (const card of await page.locator('#engine-choice .engine-option').all()) {
+    const spansBoth = await card.evaluate(label => {
+      const box = selector => label.querySelector(selector).getBoundingClientRect();
+      const logo = box('svg'), name = box('.engine-option-name'), note = box('.engine-option-note'), radio = box('input');
+      return logo.right <= name.left && name.left === note.left && radio.left >= name.right &&
+        logo.height >= .88 * (note.bottom-name.top) && logo.height <= note.bottom-name.top + 1 &&
+        Math.abs((logo.top+logo.bottom-name.top-note.bottom)/2) < 1;
+    });
+    assert.ok(spansBoth,'home engine mark spans both lines to the left of the label');
+  }
   assert.deepEqual(await page.locator('#engine-choice .engine-option-name').allTextContents(), ['Codex', 'DSH']);
   assert.deepEqual(await page.locator('#engine-choice .engine-option-note').allTextContents(), ['可派 DSH 子代理', '可派 Codex 子代理']);
   assert.equal(await page.locator('#engine-choice .engine-option').first().evaluate(node => node.getBoundingClientRect().height >= 56), true);
@@ -126,14 +136,14 @@ try {
   await shot(page, '01-welcome-engine-dark-codex');
   ok('Home shows a two-option Codex / DSH engine choice with Codex selected by default');
 
+  await page.getByRole('group',{name:'选择对话引擎'}).waitFor();
   for (const [theme, style] of [['dark', 'codex'], ['light', 'codex'], ['dark', 'claude'], ['light', 'claude'], ['dark', 'dsh'], ['light', 'dsh']]) {
     await setLook(page, theme, style);
     const name = await contrast(page, '#engine-choice .engine-option-name');
     const note = await contrast(page, '#engine-choice .engine-option-note');
-    const label = await contrast(page, '#engine-choice .engine-choice-label');
     const border = await contrast(page, '#engine-choice .engine-option:has(input:checked)', 'borderTopColor');
-    record(`engine-choice:${theme}:${style}`, { name, note, label, border });
-    assert.ok(name >= 4.5 && note >= 4.5 && label >= 4.5, `${theme}/${style} text contrast ${name}/${note}/${label}`);
+    record(`engine-choice:${theme}:${style}`, { name, note, border });
+    assert.ok(name >= 4.5 && note >= 4.5, `${theme}/${style} text contrast ${name}/${note}`);
     assert.ok(border >= 3, `${theme}/${style} selected border contrast ${border}`);
     await engine.screenshot({ path: path.join(shots, `02-engine-${theme}-${style}.png`) });
   }

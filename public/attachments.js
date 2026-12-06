@@ -1,5 +1,11 @@
 import {icon} from './icons.js';
 
+export async function discardImageUploads(api,ids) {
+  if(!ids.length)return;
+  const result=await api('/api/uploads/discard',{ids});
+  if(result?.ok!==true)throw new Error('本地服务未确认释放图片。');
+}
+
 export async function confirmRiskyFiles(files,confirm) {
   const risky=files.filter(file=>file.riskWarning);
   if(!risky.length)return [];

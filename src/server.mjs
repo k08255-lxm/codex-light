@@ -158,10 +158,10 @@ publicFiles['/ui/optimistic-messages.js']='ui/optimistic-messages.js';
 for(const file of ['about-view.js','about-view.css','notifications.js'])publicFiles['/ui/'+file]='ui/'+file;
 publicFiles['/ui/storage-view.js']='ui/storage-view.js';
 for(const file of ['providers-view.js','providers-view.css','provider-quota.js','provider-model-editor.js','dsh-providers.js','dsh-providers.css'])publicFiles['/ui/'+file]='ui/'+file;
-for(const file of ['stat-popover.js','session-speed.js','session-usage.js','usage-range.js','mobile-about.js','question-ignores.js','effort-slider.js','effort-effects.js'])publicFiles['/ui/'+file]='ui/'+file;
+for(const file of ['stat-popover.js','usage-filter.js','usage-filter.css','session-speed.js','session-usage.js','usage-range.js','mobile-about.js','question-ignores.js','effort-slider.js','effort-effects.js'])publicFiles['/ui/'+file]='ui/'+file;
 publicFiles['/ui/panel-resize.js']='ui/panel-resize.js';publicFiles['/ui/panel-resize.css']='ui/panel-resize.css';publicFiles['/project-name-dialog.js']='project-name-dialog.js';
 for(const file of ['history-auto-load.js','format.js','chart.js','stats-view.js','account-view.js','live-changes.js','views.css','paste.js','artifacts.js','agents.js','access.js','lan-view.js','tunnel-view.js','access-pairing-view.js','viewport.js','approvals-view.js','composer.js','dsh-view.js','preferences-view.js','remote-view.js','slash-menu.js','dsh-config-view.js','dsh-connection-view.js'])publicFiles['/ui/'+file]='ui/'+file;
-for(const file of ['app-confirm-dialog.js','lan-confirm-dialog.js','history-viewport.js','engine-onboarding.js','engine-onboarding.css','activity-feed.js','activity-feed.css','projects.js','project-navigation.js','project-navigation.css'])publicFiles['/'+file]=file;
+for(const file of ['app-confirm-dialog.js','lan-confirm-dialog.js','history-viewport.js','engine-onboarding.js','engine-onboarding.css','activity-feed.js','activity-feed.css','agent-notices.js','projects.js','project-navigation.js','project-navigation.css'])publicFiles['/'+file]=file;
 async function body(req,limit=512*1024){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw new Error('请求太大');chunks.push(chunk);}try{return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw new Error('无效 JSON');}}
 export async function createServer({client,cwd='',command='codex',demo=false,port=0,reopen=false,desktop=false,desktopUpdateTransport='msi',onDesktopTheme,onDesktopKeepAwake,onDesktopPickFolder,onDesktopLaunchInstaller,desktopStateRoot,nativeStorage,storageMaintenance,storageRoot,projectStore,projectsRoot,openProjectFolder=openProjectDirectory,fileAttachmentRoot,token=randomBytes(32).toString('hex'),prReviewService,runtimeManager,appUpdateService,contextHistoryReader=readInlineHistoryContext,statisticsRoot,lanOptions,tunnelPreferenceStore,sshRelayService,dshConfigSourcesService,dshSharedProvidersService,dshConnectionService,dshMainLauncher,reviewChildApproval,dshCallbackRoot,wslRuntimeService,wslSelectionStore:providedWslSelectionStore,engineNativeCandidate}={}){
  let runtimeSource='configured',wslCandidate=null,wslLaunch=null,runtimeStartupError=null;
@@ -971,6 +971,10 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      json(res,200,await uploads.add(req,{filename}));return;
     }
     const input=await body(req,url.pathname==='/api/providers/import'?9*1024*1024:undefined);
+    if(url.pathname==='/api/uploads/discard'){
+     if(!input||Array.isArray(input)||Object.keys(input).length!==1||!Object.hasOwn(input,'ids'))throw new Error('待移除的图片标识无效');
+     json(res,200,await uploads.discard(input.ids));return;
+    }
     privateReviews.guard(input?.threadId,input?.parentThreadId,input?.child,input?.params?.threadId,input?.params?.ancestorThreadId);
     if(url.pathname==='/api/mobile/task-target'){
      if(!validTaskId(input?.threadId)||Object.keys(input).length!==1)throw new Error('通知对话标识无效');
@@ -1505,7 +1509,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       const account=await readCurrentAccount();
       if(!demo)statistics.setAccount(account);
       const attachments=await resolveMessageAttachments(params);
-      return sideChats.send(params,attachments);
+      const sent=await sideChats.send(params,attachments);
+      if(sent?.turnId)uploads.confirmSent(params.attachmentIds);
+      return sent;
      });
      json(res,200,result);return;
     }
@@ -1577,6 +1583,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       const confirmSteer=!rootCall&&input.method==='turn/steer'?dshWakeup?.beginHumanSteer(params.threadId,params.expectedTurnId):null;
       const forward=()=>rootCall?(input.method==='thread/start'?dshMain.start(effective,input.dshModel):dshMain.call(input.method,effective,{userEvidence:humanText})):input.method==='thread/loaded/list'?routeRead(input.method,effective):input.method==='thread/summary'?titleSummary.summarizeSavedThread(currentThread):input.method==='account/read'?readCurrentAccount():sessions.call(input.method,effective);
       const output=input.method==='thread/list'?await dshMain.list(params,rpc.connected?p=>threadList.http(req,res,p):null,input.engine):MUTATING_METHODS.has(input.method)?await threadList.mutate(forward):await forward();
+      if((input.method==='turn/start'&&output?.turn?.id)||
+         (input.method==='turn/steer'&&output?.turnId&&output.turnId===params.expectedTurnId))uploads.confirmSent(input.attachmentIds);
       privateReviews.guardResult(output);
       if(!rootCall)statistics.acknowledge(input.method,effective,output);if(output?.thread){artifacts.bindThread(output.thread);files.bindThread(output.thread);}
       if(identityGeneration===accountIdentityGeneration){

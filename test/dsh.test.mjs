@@ -1,8 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DshTaskStore, dshConnectionSummary, dshStatusLabel, isDshItem, dshListSnapshot, dshEventsSnapshot, dshStatusSnapshot } from '../public/dsh.js';
+import { DshTaskStore, dshConnectionSummary, dshStatusLabel, isDshItem, dshListSnapshot, dshEventsSnapshot, dshStatusSnapshot, dshTaskLifecycleNotices } from '../public/dsh.js';
 const item = (id, tool, args={}, result={}, status='completed') => ({id,type:'mcpToolCall',server:'dsh_subagent',tool,arguments:args,result:{structuredContent:result},status});
 const store = () => {const s=new DshTaskStore();s.reset('thread-a');return s;};
+
+test('native dispatch and wait receipts keep distinct stable notices before and after the journal arrives',()=>{
+  const s=store(),id='child',rows=()=>dshTaskLifecycleNotices(s,'thread-a');
+  const ingest=(call,tool,generationId,status,extra={})=>s.ingest('thread-a',item(call,tool,{agent_id:id},{agent_id:id,generationId,status,...extra}));
+  ingest('start','dsh_start','g1','running');
+  const first=rows()[0].id;
+  ingest('wait','dsh_wait','g1','completed',{answer:'first answer'});
+  ingest('follow','dsh_followup','g2','running');
+  const second=rows().find(run=>run.runId==='g2')?.id;
+  assert.ok(second);assert.notEqual(first,second);
+  ingest('repeat','dsh_status','g1','completed',{answer:'stale answer'});
+  ingest('start','dsh_start','g1','running');
+  assert.equal(s.values()[0].status,'running');assert.equal(s.values()[0].answer,'');
+  assert.deepEqual(rows().map(r=>[r.id,r.kind]),[[first,'completed'],[second,'started']]);
+  s.ingestLiveList('thread-a',{items:[{agent_id:id,generationId:'g1',status:'completed'}],runs:[
+    {agentId:id,runId:'g1',generationId:'g1',taskTurn:1,status:'completed'}]});
+  assert.equal(s.values()[0].status,'running');assert.equal(rows().length,2);
+  s.ingestLiveList('thread-a',{items:[{agent_id:id,generationId:'g2',status:'completed'}],runs:[
+    {agentId:id,runId:'g1',taskTurn:1,status:'completed'},{agentId:id,runId:'g2',taskTurn:2,status:'completed'}]});
+  ingest('follow','dsh_followup','g2','running');
+  assert.deepEqual(rows().map(r=>[r.id,r.taskTurn,r.kind]),[[first,1,'completed'],[second,2,'completed']]);
+  assert.equal(s.values()[0].status,'completed');
+  assert.ok(rows().every(r=>!r.startedAt&&!r.endedAt));
+});
+test('a receipt with an explicit turn keeps its notice id when the monitor supplies the journal run id',()=>{
+  const s=store(),id='child',rows=()=>dshTaskLifecycleNotices(s,'thread-a');
+  s.ingest('thread-a',item('f','dsh_followup',{agent_id:id},{agent_id:id,taskTurn:2,status:'running'}));
+  const first=rows()[0].id;
+  assert.equal(rows()[0].taskTurn,2);
+  // The status endpoint may know only the generation until the journal links both markers.
+  s.ingest('thread-a',item('s','dsh_status',{agent_id:id},{agent_id:id,generationId:'g2',status:'completed'}));
+  s.ingestLiveList('thread-a',{items:[{agent_id:id,status:'completed'}],runs:[
+    {agentId:id,runId:'g2',generationId:'g2',taskTurn:2,status:'completed'}]});
+  assert.deepEqual(rows().map(r=>[r.id,r.runId,r.taskTurn,r.kind]),[[first,'g2',2,'completed']]);
+  s.ingest('thread-a',item('first','dsh_wait',{agent_id:id},{agent_id:id,taskTurn:1,status:'error',answer:'old'}),{older:true});
+  assert.equal(s.values()[0].status,'completed');assert.equal(rows().find(r=>r.taskTurn===2).id,first);
+});
 test('MCP tools present or authenticated is not connected evidence',()=>{let c=dshConnectionSummary([{name:'dsh_subagent',authStatus:'oAuth',tools:{dsh_start:{}}}]);assert.equal(c.connected,false);assert.match(c.label,/尚未检查会话连接/);c=dshConnectionSummary([{name:'dsh_subagent',runtimeStatus:'failed',authStatus:'oAuth'}]);assert.equal(c.connected,false);assert.match(c.label,/连接失败/);c=dshConnectionSummary([{name:'dsh_subagent',runtimeStatus:'connected',tools:{}}]);assert.equal(c.connected,true);});
 test('other servers cannot be misidentified as DSH',()=>{assert.equal(isDshItem({...item('a','dsh_start'),server:'unrelated'}),false);assert.equal(dshConnectionSummary([{name:'other',runtimeStatus:'connected'}]).connected,false);});
 test('completed MCP call does not imply completed DSH task',()=>{const s=store();s.ingest('thread-a',item('call','dsh_start'));const t=s.values()[0];assert.equal(t.status,undefined);assert.match(dshStatusLabel(t),/任务状态未知/);});

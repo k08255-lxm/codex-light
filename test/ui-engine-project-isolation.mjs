@@ -72,6 +72,13 @@ try{
   await page.addLocatorHandler(page.locator('#first-theme[open]'),()=>page.locator('#first-theme button[type=submit]').click());
   await page.goto(app.url);
   const nav=page.locator('#thread-list'),search=page.locator('#search'),prompt=page.locator('#prompt');
+  async function checkEngineMark(label,engine){
+    assert.ok(await label.evaluate(async(node,engine)=>{
+      const {icon}=await import('/icons.js');
+      const svg=node.querySelector(':scope > svg');
+      return svg?.isEqualNode(icon(document,'engine-'+engine))&&svg.getBoundingClientRect().width>0;
+    },engine),engine+' icon on '+label);
+  }
   const choose=async engine=>{
     const radio=page.locator('#engine-choice input[value="'+engine+'"]');if(!await radio.isVisible())await page.locator('#new-thread').click();
     await radio.check();assert.equal(await radio.isChecked(),true);
@@ -90,8 +97,13 @@ try{
     await page.waitForFunction(({name,label})=>document.querySelector('#thread-title')?.textContent.includes(name)&&
       document.querySelector('#thread-engine')?.innerText.toLowerCase().includes(label),{name:names[engine][0],label:engine});
     assert.ok(await page.locator('#thread-engine').isVisible());
+    await checkEngineMark(page.locator('#thread-engine'),engine);
   }
   await list('codex');assert.ok((await nav.innerText()).includes('Legacy Codex folder'));assert.ok((await nav.innerText()).includes('Saved-only legacy project'));
+  for(const engine of ['codex','dsh']){
+    await checkEngineMark(page.locator('.engine-option:has(input[value="'+engine+'"])'),engine);
+    await checkEngineMark(page.locator('[data-project-engine="'+engine+'"]'),engine);
+  }
   assert.doesNotMatch(await nav.innerText(),/dsh-saved-project|dsh-empty/);
   await openShared('codex');
   const projectGate=Promise.withResolvers(),projectRelease=Promise.withResolvers(),projectDelivered=Promise.withResolvers();

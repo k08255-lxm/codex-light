@@ -70,6 +70,50 @@ test('two metered requests in one running turn update cost, survive restart and 
  assert.equal(reopened.query(query).details.total,2);await reopened.close();
 });
 
+test('provider and model choices count metered requests across selections and stay fixed while paging',t=>{
+ const {service,start}=fixture();
+ const when=ms=>new Date(EPOCH+ms).toISOString();
+ const receipt=(turnId,sequence,provider,model,ms=sequence)=>({threadId:THREAD,turnId,endTokens:sequence*120,
+  timestamp:when(ms),tokens:total(),provider,model});
+ service.setAccount({type:'chatgpt',email:'first@example.test'});start('first','shared','p1');
+ const first=service.currentAccount.id;
+ const one=receipt('first',1,null,null); // The original request count resolves its route from its owning turn.
+ assert.equal(service.rememberRequest(one),true);assert.equal(service.rememberRequest(one),false);
+ service.rememberRequest(receipt('first',2,'p1','alpha'));
+ service.rememberRequest(receipt('first',3,'p2','shared'));
+ service.rememberRequest(receipt('first',4,'p3','outside',100)); // Upper bound is exclusive.
+ service.setAccount({type:'chatgpt',email:'second@example.test'});start('second','other','p2');
+ service.rememberRequest(receipt('second',5,'p2','other'));
+ start('unmetered','turn-only','p4');
+ const normalize=t.mock.method(service,'requestDetails');
+ const range={from:when(1),to:when(100),account:first};
+ const query={...range,detailLevel:'request',provider:'p1',limit:1};
+ const page=service.query(query);
+ const expected={requestCount:3,models:[{model:'shared',requestCount:2},{model:'alpha',requestCount:1}],providers:[
+  {provider:'p1',requestCount:2,models:[{model:'alpha',requestCount:1},{model:'shared',requestCount:1}]},
+  {provider:'p2',requestCount:1,models:[{model:'shared',requestCount:1}]},
+ ]};
+ assert.equal(page.totals.requestCount,2);assert.deepEqual(page.filterOptions,expected);
+ assert.equal(normalize.mock.callCount(),1);
+ service.rememberRequest(receipt('first',6,'p2','fresh'));
+ assert.deepEqual(service.query({...query,cursor:page.details.nextCursor}).filterOptions,expected);
+ assert.equal(normalize.mock.callCount(),1,'a cursor must reuse its original receipt snapshot');
+ for(const detailLevel of ['turn','request',undefined]){
+  const before=normalize.mock.callCount();
+  const filtered=service.query({...range,detailLevel,model:'no-match',provider:'missing'});
+  assert.equal(filtered.details.total,0);assert.equal(filtered.filterOptions.requestCount,4);
+  assert.equal(filtered.filterOptions.providers.length,2);
+  assert.equal(normalize.mock.callCount(),before+1,'pricing and filters share the normalized receipt rows');
+ }
+ assert.equal(service.query({...range,account:service.currentAccount.id}).filterOptions.requestCount,1);
+ assert.deepEqual(service.query({...range,scope:'local'}).filterOptions,{requestCount:0,models:[],providers:[]});
+ const unknown=receipt(null,7,null,null);unknown.threadId='unowned';
+ service.rememberRequest(unknown);
+ service.rememberRequest({...unknown,endTokens:8*120,provider:'p4'});
+ const unidentified=service.query({from:range.from,to:range.to,account:'unknown'}).filterOptions;
+ assert.deepEqual(unidentified,{requestCount:2,models:[],providers:[{provider:'p4',requestCount:1,models:[]}]});
+});
+
 test('live metrics use monotonic visible-text spans; tool gaps are excluded and deltas never retained',async()=>{
  const {service,event,start,time}=fixture();start();
  time(1000);event('item/agentMessage/delta',{itemId:'a',delta:'PRIVATE_FIRST_CHUNK'});

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDocument, visibleText } from './mini-dom.mjs';
 import { mountConversation } from '../public/activity-feed.js';
-import { TurnLedger, buildTurns } from '../public/state.js';
+import { TurnLedger, buildTurns,historyEntry } from '../public/state.js';
 import { DshTaskStore, dshTaskLifecycleNotices } from '../public/dsh.js';
 
 // A parent call that reports a DSH lifecycle in the conversation itself.
@@ -14,13 +14,13 @@ function mount({items=[],store,threadId='parent',onOpenAgent}={}){
   const document=createDocument(),host=document.createElement('div');document.body.append(host);
   const opened=[];
   const view=mountConversation(host,{getCwd:()=>'C:/proj',getThreadId:()=>threadId,
-    onOpenAgent:(id,kind)=>{opened.push({id,kind});if(onOpenAgent)onOpenAgent(id,kind);},
+    onOpenAgent:(id,kind,taskTurn)=>{opened.push({id,kind});onOpenAgent?.(id,kind,taskTurn);},
     getAgentNotices:()=>dshTaskLifecycleNotices(store,threadId)});
   const ledger=new TurnLedger();
   const render=()=>view.render(buildTurns(items,ledger));
   return {document,host,view,opened,render,ledger};
 }
-const notices=host=>host.querySelector('.agent-lifecycle-notices')?.querySelectorAll('.agent-lifecycle-event')||[];
+const notices=host=>host.querySelectorAll('.agent-lifecycle-event');
 const storeWith=(threadId,rows)=>{const store=new DshTaskStore();store.reset(threadId);for(const row of rows)store.ingestLiveStatus(threadId,row.agent_id,row,{checkedAt:row.updated_at});return store;};
 
 test('a finished task of this thread appears once in the conversation and opens its detail',()=>{
@@ -73,7 +73,7 @@ test('a task of another thread never reaches this conversation',()=>{
   assert.match(visibleText(notices(h.host)[0]),/Mine[\s\S]*已完成/);
 });
 
-test('a later wait or status receipt replaces the record instead of repeating it',()=>{
+test('a later wait receipt does not duplicate the previously observed ending',()=>{
   const store=storeWith('parent',[{agent_id:'child',name:'Child',status:'completed',updated_at:'2026-12-06T06:00:00.000Z'}]);
   const items=[user('u','t','跑一下')];
   const h=mount({items,store});
@@ -82,7 +82,7 @@ test('a later wait or status receipt replaces the record instead of repeating it
   // The parent later calls dsh_wait and the receipt lands in the conversation.
   items.push(dshCall('call-wait','dsh_wait',{agent_id:'child'},{agent_id:'child',name:'Child',status:'completed'}));
   h.render();
-  assert.equal(notices(h.host).length,0,'the conversation now carries its own record');
+  assert.equal(notices(h.host).length,1,'the receipt describes the same run');
   assert.match(visibleText(h.host),/Child[\s\S]*已完成/);
 });
 
@@ -96,14 +96,13 @@ test('an older status-only bridge preserves an observed ending when the same age
   items.push(dshCall('call-follow','dsh_followup',{agent_id:'child'},{agent_id:'child',name:'Child',status:'running'}));
   store.ingestLiveStatus('parent','child',{agent_id:'child',name:'Child',status:'running',updated_at:'2026-12-06T06:10:00.000Z'},{checkedAt:'2026-12-06T06:10:00.000Z'});
   h.render();
-  assert.equal(notices(h.host).length,1);
-  assert.match(visibleText(notices(h.host)[0]),/已完成/);
+  assert.equal(notices(h.host).length,2);
+  assert.ok(notices(h.host).some(row=>/已完成/.test(visibleText(row))));
   // It ends again with a real failure and that new state is what the conversation shows.
   store.ingestLiveStatus('parent','child',{agent_id:'child',name:'Child',status:'error',updated_at:'2026-12-06T06:20:00.000Z'},{checkedAt:'2026-12-06T06:20:00.000Z'});
   h.render();
   const rows=notices(h.host);
-  assert.equal(rows.length,1);
-  assert.equal(h.host.querySelectorAll('.agent-lifecycle-event').length,2);
+  assert.equal(rows.length,2);
   assert.match(visibleText(h.host),/Child[\s\S]*出错/);
 });
 
@@ -148,8 +147,63 @@ test('reopening after two completed runs recovers both even if the second start 
   items.push({...start,_turnId:'t'},{...wait,_turnId:'t'});
   push();h.render();
   assert.equal(h.host.querySelectorAll('.agent-lifecycle-event').length,2);
-  assert.equal(notices(h.host).length,1);
+  assert.equal(notices(h.host).length,2);
   assert.match(visibleText(h.host),/第 2 轮 · 已完成/);
   store.reset('parent');h.view.clear();push();h.render();
   assert.equal(h.host.querySelectorAll('.agent-lifecycle-event').length,2);
+});
+
+const time=minute=>Date.UTC(2026,11,6,6,minute);
+const output=(id,minute)=>historyEntry({turnId:'t',startedAtMs:time(minute)-1000,completedAtMs:time(minute),
+  item:{id,type:'agentMessage',text:id,phase:'commentary'}});
+const run=(number,minute,status='running')=>({agentId:'same',runId:'g'+number,taskTurn:number,
+  task:'任务'+number,status,startedAt:new Date(time(minute)).toISOString()});
+const feed=(store,runs)=>store.ingestLiveList('parent',{items:[{agent_id:'same',name:'同一个助手',status:runs.at(-1).status}],runs});
+function layout(host){
+  return host.descendants.flatMap(node=>{
+    if(['output-A','output-B','tail'].includes(node.dataset.itemId))return [node.dataset.itemId];
+    if(!node.classList.contains('agent-lifecycle-event'))return [];
+    const n=/第 (\d+) 轮/.exec(visibleText(node));return ['run-'+(n?.[1]??'unknown')];
+  });
+}
+test('separate parent outputs own the two runs; late status and wait never become their anchors, including cold history',()=>{
+  const items=[user('u','t','开始'),output('output-A',0)];
+  const store=new DshTaskStore();store.reset('parent');
+  const opened=[],runs=[run(1,1)],h=mount({items,store,onOpenAgent:(...args)=>opened.push(args)});
+  feed(store,runs);h.render();const first=notices(h.host)[0];
+  assert.deepEqual(layout(h.host),['output-A','run-1']);assert.match(visibleText(first),/进行中/);
+  items.push(output('output-B',6));runs.push(run(2,7));
+  runs[0]={...runs[0],status:'completed',endedAt:new Date(time(5)).toISOString()};
+  feed(store,runs);h.render();
+  assert.deepEqual(layout(h.host),['output-A','run-1','output-B','run-2']);
+  assert.equal(notices(h.host)[0],first);assert.match(visibleText(first),/第 1 轮 · 已完成/);
+  const second=notices(h.host)[1];assert.match(visibleText(second),/进行中/);
+  items.push(output('tail',9));
+  for(const [number,tool] of [[1,'dsh_wait'],[2,'dsh_status']]){
+    const receipt=dshCall('late-'+number,tool,{agent_id:'same'},{agent_id:'same',generationId:'g'+number,status:'completed'});
+    items.push(historyEntry({turnId:'t',startedAtMs:time(10+number),completedAtMs:time(10+number),item:receipt}));
+  }
+  runs[1]={...runs[1],status:'completed',endedAt:new Date(time(8)).toISOString()};
+  feed(store,runs);h.render();const expected=['output-A','run-1','output-B','run-2','tail'];
+  assert.deepEqual(layout(h.host),expected);assert.equal(notices(h.host)[0],first);assert.equal(notices(h.host)[1],second);
+  assert.match(visibleText(second),/第 2 轮 · 已完成/);
+  first.click();second.click();assert.deepEqual(opened,[['same','dsh',1],['same','dsh',2]]);
+  const reopened=new DshTaskStore();reopened.reset('parent');feed(reopened,runs);
+  const fresh=mount({items,store:reopened});fresh.render();assert.deepEqual(layout(fresh.host),expected);
+});
+test('expanding one output reveals its remaining runs without consuming the next output’s eight slots',()=>{
+  const items=[user('u','t','开始'),output('output-A',0),output('output-B',15),output('tail',30)];
+  const store=new DshTaskStore();store.reset('parent');
+  const runs=Array.from({length:19},(_,i)=>({...run(i+1,i<10?i+1:16+i-10,'completed'),agentId:i<10?'first':'second',endedAt:new Date(time(i<10?i+1:16+i-10)+1000).toISOString()}));
+  store.ingestLiveList('parent',{items:['first','second'].map(agent_id=>({agent_id,name:agent_id,status:'completed'})),runs});
+  const h=mount({items,store});h.render();
+  const initial=layout(h.host),between=(order,a,b)=>order.slice(order.indexOf(a)+1,order.indexOf(b));
+  assert.equal(between(initial,'output-A','output-B').length,8);
+  const second=between(initial,'output-B','tail');assert.equal(second.length,8);
+  assert.ok(second.every(id=>Number(id.slice(4))>=11));
+  const buttons=h.host.querySelectorAll('.agent-lifecycle-more');assert.equal(buttons.length,2);
+  const more=buttons.find(button=>/显示其余 2 轮/.test(visibleText(button)));assert.ok(more);more.click();
+  const all=layout(h.host);
+  assert.equal(between(all,'output-A','output-B').length,10);assert.deepEqual(between(all,'output-B','tail'),second);
+  assert.match(visibleText(h.host.querySelector('.agent-lifecycle-more')),/显示其余 1 轮/);
 });

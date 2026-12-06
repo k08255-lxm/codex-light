@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/session-controls.css">
 <link rel="stylesheet" href="/activity-feed.css">
 <link rel="stylesheet" href="/ui/views.css">
+<link rel="stylesheet" href="/ui/usage-filter.css">
 <link rel="stylesheet" href="/plugins.css">
 <link rel="stylesheet" href="/ui/account-view.css">
 <link rel="stylesheet" href="/ui/providers-view.css">
@@ -76,8 +77,8 @@
       <label class="side-search"><span data-icon="search"></span><input id="search" placeholder="搜索对话" aria-label="搜索对话"></label>
       <div class="side-section"><span id="project-engine-label" class="sr-only">Codex 项目</span>
         <div class="project-engine-switch" role="group" aria-label="切换项目引擎">
-          <button type="button" data-project-engine="codex" aria-pressed="true" title="恢复上次的 Codex 对话">Codex 项目</button>
-          <button type="button" data-project-engine="dsh" aria-pressed="false" title="恢复上次的 DSH 对话">DSH 项目</button>
+          <button type="button" class="engine-label" data-project-engine="codex" aria-pressed="true" title="恢复上次的 Codex 对话"><span data-icon="engine-codex"></span>Codex 项目</button>
+          <button type="button" class="engine-label" data-project-engine="dsh" aria-pressed="false" title="恢复上次的 DSH 对话"><span data-icon="engine-dsh"></span>DSH 项目</button>
         </div>
         <span class="side-actions"><button id="add-project" class="btn icon-only ghost" title="添加项目" aria-label="添加项目"><span data-icon="plus"></span></button><button id="refresh" class="btn icon-only ghost" title="刷新对话列表" aria-label="刷新对话列表"><span data-icon="refresh"></span></button></span></div>
       <div id="thread-scroll" class="thread-list"><nav id="thread-list" class="thread-list-content" aria-label="项目与对话"><p class="muted empty-list">正在连接…</p></nav>
@@ -112,7 +113,7 @@
   <!-- ===== Chat ===== -->
   <main id="chat-page" class="stage chat">
     <header class="stage-bar">
-      <div class="crumbs"><span id="project-name" class="crumb-project">工作区</span><span class="crumb-sep" aria-hidden="true">/</span><span class="thread-identity"><strong id="thread-title">新对话</strong><span id="thread-engine" hidden title="主引擎"></span></span><span id="thread-load-indicator" aria-hidden="true"></span><span id="thread-open-status" class="sr-only" role="status"></span></div>
+      <div class="crumbs"><span id="project-name" class="crumb-project">工作区</span><span class="crumb-sep" aria-hidden="true">/</span><span class="thread-identity"><strong id="thread-title">新对话</strong><span id="thread-engine" class="engine-label" hidden title="主引擎"></span></span><span id="thread-load-indicator" aria-hidden="true"></span><span id="thread-open-status" class="sr-only" role="status"></span></div>
       <div class="stage-actions">
         <button id="toggle-details" class="btn ghost small" aria-pressed="false" aria-controls="details" aria-label="子代理" title="子代理"><span data-icon="branch"></span><span class="label">子代理</span></button>
         <button id="thread-menu-button" class="btn icon-only ghost" aria-label="对话操作" aria-haspopup="menu" aria-expanded="false" title="对话操作"><span data-icon="more"></span></button>
@@ -127,10 +128,10 @@
       <p id="history-load-status" class="history-load-status" role="status" aria-live="polite"></p>
       <div id="welcome" class="welcome">
         <fieldset id="engine-choice" class="engine-choice">
-          <legend class="engine-choice-label">主引擎</legend>
+          <legend class="sr-only">选择对话引擎</legend>
           <div class="engine-options">
-            <label class="engine-option"><input type="radio" name="engine-choice" value="codex" checked><span class="engine-option-name">Codex</span><span class="engine-option-note">可派 DSH 子代理</span></label>
-            <label class="engine-option"><input type="radio" name="engine-choice" value="dsh"><span class="engine-option-name">DSH</span><span class="engine-option-note">可派 Codex 子代理</span></label>
+            <label class="engine-option"><input type="radio" name="engine-choice" value="codex" checked><span data-icon="engine-codex"></span><span class="engine-option-name">Codex</span><span class="engine-option-note">可派 DSH 子代理</span></label>
+            <label class="engine-option"><input type="radio" name="engine-choice" value="dsh"><span data-icon="engine-dsh"></span><span class="engine-option-name">DSH</span><span class="engine-option-note">可派 Codex 子代理</span></label>
           </div>
         </fieldset>
         <div class="welcome-greeting">

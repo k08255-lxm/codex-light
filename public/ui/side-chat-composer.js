@@ -15,7 +15,7 @@ export function clearSideChatAttachments(chat){
  for(const id of chat.files.ids())chat.files.remove(id);
 }
 
-export function mountSideChatComposer({document,form,field,send,current,getModels,getDefaults,prepareAttachment,onChange,isRetained}){
+export function mountSideChatComposer({document,form,field,send,current,getModels,getDefaults,prepareAttachment,discardImages,onChange,isRetained}){
  const make=(tag,cls)=>{const el=document.createElement(tag);if(cls)el.className=cls;return el;};
  const makeSelect=(name,id)=>{const el=make('select');el.id='side-chat-'+id;el.title=name;el.setAttribute('aria-label',name);return el;};
  const preferences=make('div','side-chat-preferences'),tools=make('div','side-chat-tools'),attachments=make('div','side-chat-attachments');
@@ -78,7 +78,17 @@ export function mountSideChatComposer({document,form,field,send,current,getModel
    const chip=image?make('div','attachment-chip'):fileAttachmentCard(document,file,file.riskWarning?'发送前需确认风险':undefined);
    if(image){const thumbnail=make('img');thumbnail.src=chat.previews.get(file.id);thumbnail.alt=file.name;thumbnail.title=file.name;chip.append(thumbnail);}
    const remove=make('button','icon-btn');remove.type='button';remove.title='取消附带 '+file.name;remove.setAttribute('aria-label',remove.title);remove.append(icon(document,'close'));
-   remove.addEventListener('click',()=>{draft.remove(file.id);if(image){URL.revokeObjectURL(chat.previews.get(file.id));chat.previews.delete(file.id);}renderAttachments(chat);onChange(chat);});
+   remove.addEventListener('click',async()=>{
+    if(chat!==current()||chat.pending||chat.sending||chat.uploading)return;
+    try{
+     if(image){
+      chat.uploading=true;chat.error='';onChange(chat);await discardImages([file.id]);
+      const url=chat.previews.get(file.id);if(url)URL.revokeObjectURL(url);chat.previews.delete(file.id);
+     }
+     draft.remove(file.id);
+    }catch(error){chat.error='图片移除未确认，可再次点击取消附带。'+error.message;}
+    finally{if(image)chat.uploading=false;if(chat===current()){renderAttachments(chat);onChange(chat);}}
+   });
    chip.append(remove);rows.append(chip);
   }
   attachments.replaceChildren(rows);

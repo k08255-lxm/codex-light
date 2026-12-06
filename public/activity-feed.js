@@ -1,3 +1,4 @@
+import { createAgentNoticePlacement } from './agent-notices.js';
 import { historyViewport } from './history-viewport.js';
 import { mountTurnTimeline } from './ui/turn-timeline.js';
 import { browserCompletionTitle, renderBrowserCompletion } from './ui/browser-activity.js';
@@ -627,7 +628,6 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
   const longPositions = new Map(); // Reading position survives viewport-only unmounts.
   const asyncInputs = new Map(); // thread/item identity keeps unsubmitted drafts across history refreshes.
   const noticeNodes = new Map(); // lifecycle record id -> node, so a repeated render keeps the same button
-  let noticeBox = null;
   let runningClocks = [];
   const scroller = host.closest?.('#conversation');
   const rail = scroller && document.getElementById?.('turn-timeline');
@@ -833,60 +833,14 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const dsh=item.type==='mcpToolCall'&&/dsh/i.test(item.server||'')&&(item.arguments?.agent_id||dshToolResultAgentId(item.result));
     return dsh?{id:dsh,source:'dsh'}:null;
   }
-  const MAX_AGENT_NOTICES = 8;
-  let showAllNotices = false;
-  let receiptRuns = new Map();
-  // Native dispatch receipts place a monitor record in the conversation. A run that has no
-  // receipt (for instance a local bridge launch) still appears once below the transcript.
-  function agentNotices(list) {
-    const rows = getAgentNotices?.() || [];
-    const byAgent = new Map(), byItem = new Map(), placed = new Set(), turnKeys = new Map(), matched = new Map();
-    for (const row of rows) {
-      if (!byAgent.has(row.agentId)) byAgent.set(row.agentId, []);
-      byAgent.get(row.agentId).push(row);
-    }
-    for (const turn of byAgent.size ? list : []) {
-      const entries = [];
-      for (const item of turn.items || []) {
-        const event = dshLifecycleEvent(item);
-        const runs = event && byAgent.get(event.id);
-        if (!runs) continue;
-        let run = runs.find(r => r.id === receiptRuns.get(item.id));
-        if (event.generationId) run = runs.find(r => r.runId === event.generationId);
-        else if (event.taskTurn) run = runs.find(r => r.taskTurn === event.taskTurn);
-        else if (!run && item.tool === 'dsh_start') run = runs.find(r => r.taskTurn === 1);
-        else if (!run && event.kind === 'started') {
-          const task = item.arguments?.task || item.arguments?.message || item.arguments?.prompt;
-          const matching = typeof task === 'string' ? runs.filter(r => r.task && task.startsWith(r.task)) : [];
-          if (matching.length === 1) run = matching[0];
-          if (!run && !matching.length && !event.generationId) {
-            const active = runs.filter(r => r.kind === 'started' && r.runId?.startsWith('observed:'));
-            if (active.length === 1) run = active[0];
-          }
-        } else if (!run) {
-          const at = item._completedAtMs || item._startedAtMs;
-          if (at) run = runs.find(r => r.kind === event.kind && Date.parse(r.endedAt) <= at &&
-            !runs.some(next => next.taskTurn > r.taskTurn && Date.parse(next.startedAt) <= at));
-        }
-        if (!run && runs.length === 1 && runs[0].kind === event.kind && !event.generationId && !event.taskTurn) run = runs[0];
-        if (!run) continue;
-        matched.set(item.id,run.id);
-        byItem.set(item.id, placed.has(run.id) ? null : run);
-        entries.push([item.id,run.id,run.name,run.label,run.task]);
-        placed.add(run.id);
-      }
-      if (entries.length) turnKeys.set(turn.id,JSON.stringify(entries));
-    }
-    receiptRuns = matched;
-    const pending = rows.filter(row => !placed.has(row.id));
-    const shown = showAllNotices ? pending : pending.slice(0,MAX_AGENT_NOTICES);
-    return { byItem, turnKeys, rows:shown, hidden:pending.length-shown.length };
-  }
+  const noticePlacement = createAgentNoticePlacement(document.defaultView);
+  const expandedNotices = new Set();
   function noticeButton(row) {
     let node = noticeNodes.get(row.id);
     if (!node) {
       node = el(document, 'button', 'agent-lifecycle-event'); node.type = 'button'; node.dataset.itemId = row.id;
       node.append(createAgentAvatar(document,row.agentId),el(document,'strong'),el(document,'span'),icon(document,'right',{ size:14 }));
+      node.children[2].setAttribute('aria-live','polite');
       node.addEventListener('click', () => onOpenAgent?.(row.agentId,row.source,row.taskTurn));
       noticeNodes.set(row.id,node);
     }
@@ -895,21 +849,18 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     if (row.task && node.title !== row.task) node.title = row.task;
     return node;
   }
-  function updateAgentNotices({rows,hidden,byItem},nodes) {
-    const keep = new Set(rows.map(row => row.id));
-    for (const row of byItem.values()) if (row) keep.add(row.id);
-    for (const id of noticeNodes.keys()) if (!keep.has(id)) noticeNodes.delete(id);
-    if (!rows.length) return;
-    if (!noticeBox) { noticeBox = el(document,'div','agent-lifecycle-notices'); noticeBox.setAttribute('role','status'); }
-    const children = rows.map(noticeButton);
-    if (hidden) {
-      const more = el(document,'button','subtle agent-lifecycle-more',`显示其余 ${hidden} 轮子代理任务`);
+  function appendNotices(group, anchor, children, turnId) {
+    if (!group) return;
+    const visible = expandedNotices.has(anchor) ? group : group.slice(-8);
+    children.push(...visible.map(noticeButton));
+    if (visible.length < group.length) {
+      const more = el(document,'button','subtle agent-lifecycle-more',`显示其余 ${group.length-visible.length} 轮子代理任务`);
       more.type = 'button';
-      more.addEventListener('click', () => { showAllNotices=true; render(lastList,{follow:false}); });
+      more.addEventListener('click', () => {
+        expandedNotices.add(anchor); touchedTurns.add(turnId); render(lastList,{follow:false});
+      });
       children.push(more);
     }
-    reconcile(noticeBox,children);
-    nodes.push(noticeBox);
   }
 
   function rowView(item, expandable) {
@@ -1184,10 +1135,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     reconcile(view.list, nodes);
   }
 
-  function turnView(id) {
-    const node = el(document, 'section', 'turn');
-    node.dataset.turnId = id;
-    const footer = el(document, 'p', 'turn-footer');
+  function workGroup(id, key = id) {
     const work = el(document, 'details', 'turn-work');
     const summary = el(document, 'summary', 'turn-work-summary');
     const workLabel = el(document, 'span', 'turn-work-label');
@@ -1196,14 +1144,23 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const closeWork = el(document, 'button', 'turn-work-close', '收起本轮过程');
     closeWork.type = 'button'; closeWork.append(icon(document, 'up', {size: 14}));
     work.append(closeWork);
-    summary.addEventListener('click', () => {workChoices.set(id,!work.open);touchedTurns.add(id);scrollController?.pause(summary);});
+    summary.addEventListener('click', () => {workChoices.set(key,!work.open);touchedTurns.add(id);scrollController?.pause(summary);});
     closeWork.addEventListener('click', () => {
       scrollController?.pause(summary);
-      workChoices.set(id,false);work.open = false;touchedTurns.add(id);
+      workChoices.set(key,false);work.open = false;touchedTurns.add(id);
       summary.focus({preventScroll: true});
       if(!scrollController)summary.scrollIntoView({block: 'nearest'});
     });
-    const view = { node, footer, work, workLabel, workBody, segments: new Map(), messages: new Map(), compactions: new Map(), events: new Map(), files: null, images: new Map() };
+    return { work,workLabel,workBody,key };
+  }
+
+  function turnView(id) {
+    const node = el(document, 'section', 'turn');
+    node.dataset.turnId = id;
+    const footer = el(document, 'p', 'turn-footer');
+    const group = workGroup(id);
+    const { work } = group;
+    const view = { node, footer, ...group, noticeGroups:new Map(), segments: new Map(), messages: new Map(), compactions: new Map(), events: new Map(), files: null, images: new Map() };
     work.addEventListener('toggle', () => {
       const finalMessage = view.messages.get(view.finalAnswerId);
       if (finalMessage) showMessageImages(finalMessage, work.open);
@@ -1258,7 +1215,10 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     if (sameOrder) for (const turn of list) { const before = previous.get(turn.id); if (!before || !sameTurnContent(before, turn)) changed.add(turn.id); }
     for (const id of touchedTurns) changed.add(id);
     touchedTurns.clear();
-    const notices = agentNotices(list);
+    if(!viewportOnly || !answerHistory)answerHistory=asyncAnswerHistory(list,getThreadId());
+    const {answered, echoes} = answerHistory;
+    const rows = getAgentNotices?.() || [];
+    const notices = noticePlacement.project(list,rows,getThreadId(),echoes);
     for (const [id, view] of turns) if (view.noticeKey !== notices.turnKeys.get(id)) changed.add(id);
     const measureAll = jumpIndex !== null || revealTurnId !== null || !sameOrder;
     lastList = list;
@@ -1290,8 +1250,6 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     let firstVisible=-1,lastVisible=-1;
     const keep = new Set(); const nodes = []; runningClocks = [];
     const visibleIds = new Set();
-    if(!viewportOnly || !answerHistory)answerHistory=asyncAnswerHistory(list,getThreadId());
-    const {answered, echoes} = answerHistory;
     const touchesAnswers = turn => (echoes.size || answered.size) ? (turn.items?.some(item => echoes.has(item.id) || answered.has(item.id)) ?? false) : false;
     for (const [index, turn] of list.entries()) {
       if(layout?.[index].visible){if(firstVisible<0)firstVisible=index;lastVisible=index;visibleIds.add(turn.id);}
@@ -1331,6 +1289,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         .filter(answer => answer.phase !== 'partial_answer' && !asyncInputDefinition(answer)).at(-1) : null;
       view.finalAnswerId = finalAnswer?.id;
       const imageKeys = new Set(), completedImages = [];
+      const outsideNotices = new Set();
       let operations=[];
       const flushOperations=tail=>{
         if(!operations.length)return;
@@ -1347,9 +1306,13 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       const batchOpen = agentExpanded.get(turn.id) ?? (!turn.finished && batch?.running);
       let batchShown = false;
       for(const item of chronological){
-        if(notices.byItem.has(item.id)){
-          const row=notices.byItem.get(item.id);
-          if(row){flushOperations(false);children.push(noticeButton(row));}
+        if(notices.receipts.has(item.id)){
+          if (notices.after.has(item.id)) {
+            flushOperations(false);
+            const from = children.length;
+            appendNotices(notices.after.get(item.id),item.id,children,turn.id);
+            for (const node of children.slice(from)) outsideNotices.add(node);
+          }
           continue;
         }
         if(batch?.items.has(item)){
@@ -1423,6 +1386,12 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         if(!message){message=messageView(item);view.messages.set(item.id,message);}
         if (item.type === 'agentMessage') showMessageImages(message, item.id !== view.finalAnswerId || view.work.open);
         messageIds.add(item.id);updateMessage(message,item,{steer:steerIds.has(item.id),confirmedAnswers:answered.get(item.id)});children.push(message.node);
+        if (notices.after.has(item.id)) {
+          const from = children.length;
+          appendNotices(notices.after.get(item.id),item.id,children,turn.id);
+          outsideNotices.add(message.node);
+          for (const node of children.slice(from)) outsideNotices.add(node);
+        }
         if (artifacts && turn.finished && item.type === 'agentMessage') completedImages.push(...messageGalleryImages(message));
       }
       flushOperations(true);
@@ -1453,21 +1422,51 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         // A mid-turn partial answer or question stays where it occurred, beside its reply.
         const firstUser = view.messages.get(turn.segments[0]?.user?.id)?.node;
         const finalNode = finalAnswer && view.messages.get(finalAnswer.id)?.node;
-        const outside = new Set([firstUser, finalNode, view.files?.node, gallery]);
-        const intermediates = children.filter(child => !outside.has(child));
-        const rest = children.filter(child => outside.has(child));
-        const insertion = firstUser ? rest.indexOf(firstUser) + 1 : 0;
-        if (intermediates.length) {
-          if(!view.work.parentElement)view.work.open=workChoices.get(turn.id)??(agentExpanded.get(turn.id)===true);
-          setText(view.workLabel, footer || ('已处理 ' + turn.processCount + ' 步'));
-          view.work.dataset.kind = turn.status;
-          reconcile(view.workBody, intermediates);
-          rest.splice(insertion, 0, view.work);
-        } else if (footer) { rest.splice(insertion, 0, view.footer); }
+        const outside = new Set([firstUser, finalNode, view.files?.node, gallery, ...outsideNotices]);
+        const rest = [];
+        if (outsideNotices.size) {
+          // Keep each assignment and its status visible after the parent turn finishes.
+          // Fold only the consecutive intermediate steps between those visible messages.
+          let pending = [], boundary = '';
+          const used = new Set();
+          const flush = () => {
+            if (!pending.length) return;
+            const key = JSON.stringify([turn.id,boundary]);
+            let group = boundary ? view.noticeGroups.get(key) : view;
+            if (!group) { group = workGroup(turn.id,key); view.noticeGroups.set(key,group); }
+            used.add(key);
+            if (!group.work.parentElement) group.work.open = workChoices.get(group.key) ?? false;
+            setText(group.workLabel, '查看本段过程');
+            group.work.dataset.kind = turn.status;
+            reconcile(group.workBody,pending);
+            rest.push(group.work); pending = [];
+          };
+          for (const child of children) {
+            if (!outside.has(child)) { pending.push(child); continue; }
+            flush(); rest.push(child);
+            if (outsideNotices.has(child) && child.dataset.itemId) boundary = child.dataset.itemId;
+          }
+          flush();
+          for (const key of view.noticeGroups.keys()) if (!used.has(key)) view.noticeGroups.delete(key);
+          if (footer) rest.push(view.footer);
+        } else {
+          const intermediates = children.filter(child => !outside.has(child));
+          rest.push(...children.filter(child => outside.has(child)));
+          const insertion = firstUser ? rest.indexOf(firstUser) + 1 : 0;
+          if (intermediates.length) {
+            if(!view.work.parentElement)view.work.open=workChoices.get(turn.id)??(agentExpanded.get(turn.id)===true);
+            setText(view.workLabel, footer || ('已处理 ' + turn.processCount + ' 步'));
+            view.work.dataset.kind = turn.status;
+            reconcile(view.workBody, intermediates);
+            rest.splice(insertion, 0, view.work);
+          } else if (footer) { rest.splice(insertion, 0, view.footer); }
+        }
         if(finalNode&&usageSource&&onFork&&getThreadId()){
           view.actions??=createTurnActions(document,{threadId:getThreadId(),turnId:turn.id,source:usageSource,onCopy,onFork,getContext,ensurePrices,costCurrency});
           view.actions.update(view.messages.get(finalAnswer.id).text||'',retentionOf(finalAnswer,['text']).complete);
-          rest.splice(rest.indexOf(finalNode)+1,0,view.actions.node);
+          let insertion = rest.indexOf(finalNode)+1;
+          while (outsideNotices.has(rest[insertion]) && !rest[insertion]?.classList.contains('message')) insertion++;
+          rest.splice(insertion,0,view.actions.node);
         }
         reconcile(view.node, rest);
       } else {
@@ -1479,7 +1478,8 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       runningClocks.push(...clocks);
     }
     for (const [id, view] of turns) if (!keep.has(id)) { releaseTurn(view); turns.delete(id); }
-    updateAgentNotices(notices, nodes);
+    const present = new Set(rows.map(row => row.id));
+    for (const id of noticeNodes.keys()) if (!present.has(id)) noticeNodes.delete(id);
     const focused = document.activeElement; const keepFocus = focused && host.contains(focused);
     reconcile(host, nodes);
     firstEdge=firstVisible>0?nodes[firstVisible]:null;
@@ -1546,7 +1546,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const info=describeItem(items.at(-1),now);
     updateOperationSummary(process.summary,process.label.dataset.caption,`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`);
   } }
-  function clear() { timeline?.clear();usageSource?.clear();longPositions.clear(); lastList=[];heights.clear();placeholders.clear();touchedTurns.clear(); for(const view of turns.values())releaseTurn(view);turns.clear(); longPositions.clear(); userOpen.clear(); agentExpanded.clear(); workChoices.clear(); fileState.clear(); noticeNodes.clear(); receiptRuns.clear(); noticeBox=null; showAllNotices=false; runningClocks = []; host.replaceChildren(); artifacts?.clear(); }
+  function clear() { timeline?.clear();usageSource?.clear();longPositions.clear(); lastList=[];heights.clear();placeholders.clear();touchedTurns.clear(); for(const view of turns.values())releaseTurn(view);turns.clear(); longPositions.clear(); userOpen.clear(); agentExpanded.clear(); workChoices.clear(); fileState.clear(); noticeNodes.clear(); noticePlacement.clearReceipts(); expandedNotices.clear(); runningClocks = []; host.replaceChildren(); artifacts?.clear(); }
   function revealItem(itemId) {
     const turn = lastList.find(row => row.items?.some(item => item.id === itemId));
     if (!turn) return null;

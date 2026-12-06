@@ -134,7 +134,7 @@ h1,h2,h3 { text-wrap: balance; } p { text-wrap: pretty; }
 .segmented button[aria-checked="true"], .segmented button[aria-selected="true"], .segmented button[aria-pressed="true"], .segmented button.active { background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--border-strong); }
 
 /* ---------- Shell ---------- */
-.app { display: flex; height: 100dvh; overflow: hidden; }
+.app { display: flex; height: 100dvh; overflow: clip; }
 .rail { width: var(--rail-width); flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 0; background: var(--rail); border-right: 1px solid var(--border); }
 .rail-brand { display: grid; place-items: center; width: 34px; height: 34px; margin-bottom: 8px; color: var(--brand); }
 .rail-brand .ui-icon { width: 24px; height: 24px; stroke-width: 2.2; }
@@ -166,8 +166,8 @@ h1,h2,h3 { text-wrap: balance; } p { text-wrap: pretty; }
 @media (max-width:760px) {
   .native-caption-integrated #chat-sidebar .side-head { justify-content: flex-end; }
 }
-.new-chat { display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: var(--radius-row); border: 1px solid color-mix(in srgb, var(--brand) 34%, transparent); background: color-mix(in srgb, var(--brand) 10%, var(--sidebar)); color: var(--text); font-size: .875rem; font-weight: 500; text-align: left; }
-.new-chat .ui-icon { width: 17px; height: 17px; color: var(--brand); }
+.new-chat { display: flex; align-items: center; gap: 10px; width: 100%; height: var(--sidebar-row-height); padding: 0 8px; border-radius: var(--radius-row); color: var(--text); font-size: .875rem; text-align: left; }
+.new-chat .ui-icon { width: 17px; height: 17px; }
 .new-chat kbd { margin-left: auto; border: 0; padding: 0; color: var(--muted); }
 /* Search is a real control, not a bare row: it has to be findable without hovering. */
 .side-search { display: flex; align-items: center; gap: 8px; height: 32px; margin-top: 6px; padding: 0 9px; border-radius: var(--radius-control); border: 1px solid var(--border); background: var(--control-bg); color: var(--tertiary); }
@@ -206,6 +206,8 @@ main.stage { display: flex; flex: 1; flex-direction: column; min-width: 0; min-h
 /* The conversation title is the page identity: it outranks the project crumb by weight, not by size. */
 #thread-title { font-weight: 600; }
 #thread-engine { flex: none; font-size: .75rem; color: var(--secondary); }
+.engine-label:not([hidden]) { display: inline-flex; align-items: center; gap: .375em; }
+.engine-label > .ui-icon { width: 1.125em; height: 1.125em; }
 #thread-load-indicator {
   visibility: hidden;
 }
@@ -284,11 +286,12 @@ dialog::backdrop { background: var(--overlay); }
 /* Main engine of a new conversation: two native radios, one line each. The checked dot and a doubled
    accent frame carry the selection together, so it never depends on colour alone; the surface itself
    stays put, because a tinted fill would drop the note text under 4.5:1 in the light palettes. */
-.engine-choice { grid-row: 1; align-self: start; width: min(100%, 34rem); min-width: 0; margin: clamp(4px, 2vh, 20px) 0 0; padding: 0; border: 0; }
-.engine-choice-label { padding: 0; margin: 0 0 8px; color: var(--tertiary); font-size: .75rem; font-weight: 500; }
+.engine-choice { grid-row: 1; align-self: start; width: min(100%, 34rem); min-width: 0; margin: clamp(0px, .75vh, 6px) 0 0; padding: 0; border: 0; }
 .engine-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(12px, 2vw, 20px); }
-.engine-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; align-items: center; gap: 2px 10px; min-height: 56px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); text-align: start; cursor: pointer; }
-.engine-option input { grid-row: 1 / span 2; margin: 0; }
+.engine-option { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; align-items: center; gap: 2px clamp(4px, 1vw, 10px); min-height: 56px; padding: 10px clamp(6px, 1.4vw, 12px); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); text-align: start; cursor: pointer; }
+.engine-option > .ui-icon { grid-column: 1; grid-row: 1 / span 2; width: 2.25rem; height: 2.25rem; color: var(--text); }
+.engine-option input { grid-column: 3; grid-row: 1 / span 2; margin: 0; }
+.engine-option-name, .engine-option-note { grid-column: 2; }
 .engine-option-name { color: var(--text); font-size: .9375rem; font-weight: 600; line-height: 1.35; }
 .engine-option-note { color: var(--secondary); font-size: .75rem; line-height: 1.45; }
 .engine-option:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }

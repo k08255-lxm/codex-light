@@ -2,7 +2,7 @@ import {icon} from '../icons.js';
 import {renderMarkdown} from '../markdown.js';
 import {makeMutation} from '../submissions.js';
 import {createSideChatDraft,clearSideChatAttachments,mountSideChatComposer} from './side-chat-composer.js';
-import {fileAttachmentCard} from '../attachments.js';
+import {discardImageUploads,fileAttachmentCard} from '../attachments.js';
 
 export function createSelectionSideChat({document,api,getSettings=()=>({}),getServerInstance=()=>null,
  getModels=()=>[],getDefaults=()=>null,prepareAttachment,confirmFiles}) {
@@ -27,7 +27,7 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
  const send=button('side-chat-send','发送辅助对话问题','up');send.type='submit';send.className='side-chat-send';
  form.append(quotes,field,send);footer.append(status,form);panel.append(head,transcript,footer);page.append(panel);
  const sheet=make('dialog','side-chat-sheet');sheet.setAttribute('aria-labelledby',title.id);document.body.append(sheet);
- const composer=mountSideChatComposer({document,form,field,send,current,getModels,getDefaults,prepareAttachment,onChange:controls,
+ const composer=mountSideChatComposer({document,form,field,send,current,getModels,getDefaults,prepareAttachment,discardImages:ids=>discardImageUploads(api,ids),onChange:controls,
   isRetained:chat=>chats.get(chat.threadId)===chat});
  function position() {
   if(!shown)return;
@@ -86,7 +86,7 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
  function controls(chat){
   if(!shown||chat!==current())return;
   const running=chat.snapshot?.status==='running';
-  const note=chat.error||chat.snapshot?.error||(chat.uploading?'正在准备附件…':chat.sending?'正在发送…':running?'正在回复…':chat.snapshot?.status==='interrupted'?'回复已停止。':'');
+  const note=chat.error||chat.snapshot?.error||(chat.uploading?'正在处理附件…':chat.sending?'正在发送…':running?'正在回复…':chat.snapshot?.status==='interrupted'?'回复已停止。':'');
   status.textContent=note;status.hidden=!note;
   const retry=Boolean(chat.pending&&!chat.sending);
   field.readOnly=Boolean(chat.pending||chat.sending);

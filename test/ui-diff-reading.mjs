@@ -84,7 +84,19 @@ try {
   emit('turn/started',{turnId:'next-turn',turn:{id:'next-turn',status:'inProgress'}});
   await pill.locator('.pill-text').filter({hasText:'2 个文件已更改'}).waitFor();
   await pill.click();
-  await page.locator('#changes-panel .changes-file').filter({hasText:'fixture.js'}).waitFor();
+  const panelFile=page.locator('#changes-panel .changes-file').filter({hasText:'fixture.js'});
+  await panelFile.click();
+  const headerHits=await panelFile.evaluate(button=>{
+    const panel=button.closest('.changes-panel'),head=panel.querySelector('.changes-head');
+    const list=panel.querySelector('.changes-list'),diff=panel.querySelector('.diff-view');
+    list.scrollTop=100;diff.scrollTop=180;diff.scrollLeft=120;
+    const rect=head.getBoundingClientRect();
+    const hit=[8,24,42,rect.width-20].map(x=>head.contains(document.elementFromPoint(rect.x+x,rect.y+rect.height/2)));
+    return {hit,offsets:[list.scrollTop,diff.scrollTop,diff.scrollLeft]};
+  });
+  assert.ok(headerHits.offsets.every(n=>n>0),'the long diff and its file list have scrolled');
+  assert.ok(headerHits.hit.every(Boolean),'the title and close button stay above the scrolled line-number gutter');
+  checks.push('line numbers cannot cover the title or close button in a scrolled diff panel');
   const jump=page.locator('.scroll-to-bottom');
   if(await jump.isVisible()){
     await page.waitForFunction(()=>{

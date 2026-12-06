@@ -30,6 +30,7 @@ await writeFile(known.path,[
 ].map(JSON.stringify).join('\n')+'\n');
 let costHistoryReads=0;
 const app=await createServer({client,cwd:root,demo:true,desktop:true,desktopStateRoot:path.join(dir,'desktop'),projectsRoot:path.join(dir,'projects'),statisticsRoot:path.join(dir,'statistics'),
+ dshConnectionService:{read:async()=>({exists:false})},
  contextHistoryReader:options=>{if(options.includeCost)costHistoryReads++;return readInlineHistoryContext({...options,roots:[dir]});}});
 await app.started;
 const headers={Authorization:'Bearer '+app.token,'Content-Type':'application/json'};
@@ -143,6 +144,27 @@ try{
   await kpi.locator('.kpi-value').filter({hasText:'3.2M'}).waitFor();
   assert.match(await kpi.getAttribute('title'),/3,213,418/);
   assert.match(await kpi.locator('.kpi-sub').textContent(),/13\.4k/);
+  const stats=page.locator('#stats-root'),choices=stats.getByRole('radiogroup',{name:'按应用筛选'});
+  const all=choices.getByRole('radio',{name:'全部',exact:true});
+  assert.equal(await all.innerText(),'全部');
+  for(const name of ['Codex','DSH'])assert.equal(await choices.getByRole('radio',{name,exact:true}).locator('svg,img').count(),1);
+  const query=async(action,predicate)=>{
+    await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/statistics/query')&&predicate(r.request().postDataJSON())),action()]);
+    await page.waitForFunction(()=>document.querySelector('#stats-root').getAttribute('aria-busy')!=='true');
+  };
+  const filter=stats.locator('.usage-filter-trigger'),providers=page.getByRole('menu',{name:'供应商',exact:true}),models=page.getByRole('menu',{name:'模型',exact:true});
+  const pick=(menu,label)=>menu.getByRole('menuitemradio',{name:label,exact:true}),narrow=page.viewportSize().width<760;
+  const withinView=async node=>{const b=await node.boundingBox(),v=page.viewportSize();assert.ok(b&&b.x>=-1&&b.y>=-1&&b.x+b.width<=v.width+1&&b.y+b.height<=v.height+1,JSON.stringify(b));};
+  await withinView(filter);await filter.click();await withinView(providers);
+  const provider=pick(providers,'local');
+  if(narrow)await provider.tap();else{await provider.focus();await page.keyboard.press('ArrowRight');}
+  await withinView(models);
+  await query(()=>pick(models,'usage-fixture').click(),b=>b.provider==='local'&&b.model==='usage-fixture');
+  await query(()=>choices.getByRole('radio',{name:'DSH',exact:true}).click(),b=>b.appType==='dsh'&&!b.provider&&!b.model);
+  await query(()=>all.click(),b=>b.appType==='all'&&!b.provider&&!b.model);
+  const appCell=stats.locator('.data-table tbody tr td:nth-child(2)').first();
+  assert.equal((await appCell.innerText()).trim(),'Codex');assert.equal(await appCell.locator('svg,img').count(),1);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const bar=page.locator('.bar-chart .bar').first(), hit=page.locator('.bar-chart .hit').first();
   await hit.focus();await page.locator('.chart-readout').waitFor();
   const tip=await page.locator('.chart-readout').boundingBox(),column=await bar.boundingBox();
@@ -223,6 +245,8 @@ try{
   });
   await page.locator('#rail-usage').click();
   const select=page.getByLabel('费用显示币种'),detail=page.getByRole('dialog',{name:'费用明细'});
+  const pricingSettings=page.locator('#stats-root .pricing-settings');
+  if(!await pricingSettings.evaluate(node=>node.open))await pricingSettings.locator('summary').click();
   const currencyControl=select.locator('..');
   assert.equal((await currencyControl.locator('span[aria-hidden=true]').first().textContent()),'USD');
   const dateControl=page.locator('[aria-controls="usage-range-panel"]');
@@ -248,9 +272,10 @@ try{
   await page.screenshot({path:path.join(output,`currency-${page.viewportSize().width}.png`)});
   await page.goto(app.url);await page.locator('#rail-usage').click();
   await page.waitForFunction(()=>document.querySelector('.stats-currency')?.value==='CNY');
+  if(!await pricingSettings.evaluate(node=>node.open))await pricingSettings.locator('summary').click();
   await select.selectOption('USD');
   await first.filter({hasText:'$'}).waitFor();
  }
  assert.deepEqual(errors,[]);
- console.log('Desktop and 1220×2656 simulated phone: anchored context and speed, historical TTFT, focus, outside dismissal, live updates and reconnection passed.');
+ console.log('Desktop and 1220×2656 simulated phone: provider/model selection queried real statistics, app icons and menu bounds passed; context, pricing, currency, live updates and historical-cost read deduplication passed.');
 }finally{await browser?.close();await app.close();await rm(dir,{recursive:true,force:true});}

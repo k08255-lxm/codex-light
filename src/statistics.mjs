@@ -681,18 +681,19 @@ export class StatisticsService {
   const parents=source?source.turns.filter(row=>row.threadId===input.threadId&&wanted.has(row.turnId)):[...this.usageRows(input.threadId,wanted)];
   const all=source?new Map(source.requests.map(r=>[requestKey(r),r])):new Map(this.requests);
   if(!source)for(const r of this.localRequests)if(!all.has(requestKey(r)))all.set(requestKey(r),r);
-  const costs=this.turnCosts(parents,all.values(),references);
+  const selected=[...all.values()].filter(r=>r.threadId===input.threadId&&wanted.has(r.turnId));
+  const costs=this.turnCosts(parents,this.requestDetails(parents,selected),references);
   for(const row of parents){
    turns.push({turnId:row.turnId,model:row.model,provider:row.provider,tokens:{...row.tokens},tokensComplete:row.tokensComplete,estimatedCost:costs.get(row.id)??cost(row,this.pricing,references),context:this.rows.get(keyFor(input.threadId,row.turnId))?.context??null});
   }
   return {turns};
  }
- turnCosts(parents,receipts,references){
+ turnCosts(parents,details,references){
   const owners=new Map(parents.map(row=>[row.id,row])),byTurn=new Map();
-  const selected=Array.from(receipts).filter(r=>owners.has(keyFor(r.threadId,r.turnId)));
-  for(const row of this.requestDetails(parents,selected)){
+  for(const row of details){
    if(row.kind!=='request'&&row.kind!=='remainder')continue;
    const key=keyFor(row.threadId,row.turnId);
+   if(!owners.has(key))continue;
    if(!byTurn.has(key))byTurn.set(key,[]);
    byTurn.get(key).push(row);
   }
@@ -716,13 +717,14 @@ export class StatisticsService {
   }
   return result;
  }
- requestDetails(parents,receipts){
+ requestDetails(parents,receipts,onRequest){
   const groupKey=r=>JSON.stringify([r.threadId,r.turnId,r.turnId?null:r.timestamp]);
   const parentsByKey=new Map(parents.map(row=>[groupKey(row),row])),byTurn=new Map(),out=[];
   for(const receipt of receipts){
    const key=groupKey(receipt),parent=parentsByKey.get(key);
    const row={...this.pricedRequest(receipt,parent),id:requestKey(receipt),kind:'request',outputTokensComplete:true,performance:receipt.performance??{},status:'metered'};
    out.push(row);
+   onRequest?.(row);
    let used=byTurn.get(key);if(!used){used={tokens:Object.fromEntries(TOKEN_KEYS.map(k=>[k,0]))};byTurn.set(key,used);}
    for(const field of TOKEN_KEYS)used.tokens[field]=plus(used.tokens[field],receipt.tokens[field]);
    recordTierUsage(used,{model:row.model,provider:row.provider,serviceTier:row.serviceTier,timestamp:row.timestamp,tokens:row.tokens});
@@ -789,11 +791,31 @@ export class StatisticsService {
    const ownRows=scope==='light'?this.rows.values():this.localRows;
    const parents=[...(appType==='dsh'?[]:ownRows),...(appType==='codex'?[]:dshUsage?.turns??[])];
    const receipts=[...(appType==='dsh'?[]:scope==='light'?this.requests.values():this.localRequests),...(appType==='codex'?[]:dshUsage?.requests??[])];
-   const records=input.detailLevel?this.requestDetails(parents,receipts):parents;
-   const costs=input.detailLevel==='request'?new Map():this.turnCosts(parents,receipts,references);
-   const candidates=records.filter(row=>(!from||row.timestamp&&row.timestamp>=from)&&(!to||row.timestamp&&row.timestamp<to)&&(!input.model||row.model===input.model)&&(!input.provider||row.provider===input.provider));
+   const inRange=row=>(!from||row.timestamp&&row.timestamp>=from)&&(!to||row.timestamp&&row.timestamp<to);
+   const modelCounts=new Map(),providerCounts=new Map();
+   let requestCount=0;
+   const countModel=(counts,model)=>{if(model)counts.set(model,(counts.get(model)??0)+1);};
+   // Count routes on the normalized receipts, before the selected provider/model filters.
+   // Turn summaries, usage observations and token remainders are not additional requests.
+   const details=this.requestDetails(parents,receipts,row=>{
+    if(!inRange(row)||(input.account&&this.accountGroup(row).id!==input.account))return;
+    requestCount++;
+    countModel(modelCounts,row.model);
+    if(!row.provider)return;
+    let entry=providerCounts.get(row.provider);
+    if(!entry){entry={provider:row.provider,requestCount:0,models:new Map()};providerCounts.set(row.provider,entry);}
+    entry.requestCount++;countModel(entry.models,row.model);
+   });
+   const orderedModels=counts=>Array.from(counts,([model,requestCount])=>({model,requestCount}))
+    .sort((a,b)=>b.requestCount-a.requestCount||a.model.localeCompare(b.model));
+   const filterOptions={requestCount,models:orderedModels(modelCounts),providers:Array.from(providerCounts.values(),entry=>({
+    provider:entry.provider,requestCount:entry.requestCount,models:orderedModels(entry.models),
+   })).sort((a,b)=>b.requestCount-a.requestCount||a.provider.localeCompare(b.provider))};
+   const records=input.detailLevel?details:parents;
+   const costs=input.detailLevel==='request'?new Map():this.turnCosts(parents,details,references);
    const options=new Map(),labelCounts=new Map(),rows=[];
-   for(const row of candidates){
+   for(const row of records){
+    if(!inRange(row)||(input.model&&row.model!==input.model)||(input.provider&&row.provider!==input.provider))continue;
     const group=this.accountGroup(row),accountGroup=options.get(group.id)??group;
     if(accountGroup===group){options.set(group.id,group);labelCounts.set(group.label,(labelCounts.get(group.label)??0)+1);}
     if(input.account&&accountGroup.id!==input.account)continue;
@@ -802,7 +824,7 @@ export class StatisticsService {
    for(const group of options.values())if(group.id.startsWith('provider:')&&labelCounts.get(group.label)>1)
     group.label+=' · '+group.id.slice('provider:'.length).replace(/^codecang_/,'');
    rows.sort((a,b)=>(b.timestamp||'').localeCompare(a.timestamp||'')||a.id.localeCompare(b.id));
-   const identity=randomBytes(12).toString('hex');snapshot={id:identity,signature,created:this.now(),rows,accountOptions:[...options.values()],pricing:this.pricing.status()};this.snapshots.set(identity,snapshot);while(this.snapshots.size>8)this.snapshots.delete(this.snapshots.keys().next().value);
+   const identity=randomBytes(12).toString('hex');snapshot={id:identity,signature,created:this.now(),rows,filterOptions,accountOptions:[...options.values()],pricing:this.pricing.status()};this.snapshots.set(identity,snapshot);while(this.snapshots.size>8)this.snapshots.delete(this.snapshots.keys().next().value);
   }
   const rows=snapshot.rows,group=(field)=>{const groups=new Map();for(const row of rows){const key=row[field];if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}return [...groups].map(([key,items])=>({[field]:key,...aggregate(items)})).sort((a,b)=>b.rowCount-a.rowCount);};
   const buckets=new Map(),duration=bucket==='hour'?3600000:86400000;for(const row of rows){if(!row.timestamp)continue;const time=Math.floor(Date.parse(row.timestamp)/duration)*duration,start=new Date(time).toISOString();if(!buckets.has(start))buckets.set(start,[]);buckets.get(start).push(row);}
@@ -811,7 +833,7 @@ export class StatisticsService {
   const details=input.detailLevel==='turn'?rows.filter(row=>row.kind==='turn'):rows.filter(row=>!row.metricsOnly);
   const totals=aggregate(rows);
   if(input.detailLevel)totals.requestCount=rows.filter(row=>row.kind==='request').length;
-  return {scope,appType,currentAccount:this.currentAccount,accountOptions:snapshot.accountOptions,accounts:[...accounts.values()].map(({rows,...entry})=>({...entry,...aggregate(rows)})),generatedAt:new Date(this.now()).toISOString(),totals,trend:[...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([start,items])=>({start,...aggregate(items)})),models:group('model'),providers:group('provider'),details:{data:details.slice(offset,offset+limit),total:details.length,nextCursor:offset+limit<details.length?Buffer.from(JSON.stringify({id:snapshot.id,offset:offset+limit})).toString('base64url'):null},
+  return {scope,appType,currentAccount:this.currentAccount,accountOptions:snapshot.accountOptions,filterOptions:snapshot.filterOptions,accounts:[...accounts.values()].map(({rows,...entry})=>({...entry,...aggregate(rows)})),generatedAt:new Date(this.now()).toISOString(),totals,trend:[...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([start,items])=>({start,...aggregate(items)})),models:group('model'),providers:group('provider'),details:{data:details.slice(offset,offset+limit),total:details.length,nextCursor:offset+limit<details.length?Buffer.from(JSON.stringify({id:snapshot.id,offset:offset+limit})).toString('base64url'):null},
    coverage:{source:scope==='light'?'light-events':'local-codex-jsonl',partial:(scope==='light'?this.truncated:this.localCoverage.partial)||rows.some(row=>!row.tokensComplete),knownModelRows:rows.filter(row=>row.model!==null).length,unknownModelRows:rows.filter(row=>row.model===null).length,excludedOverlappingThreads:scope==='local'?this.localCoverage.excludedOverlappingThreads:0,excludedAmbiguousSessions:scope==='local'?this.localCoverage.excludedAmbiguousSessions:0,tokenRows:Object.fromEntries(TOKEN_KEYS.map(key=>[key,rows.filter(row=>row.tokens[key]!==null).length])),completeTokenRows:rows.filter(row=>row.tokensComplete).length,cacheHitRows:rows.filter(row=>row.tokens.inputTokens!==null&&row.tokens.cachedInputTokens!==null&&row.tokens.cachedInputTokens<=row.tokens.inputTokens).length,observedTurns:rows.filter(row=>row.kind==='turn').length,usageObservations:rows.filter(row=>row.kind==='usage-observation').length,retainedLimit:this.limit,persistenceWarning:this.persistenceWarning,notes},pricing:snapshot.pricing,dsh:rows.some(row=>row.source==='dsh')?{available:true}:{available:false,reason:'当前筛选范围内没有可归属的 DSH 用量回执。'}};
  }
  setAccount(raw){this.currentAccount=publicAccountIdentity(raw);}

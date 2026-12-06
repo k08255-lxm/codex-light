@@ -43,7 +43,7 @@ export function mountLiveChanges(host, { renderDiff }) {
     pill.setAttribute('aria-expanded', String(open));
     panel.classList.toggle('hidden', !open);
     if (!open) return;
-    const panelTop=panel.scrollTop, listTop=list.scrollTop;
+    const listTop=list.scrollTop;
     heading.textContent = summary.running ? '本轮正在更改的文件' : '最近一轮更改的文件'; totals.replaceChildren(stats(summary));
     const retained = new Set();
     let position = 0;
@@ -74,9 +74,9 @@ export function mountLiveChanges(host, { renderDiff }) {
       position++;
     }
     for(const [path,view] of rows)if(!retained.has(path)){view.node.remove();rows.delete(path);expanded.delete(path);}
-    panel.scrollTop=panelTop;list.scrollTop=listTop;
+    list.scrollTop=listTop;
   }
-  return { update(next, threadId = null) { const key=JSON.stringify([threadId,next.turnId]);if(scope!==key){scope=key;open=false;expanded.clear();rows.clear();list.replaceChildren();panel.scrollTop=0;list.scrollTop=0;}summary = next; draw(); }, close() { open = false; draw(); }, isOpen: () => open };
+  return { update(next, threadId = null) { const key=JSON.stringify([threadId,next.turnId]);if(scope!==key){scope=key;open=false;expanded.clear();rows.clear();list.replaceChildren();list.scrollTop=0;}summary = next; draw(); }, close() { open = false; draw(); }, isOpen: () => open };
 }
 
 /** Explicitly returning to the bottom resumes following when a controller is supplied. */

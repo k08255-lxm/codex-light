@@ -23,7 +23,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
   const engineFor = session.engine ?? (() => 'codex');
   // A DSH conversation does not need the Codex connection; its own engine has to be available.
   const availableFor = session.available ?? (() => state.connected);
-  const { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, clearSubmittedDraft, renderAttachments, autosizePrompt, selections } = drafts;
+  const { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, discardImages, clearSubmittedDraft, renderAttachments, autosizePrompt, selections } = drafts;
   const { performMutation, pendingMutations, scopedPending, currentSendAvailability, renderPendingMutations } = ledger;
   const { restoreThreadReasoning, loadThreads, syncStatus, resetThreadDsh, rememberThread, recordSubmission } = thread;
   const { $, el, notice, activity, confirm, openImage, updateControls, renderMessages, scheduleRender, scrollBottom, renderContext, openInlineCwd } = view;
@@ -116,7 +116,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     const draft = draftSnapshot(); if (tooLong(draft) || (!draft.text && !draft.images.length && !draft.files.length)) return;
     const capability = imageCapabilityError(draft.images); if (capability) { notice(capability, true); return; }
     const consentThread=state.thread?.id, consentTurn=state.turnId, consentServer=state.serverInstance, consentGeneration=state.openGeneration;
-    const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.openGeneration!==consentGeneration || state.sending || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
+    const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.openGeneration!==consentGeneration || state.sending || state.uploadingImages || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
     // One immutable logical submission: navigation/model/cwd edits cannot retarget its second stage.
     const submission = { cwd: state.cwd, model: $('model').value, effort: reasoningParameter(state.reasoning), text: draft.text, attachmentIds: attachmentDraft.ids(), fileAttachmentIds:fileAttachmentDraft.ids(), confirmedFileAttachmentIds:confirmed, engine: engineFor() };
     // A DSH conversation never sends Codex model, speed or approval fields. A draft is captured
@@ -173,7 +173,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     const draft = draftSnapshot(); if (tooLong(draft) || (!draft.text && !draft.images.length && !draft.files.length)) return;
     const capability = imageCapabilityError(draft.images); if (capability) { notice(capability, true); return; }
     const consentThread=state.thread?.id, consentTurn=state.turnId, consentServer=state.serverInstance;
-    const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.sending || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
+    const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.sending || state.uploadingImages || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
     const threadId = state.thread.id, turnId = state.turnId;
     let params; try { params = steerParams(threadId, turnId, draft.text); } catch (error) { notice(error.message, true); return; }
     const extras = { attachmentIds: attachmentDraft.ids(), fileAttachmentIds: fileAttachmentDraft.ids(), confirmedFileAttachmentIds: confirmed };
@@ -195,11 +195,11 @@ export function createComposer({ document, session, drafts, ledger, thread, view
   }
   /** Moves the draft into this thread's ordered queue. Nothing is sent yet. */
   async function queueDraft() {
-    if (!state.thread || state.sending || pendingMutations.storageError || scopedPending('chat',{threadId:state.thread.id}).length) return;
+    if (!state.thread || state.sending || state.uploadingImages || pendingMutations.storageError || scopedPending('chat',{threadId:state.thread.id}).length) return;
     const draft = draftSnapshot(); if (tooLong(draft) || (!draft.text && !draft.images.length && !draft.files.length)) return;
     const capability = imageCapabilityError(draft.images); if (capability) { notice(capability, true); return; }
     const consentThread=state.thread?.id, consentTurn=state.turnId, consentServer=state.serverInstance;
-    const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.sending || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
+    const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.sending || state.uploadingImages || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
     try {
       const item = followUps.add(state.thread.id, { controls:sessionControls.snapshot(), text: draft.text, images: draft.images, files: draft.files, confirmedFileAttachmentIds: confirmed, cwd: state.thread.cwd || state.cwd, model: $('model').value, effort: reasoningParameter(state.reasoning) });
       if(draft.references.length)selections.consume(draft.references);
@@ -212,6 +212,23 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     } catch (error) { notice(error.message, true); }
   }
   function releaseQueuedPreviews(item) { for (const image of item.images || []) { const url = queuedPreviews.get(image.id); if (url) URL.revokeObjectURL(url); queuedPreviews.delete(image.id); } }
+  async function removeQueued(threadId,id){
+    const row=followUps.list(threadId).find(item=>item.id===id);
+    if(!row||row.status==='sending'||row.status==='removing')return;
+    if(row.images.length){
+      followUps.update(threadId,id,{status:'removing',error:''});renderQueue();
+      try{await discardImages(row.images.map(image=>image.id));}
+      catch(error){
+        // A lost response may already have freed the uploads. Keep the row for
+        // an idempotent removal retry and out of automatic or manual dispatch.
+        followUps.update(threadId,id,{status:'removeFailed',error:error.message});
+        renderQueue();notice('排队图片移除未确认，可重试移除。'+error.message,true);return;
+      }
+    }
+    const removed=followUps.remove(threadId,id);if(removed)releaseQueuedPreviews(removed);
+    if(!followUps.size(threadId))followUps.resume(threadId);
+    renderQueue();updateControls();void drainQueue(threadId);
+  }
   const draining = new Set();
   // Threads with an explicit "send now" in flight. The automatic drain waits for it, so one row is never sent twice.
   const immediate = new Set();
@@ -248,7 +265,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
    */
   async function sendQueuedNow(threadId, id) {
     const row = followUps.list(threadId).find(item => item.id === id);
-    if (!row || row.status === 'sending') return;
+    if (!row || ['sending','removing','removeFailed'].includes(row.status)) return;
     if (row.status === 'unknown') { notice('这条排队消息的结果未知，可能已发送；为避免重复，不会再次发送。', true); return; }
     if (immediate.has(threadId) || draining.has(threadId) || state.sending) { notice('这条消息正在发送，请稍候。'); return; }
     if (!availableFor(threadId) || !state.serverInstance || pendingMutations.storageError) { notice('尚未连接本地服务，排队消息没有发送。', true); return; }
@@ -300,12 +317,14 @@ export function createComposer({ document, session, drafts, ledger, thread, view
       if (row.status === 'sending') meta.push('正在发送…');
       if (row.status === 'failed') meta.push('未发送：' + row.error);
       if (row.status === 'unknown') meta.push('结果未知，可能已发送：' + row.error);
+      if (row.status === 'removing') meta.push('正在移除…');
+      if (row.status === 'removeFailed') meta.push('移除未确认：' + row.error);
       li.append(body); if (meta.length) li.append(el('small', 'queue-meta', meta.join(' · ')));
       if(row.images.length){const media=el('div','queue-images');for(const image of row.images){const url=queuedPreviews.get(image.id);if(!url)continue;const button=el('button','attachment-preview');button.type='button';button.setAttribute('aria-label','预览 '+image.name);const preview=el('img');preview.src=url;preview.alt=image.name||'排队图片';button.append(preview);button.addEventListener('click',()=>openImage?.({url,name:image.name||'图片'}));media.append(button);}li.append(media);}
       const actions = el('div', 'queue-item-actions');
-      if (row.status !== 'sending') {
+      if (row.status !== 'sending' && row.status !== 'removing') {
         // An unknown result may already have been delivered, so only a confirmed row can be sent again.
-        if (row.status !== 'unknown') {
+        if (row.status !== 'unknown' && row.status !== 'removeFailed') {
           const now = el('button', 'queue-action queue-action-now', '立即发送'); now.type = 'button';
           now.title = '立即发送这条排队消息：当前任务在本窗口运行时补充到该任务，否则作为新一轮发送';
           now.setAttribute('aria-label', '立即发送：' + (message.text || '仅附件').slice(0, 24));
@@ -314,9 +333,9 @@ export function createComposer({ document, session, drafts, ledger, thread, view
         }
         const edit = el('button', 'queue-action', '编辑'); edit.type = 'button';
         edit.addEventListener('click', () => editQueued(threadId, row, li));
-        const remove = el('button', 'queue-action', '移除'); remove.type = 'button';
-        remove.addEventListener('click', () => { const removed = followUps.remove(threadId, row.id); if (removed) releaseQueuedPreviews(removed); if (!followUps.size(threadId)) followUps.resume(threadId); renderQueue(); updateControls(); });
-        actions.append(edit);
+        const remove = el('button', 'queue-action', row.status==='removeFailed'?'重试移除':'移除'); remove.type = 'button';
+        remove.addEventListener('click', () => void removeQueued(threadId,row.id));
+        if(row.status!=='removeFailed')actions.append(edit);
         if (row.status === 'failed') { const retry = el('button', 'queue-action', '重试'); retry.type = 'button'; retry.addEventListener('click', () => { followUps.update(threadId, row.id, { status: 'queued', error: '' }); followUps.resume(threadId); renderQueue(); drainQueue(threadId); }); actions.append(retry); }
         actions.append(remove);
       }

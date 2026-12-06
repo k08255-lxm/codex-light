@@ -55,7 +55,11 @@ test('statistics use individual DSH receipts once in the matching parent scope',
    assert.equal(page.accounts[0].label,'DSH · wb-proxy');
    assert.ok(page.totals.estimatedCost.complete);
    if(level)assert.equal(page.totals.requestCount,2);
+   assert.deepEqual(page.filterOptions,{requestCount:2,models:[{model:'minimax-m4',requestCount:2}],
+    providers:[{provider:'wb-proxy',requestCount:2,models:[{model:'minimax-m4',requestCount:2}]}]});
   }
+  assert.equal(s.query({appType:'codex'},extra).filterOptions.requestCount,0);
+  assert.equal(s.query({appType:'dsh',account:'dsh:wb-proxy',provider:'none'},extra).filterOptions.requestCount,2);
  }finally{m.db.close();}
 });
 

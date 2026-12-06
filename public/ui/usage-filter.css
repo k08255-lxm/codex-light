@@ -1,0 +1,34 @@
+.usage-filter-trigger {
+  min-width: 0; max-width: min(260px, 100%); gap: 6px; padding-inline: 10px 8px;
+}
+.usage-filter-trigger .ui-icon:first-child { width: 16px; height: 16px; color: var(--secondary); }
+.usage-filter-trigger .ui-icon:last-child { width: 14px; height: 14px; color: var(--secondary); }
+.usage-filter-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-filter-panel {
+  position: fixed; inset: auto; z-index: 60; width: max-content; max-height: none;
+  margin: 0; padding: 0; border: 0; overflow: visible; background: transparent; color: var(--text);
+}
+.usage-filter-menu {
+  box-sizing: border-box; width: max-content; min-width: min(200px, 100%); max-width: min(320px, 100%);
+  max-height: min(360px, var(--available-height, calc(100dvh - 32px))); padding: 4px;
+  overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border);
+  border-radius: var(--radius-popover); background: var(--surface); box-shadow: var(--shadow-popover);
+}
+.usage-filter-models { position: fixed; max-width: 320px; }
+.usage-filter-panel[data-drill] .usage-filter-models { position: static; max-width: min(320px, 100%); }
+.usage-filter-menu .usage-filter-item, .usage-filter-menu .usage-filter-back {
+  display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; height: 30px;
+  padding: 0 8px; border-radius: var(--radius-control); font-size: .8125rem; text-align: start;
+}
+.usage-filter-menu .ui-icon { width: 14px; height: 14px; }
+.usage-filter-menu [aria-checked="false"] > .ui-icon:first-child { visibility: hidden; }
+.usage-filter-count { margin-inline-start: auto; padding-inline-start: 12px; color: var(--secondary); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.usage-filter-arrow { display: inline-flex; align-items: center; align-self: stretch; margin-inline-end: -2px; color: var(--secondary); }
+.usage-filter-model .usage-filter-text { font: .75rem var(--mono, monospace); }
+.usage-filter-menu button[aria-expanded="true"], .usage-filter-menu button:hover,
+.usage-filter-menu button:focus-visible { background: var(--selected); }
+.usage-filter-menu button:focus-visible { outline-offset: -2px; }
+.usage-filter-menu[hidden], .usage-filter-menu button[hidden] { display: none; }
+@media (pointer: coarse) {
+  .usage-filter-menu .usage-filter-item, .usage-filter-menu .usage-filter-back { height: 44px; }
+}

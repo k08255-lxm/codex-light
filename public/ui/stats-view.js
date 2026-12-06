@@ -6,6 +6,7 @@ import {currencies} from '../preferences.js';
 import {createCostCurrency} from './cost-currency.js';
 import { icon } from '../icons.js';
 import {initialRange,mountUsageRange,usageBounds} from './usage-range.js';
+import {mountUsageFilter} from './usage-filter.js';
 import {mountStatPopover} from './stat-popover.js';
 
 /** Real consumption. `inputTokens` already contains cache read and cache write, so input + output is the whole volume. */
@@ -64,21 +65,20 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   const document = host.ownerDocument;
   const ui = { scope: 'light', appType: 'all', range: initialRange(document.defaultView?.localStorage), metric: 'tokens', tab: 'logs', model: '', provider: '', account: '', cursor: null, history: [], sort: null, anchor: null };
   let data = null, dataBucket='day', detailLevel='request', loadedLevel=null, loading = false, generation = 0, active = false, importing = false, discovered = false, localImported = false, importingPrices=false;
-  let lastQuery = null;
-  // Filter options come from responses that were not narrowed by that same filter, so a chosen
-  // provider or model never hides its own alternatives.
-  let providerOptionIds = [], modelOptionNames = [];
   const providerLabels = new Map();
   // The real provider name comes from the account group label; a generic DSH marker never stands in for it.
   const providerLabelOf = route => providerLabels.get(route) || route;
   const providerName = row => (typeof row?.provider === 'string' && row.provider ? providerLabelOf(row.provider) : UNKNOWN);
+  const appIcon = (source,size) => {
+    const mark = icon(document,source === 'dsh' ? 'engine-dsh' : 'usage-codex',{size});
+    if (source === 'dsh') mark.classList.add('stats-dsh-icon');
+    return mark;
+  };
   const appName = row => (row?.source === 'dsh' ? 'DSH' : 'Codex');
   const firstTokenMs = row => row?.performance?.requestFirstTokenMs ?? row?.performance?.firstVisibleMs;
   const speedTps = row => row?.performance?.requestTokensPerSecond ?? row?.performance?.replyTokensPerSecond;
   function syncOptionCaches() {
     if (!data) return;
-    if (!lastQuery?.provider) providerOptionIds = (data.providers || []).map(row => row?.provider);
-    if (!lastQuery?.model) modelOptionNames = (data.models || []).map(row => row?.model);
     for (const option of data.accountOptions || []) {
       const id = option?.id, label = option?.label;
       if (typeof id !== 'string' || typeof label !== 'string' || !label) continue;
@@ -121,6 +121,16 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     // Provider and model options cascade from the app; a stale pair would query nothing.
     ui.appType = value; ui.provider = ''; ui.model = ''; resetPaging(); load();
   });
+  app.node.setAttribute('aria-label','按应用筛选');
+  app.node.classList.add('stats-apps');
+  for (const button of app.node.children) {
+    const engine = button.dataset.value;
+    if (engine === 'all') continue;
+    const name = button.textContent;
+    button.title = name;
+    button.setAttribute('aria-label',name);
+    button.replaceChildren(appIcon(engine,16),el(document,'span','sr-only',name));
+  }
   const scope = segmented([['light', '本应用观测'], ['local', 'Codex 日志']], ui.scope, value => {
     ui.scope = value; ui.model = ''; ui.provider = ''; ui.account=''; resetPaging();
     if (value === 'local' && !localImported) discoverAndImport(); else load();
@@ -140,11 +150,10 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     wrap.title = label;
     return { wrap, select, text, allLabel };
   };
-  const providerControl = filterControl('按供应商筛选', '全部供应商');
-  const modelControl = filterControl('按模型筛选', '全部模型');
-  const providerFilter = providerControl.select, modelFilter = modelControl.select;
-  providerFilter.addEventListener('change', () => { ui.provider = providerFilter.value; ui.model = ''; resetPaging(); load(); });
-  modelFilter.addEventListener('change', () => { ui.model = modelFilter.value; resetPaging(); load(); });
+  const filters = mountUsageFilter(document,{ boundary:header, onPick(provider,model) {
+    if (provider === ui.provider && model === ui.model) return;
+    ui.provider = provider; ui.model = model; resetPaging(); void load();
+  } });
   const refresh = el(document, 'button', 'btn icon-only'); refresh.type = 'button'; refresh.title = '刷新'; refresh.setAttribute('aria-label', '刷新统计'); refresh.append(icon(document, 'refresh', { size: 16 }));
   refresh.addEventListener('click', () => { resetPaging(); void refreshBalance(); if (ui.scope === 'local' && importInput.value.trim()) importDirectory(); else load(); });
   const PRICE_IMPORT={full:'导入 models.dev 价格',short:'导入价格'};
@@ -173,12 +182,8 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   currencyControl.append(currencyCode,icon(document,'down',{size:14}),currencySelect);
   // The strip keeps only what the page is about: time, app, provider, model and refresh.
   // Pricing tools live with the pricing panel and the data source with the scope note.
-  const filterGroup=el(document,'div','work-row');filterGroup.append(range.trigger,app.node,refresh);
-  const tailControls=el(document,'div','work-row');tailControls.append(providerControl.wrap,modelControl.wrap);
-  controls.append(filterGroup,tailControls);
-  // The range popover lives in the top layer; keeping it out of the strip leaves the strip's last
-  // control the refresh button.
-  header.append(titles, controls, range.panel);
+  controls.append(range.trigger, app.node, filters.trigger, refresh);
+  header.append(titles, controls, range.panel, filters.panel);
 
   const importBar = el(document, 'form', 'import-bar hidden');
   const importInput = el(document, 'input'); importInput.placeholder = '选择或输入 Codex sessions 目录，例如 C:\\Users\\you\\.codex\\sessions'; importInput.setAttribute('aria-label', '日志目录');
@@ -224,7 +229,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     if(importedStatus)await load(ui.scope==='local'?importedStatus:'');
   }
 
-  const status = el(document, 'p', 'page-status'); status.setAttribute('role', 'status');status.style.minHeight='1.5em';
+  const status = el(document, 'p', 'page-status'); status.setAttribute('role', 'status');
   const wait=el(document,'div','stats-loading-placeholder hidden');wait.setAttribute('aria-hidden','true');for(let i=0;i<6;i++)wait.append(el(document,'div','stats-skeleton'));
   const overview = el(document, 'section', 'stats-overview');
   const kpis = el(document, 'div', 'kpi-row'); kpis.setAttribute('role', 'tablist'); kpis.setAttribute('aria-label', '图表指标');
@@ -364,7 +369,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     set(value); return { node, set };
   }
   function setWaiting(value,label='正在读取统计…'){host.classList.toggle('stats-loading',value);wait.classList.toggle('hidden',!value||!!data);for(const section of [overview,perf,table,scopeNote])section.classList.toggle('hidden',value&&!data);if(value)setStatus(label);}
-  function setStatus(text, error = false) { status.textContent = text; status.classList.toggle('error', error);status.hidden=false; }
+  function setStatus(text, error = false) { status.textContent = text; status.classList.toggle('error', error);status.hidden=!text; }
   // A fresh query: new time anchor, first page. Paging keeps both.
   function resetPaging() { ui.cursor = null; ui.history = []; ui.anchor = null; }
 
@@ -383,7 +388,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
         if(ui.start===null){data=null;resetPaging();throw new Error('尚无当前订阅的额度重置时间，请选择其他范围。');}
       }
       if(fresh)ui.anchor=Date.now();
-      const query={...statisticsQuery(ui),detailLevel};lastQuery=query;const result = await api('/api/statistics/query', query);
+      const query={...statisticsQuery(ui),detailLevel};const result = await api('/api/statistics/query', query);
       if (mine !== generation) return;
       loading = false; data = result;dataBucket=query.bucket;loadedLevel=query.detailLevel;setStatus(successStatus);render();
     } catch (error) {
@@ -399,6 +404,12 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     currencyCode.textContent=costCurrency.selected;
     if(costCurrency.note)titles.querySelector('.page-sub').textContent=[titles.querySelector('.page-sub').textContent,costCurrency.note].filter(Boolean).join(' · ');
     syncOptionCaches();
+    const options = data?.filterOptions;
+    filters.update({
+      requestCount:options?.requestCount ?? null,
+      models:options?.models || [],
+      providers:(options?.providers || []).map(row => ({...row,label:providerLabelOf(row.provider)})),
+    },{provider:ui.provider,model:ui.model});
     renderKpis(totals); renderChart(); renderPerf(totals); renderTable(); renderScope();
     importBar.classList.toggle('hidden', ui.scope !== 'local');
   }
@@ -535,18 +546,6 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
       return tab;
     }));
     const option = (label, value) => { const node = el(document, 'option', '', label); node.value = value; return node; };
-    // A chosen value stays listed even when the narrowed result no longer contains it.
-    const fill = (select, values, current, all, labelOf = value => value) => {
-      const names = [...new Set((values || []).filter(value => typeof value === 'string' && value))];
-      if (current && !names.includes(current)) names.unshift(current);
-      select.replaceChildren(option(all, ''), ...names.map(name => option(labelOf(name), name)));
-      select.value = current;
-    };
-    fill(providerFilter, providerOptionIds, ui.provider, '全部供应商', providerLabelOf);
-    fill(modelFilter, modelOptionNames, ui.model, '全部模型');
-    providerControl.text.textContent = ui.provider ? providerLabelOf(ui.provider) : providerControl.allLabel;
-    modelControl.text.textContent = ui.model || modelControl.allLabel;
-
     const selectedLabel=accountFilter.selectedOptions?.[0]?.textContent;
     const accountOptions=data?.accountOptions??(data?.accounts||[]).map(row=>({id:row.account,label:row.label}));
     accountFilter.replaceChildren(option('全部账户与供应商',''),...accountOptions.map(row=>option(row.label,row.id)));
@@ -623,6 +622,11 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
       if (row.status) line.dataset.status = row.status;
       for (const [key, , text, , kind] of columns) {
         const td = el(document, 'td', [kind, key === 'model' ? 'mono' : ''].filter(Boolean).join(' '), text(row));
+        if (key === 'app') {
+          const label = el(document,'span','stats-app-name');
+          label.append(appIcon(row.source,15),el(document,'span','',text(row)));
+          td.replaceChildren(label);
+        }
         if(key==='status')td.classList.add('turn-status');
         if(key==='time'&&ui.tab==='logs'&&row.kind&&row.kind!=='request'){
           const label=row.kind==='turn'?'回合汇总':row.kind==='remainder'?'未分项用量':'用量记录';
@@ -705,7 +709,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
         else if(info?.available&&info.fetchedAt!==data?.pricing?.fetchedAt)load('',true);
       }).catch(()=>{});
     },
-    deactivate() { range.close();costPopup.close();active = false;quotaGeneration++;quotaRead=null;clearTimeout(liveRefresh);liveRefresh=null;syncRangeClock();generation++; loading = false;setWaiting(false);host.removeAttribute('aria-busy'); },
-    reset() { data = null;quotaGeneration++;quotaRead=null;quotaWindows=[];balance.hidden=!readQuota;balanceRows.replaceChildren();balanceNote.textContent='正在读取订阅额度…';range.close();range.updateReset();resetPaging();render(); },
+    deactivate() { filters.close();range.close();costPopup.close();active = false;quotaGeneration++;quotaRead=null;clearTimeout(liveRefresh);liveRefresh=null;syncRangeClock();generation++; loading = false;setWaiting(false);host.removeAttribute('aria-busy'); },
+    reset() { filters.close();data = null;quotaGeneration++;quotaRead=null;quotaWindows=[];balance.hidden=!readQuota;balanceRows.replaceChildren();balanceNote.textContent='正在读取订阅额度…';range.close();range.updateReset();resetPaging();render(); },
   };
 }
