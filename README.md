@@ -1,55 +1,69 @@
 # 码舱 CodeCang
 
-Codex 桌面与远程客户端（原 Codex Light）。英文名称为 **CodeCang**。
+码舱（原 Codex Light）提供 Windows 桌面客户端和 Android 远程客户端。新对话可以选择 Codex 或 DeepSeek Harness（DSH）作为主引擎。
 
 仓库地址、安装包文件名、Windows 更新身份、Android 包名及已有数据目录保持兼容，不需要因名称变化重新登录或迁移个人配置。详见 [品牌与兼容标识](docs/BRANDING.md)。
 
-独立 Windows 桌面客户端，采用 WinForms + WebView2。通过官方 Codex CLI 的 app-server 协议工作，复用已有登录和配置；不改动官方客户端，不伪装成官方客户端。
+Windows 客户端采用 WinForms + WebView2。使用 Codex 时，通过官方 CLI 的 app-server 协议复用已有登录和配置。码舱是独立的第三方客户端。
 
 ## WSL 运行环境
 
-v0.4.13 起，首次引导和打开「连接与运行」时会自动检测正在运行的 WSL 发行版，不会主动唤醒已停止的发行版，也不会切换已选引擎。发行版未运行，或 Codex 依赖登录脚本才能找到时，可点「检测 WSL」。选好 Linux Codex 后保存并重启，账户和数据按运行环境隔离。
+首次引导和打开「连接与运行」时会自动检测正在运行的 WSL 发行版，不会主动唤醒已停止的发行版，也不会切换已选引擎。发行版未运行，或 Codex 依赖登录脚本才能找到时，可点「检测 WSL」。选好 Linux Codex 后保存并重启，账户和数据按运行环境隔离。
 
-已在 Ubuntu WSL 2 实测 Linux Codex 的发现和技能启停。WSL 原生 DSH 和真实任务的自动唤醒不在该次实测范围内。安装条件、操作步骤和限制见 [WSL 说明](docs/WSL.md)。
+Linux Codex 与 DSH 的安装条件、操作步骤和限制见 [WSL 说明](docs/WSL.md)。
 
 ## 界面预览
 
-以下截图来自 v0.4.30 的实际界面，使用演示对话和账号数据。手机图为 Android WebView 网页界面的竖屏模拟。
+以下界面使用演示对话和用量数据。手机截图采用 Android 竖屏模拟，实际尺寸为 1220 × 2656 像素。
 
-**电脑端 · 1440 × 920**
+**在首页选择主引擎。** Codex 可以委派 DSH 子代理，DSH 也可以委派 Codex 子代理。
+
+![首页主引擎选择，Codex 和 DSH 两个选项分别说明可委派的子代理](docs/assets/main-engine.png)
+
+**在电脑和手机上继续同一段对话。** 对话中可以查看答复、折叠的操作记录和本轮文件变更。
 
 ![电脑端：顶部导航、项目侧栏、对话与文件变更](docs/assets/conversation-demo.png)
 
-**手机端 · 1220 × 2656 物理像素**（模拟竖屏，CSS 视口 406 × 884，像素比约 3.005）
-
-<img src="docs/assets/narrow-layout-demo.png" alt="手机端：顶部额度、完整对话、文件变更与底部输入操作" width="406">
+<img src="docs/assets/narrow-layout-demo.png" alt="Android 上运行中的对话，附件、模型选择、排队、停止与发送位于同一行" width="407">
 
 <details>
-<summary>DSH 设置、桌面伙伴、远程控制、本轮用量、首次主题选择与引擎更新</summary>
+<summary>查看子代理任务、用量统计和设置界面</summary>
 
-![DSH 连接测试、默认模型和模型来源](docs/assets/dsh-settings.png)
+**按轮查看子代理任务。** 同一个子代理后续收到的任务有各自的状态记录，可以从主对话打开详情。
 
-<img src="docs/assets/dsh-settings-mobile.png" alt="手机上的 DSH 设置，使用 Claude 浅色主题" width="390">
+![主对话列出路线助手的两轮任务，右侧按轮展示主代理交代的任务和回复](docs/assets/subagent-runs.png)
+
+**按引擎查看用量。** 「用量与性能」可以筛选全部、Codex 或 DSH 请求；单轮答复也可以单独查看 Token 用量和参考费用。
+
+![用量与性能总览，包含 Codex 和 DSH 请求、供应商、缓存命中率和首字耗时](docs/assets/engine-statistics.png)
+
+![单轮回答的 Token 用量、缓存命中和参考费用](docs/assets/turn-usage.png)
+
+**在电脑上配置 DSH，在手机上检查连接。** 桌面设置提供默认模型、子代理权限和审批方式；已配对的手机可查看电脑报告的 MCP 状态。
+
+![桌面 DSH 设置中的连接状态、默认模型和子代理权限](docs/assets/dsh-settings.png)
+
+<img src="docs/assets/dsh-settings-mobile.png" alt="Android 远程端检查 DSH 与 MCP 连接" width="407">
+
+**设置外观、远程访问和运行引擎。** Windows 桌面端可以选择伙伴、管理局域网与公网访问，以及检查引擎更新。
 
 ![Windows 外观设置中的奶龙和水豚噜噜选择卡](docs/assets/desktop-companion-settings.png)
 
 ![远程控制设置中同时开启的局域网和公网访问](docs/assets/remote-access.png)
 
-![每轮回答的 token 用量和参考费用明细](docs/assets/turn-usage.png)
-
 ![首次进入工作区时选择明暗模式和界面风格](docs/assets/first-theme.png)
 
-![引擎更新页的版本列表和升级按钮](docs/assets/engine-updates.png)
+![引擎管理页显示已安装版本、当前使用的引擎和下次启动的来源](docs/assets/engine-updates.png)
 
 </details>
 
 ## 已实现的主要功能
 
-- 会话：历史浏览、流式回复、停止、重命名、归档与分支；运行中可补充或排队。
+- 会话：创建时选择 Codex 或 DSH 主引擎。支持历史浏览、流式回复、停止、重命名、归档与分支；运行中可补充或排队。
 - 项目与窗口：可拖动侧栏、项目菜单、系统文件夹选择、原生标题栏与托盘；过程操作可折叠。
 - 模型：新对话记住选择的模型和思考强度，Fast 开启时在模型名旁显示闪电。支持运行中更改的引擎可将新设置用于本轮后续步骤，旧引擎从下一轮生效。
 - 审批：命令、文件、基本表单及权限由用户确认；根据原生请求支持一次、对话或指定规则授权。
-- 子代理：GPT 与可选 DSH 按对话统一展示，包含模型、来源、状态和时长。同轮有四个及以上子代理时，正文用一行显示人数和状态，展开可查看各自的活动和回复。详情固定返回栏，后台刷新概览，文件修改汇入当前回合。
+- 子代理：在主对话查看 Codex 与 DSH 子代理的活动，按轮区分同一子代理的多次任务。打开详情可查看任务说明、公开回复与工具操作，文件修改汇入对应回合。同轮有四个及以上子代理时，正文用一行显示人数和状态。
 - 插件：优先显示已安装插件，也可浏览目录。支持确认后安装、卸载，以及在当前引擎允许时启用或停用。停用不会卸载插件，也不会撤销已有授权。
 - Windows 原生版默认启用电脑控制。首次启动时，码舱在后台安装 Windows-MCP 和专用 Python 环境，安装完成后自动连接。整个过程无需打开 ChatGPT 或 Codex 官方桌面应用。「设置 → 引擎管理 → 电脑控制」可安装、重试或关闭此功能。
 - Windows-MCP 开始操作时直接显示蓝色屏幕边光、顶部横幅和光标旁的 AI 标记。大幅移动物理鼠标或按 **Ctrl + Alt + Shift + Backspace** 可拿回控制权。提示层可能不会出现在截图或录屏中。
@@ -146,7 +160,7 @@ remote.example.com {
 
 从可识别的旧 Windows 桌面桥升级时，码舱会等现有任务结束，再迁移任务历史和设置。若两套历史已有独立改动，会保留旧注册及两个数据库。主动停用的桥、自定义 MCP 服务和受其他配置层管理的注册会保留。
 
-只使用 DSH 内置 DeepSeek 时，无需添加第三方 provider。需要额外 provider 时，可在同页选择配置来源并启用自动跟随；更新只用于新建 runtime，正在运行的任务继续使用原配置版本。
+只使用 DSH 内置 DeepSeek 时，无需添加第三方 provider。需要额外供应商时，在「设置 → 供应商管理 → DSH」选择配置来源，再编辑供应商；选中桌面共享配置时，修改也会在 DSH 桌面端生效。
 
 ## 使用边界
 

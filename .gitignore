@@ -41,6 +41,9 @@ docs/legacy-repair-v7-evidence.json
 !/docs/assets/first-theme.png
 !/docs/assets/engine-updates.png
 !/docs/assets/turn-usage.png
+!/docs/assets/main-engine.png
+!/docs/assets/engine-statistics.png
+!/docs/assets/subagent-runs.png
 
 # Generated installers, inspections and previews.
 /desktop/**/out*/

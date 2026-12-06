@@ -2243,7 +2243,6 @@ $('toggle-details').addEventListener('click', () => showDetails());
 $('close-details').addEventListener('click', () => { setDetailsVisible(false); $('toggle-details').focus(); syncDshLiveContext(); });
 $('refresh-dsh').addEventListener('click', refreshDsh); $('refresh-dsh-settings').addEventListener('click', refreshDsh);
 // Starter prompts only fill the composer: nothing is sent until the person presses Enter.
-for (const button of document.querySelectorAll('[data-prompt]')) button.addEventListener('click', () => { const prompt = $('prompt'); prompt.value = button.dataset.prompt; prompt.focus(); prompt.setSelectionRange(prompt.value.length, prompt.value.length); autosizePrompt(); updateControls(); slashMenu.update(); });
 let searchTimer; $('search').addEventListener('input', () => {
   clearTimeout(searchTimer);state.searchGeneration++;threadSearchController?.abort();threadAutoLoad?.reset();
   normalThreadsLoaded=false;animateProjectOrder=false;

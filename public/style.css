@@ -292,11 +292,6 @@ dialog::backdrop { background: var(--overlay); }
 .engine-option:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .engine-option:has(input:disabled) { cursor: default; opacity: .6; }
 @media (hover:hover) and (pointer:fine) { .engine-option:not(:has(input:disabled)):hover { border-color: var(--border-strong); } .engine-option:has(input:checked):hover { border-color: var(--accent); } }
-/* Starters turn an empty conversation into a first action; they only fill the composer, never send. */
-.welcome-starters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: min(100%, 34rem); margin: 24px auto 0; padding: 0; list-style: none; text-align: start; }
-.welcome-starter { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); color: var(--secondary); font-size: .8125rem; line-height: 1.5; text-align: start; }
-.welcome-starter .ui-icon { width: 15px; height: 15px; flex: none; color: var(--tertiary); }
-@media (hover:hover) and (pointer:fine) { .welcome-starter:not(:disabled):hover { border-color: var(--border-strong); color: var(--text); } }
 #messages { width: 100%; }
 .message-head { display: none; }
 .message-text { font-size: .9375rem; line-height: 1.7; overflow-wrap: anywhere; color: var(--text); }
@@ -698,7 +693,6 @@ input[type=checkbox]:disabled, .skills-switch[aria-disabled=true] { cursor: not-
   /* The working-directory chip under the composer already names the project, so the title gets the whole bar. */
   #chat-page .crumb-project, #chat-page .crumb-sep { display: none; }
   .conversation { padding: 16px 16px 20px; } .composer-dock, .tray { padding-inline: 10px; }
-  .welcome-starters { grid-template-columns: minmax(0, 1fr); }
   .tool .label, .composer-hint { display: none; }
   #model-trigger { max-width: 180px; }
   .kv { grid-template-columns: minmax(90px, 120px) minmax(0,1fr); }
@@ -706,7 +700,7 @@ input[type=checkbox]:disabled, .skills-switch[aria-disabled=true] { cursor: not-
   .row-panel, .review-local { flex-direction: column; align-items: stretch; }
 }
 
-@media (max-height:620px) { .welcome-mark { display: none; } .rail-brand { display: none; } .welcome-starters { display: none; } }
+@media (max-height:620px) { .welcome-mark { display: none; } .rail-brand { display: none; } }
 /* ---------- Touch & phone ----------
    Finger targets ≥44px, 16px inputs (no iOS zoom), no hover-only actions, safe areas,
    and the composer stays above the soft keyboard (dvh + visualViewport padding set by app.js). */
