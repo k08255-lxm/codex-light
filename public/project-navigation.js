@@ -328,5 +328,11 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
     return groups.map(navigationKey);
   }
 
-  return { render };
+  function resetScope(){
+    closeMenu();
+    openGroups.clear();expandedGroups.clear();views.clear();
+    previousOrder='';previousSelectedKey=undefined;
+    list.replaceChildren();host.scrollTop=0;
+  }
+  return { render, resetScope };
 }

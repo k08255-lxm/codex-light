@@ -209,6 +209,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const temporaryProjects=demo&&!projectStore?.root&&!projectsRoot?await mkdtemp(path.join(os.tmpdir(),'codex-light-demo-projects-')):null;
  const projects=projectStore||new ProjectStore({root:projectsRoot||temporaryProjects||undefined,...(wslCandidate?{wslDistribution:wslCandidate.distribution}:{})});
  const projectHistory=typeof projects.submitted==='function'?projects:new ProjectStore({root:projectsRoot||temporaryProjects||undefined});
+ const dshProjects=new ProjectStore({root:projectHistory.root,platform:projects.platform,wslDistribution:wslCandidate?.distribution??projects.wsl?.distribution,engine:'dsh'});
  // The app's user data outlives an update and is shared by the Windows and WSL engines.
  const remoteDirectory=path.join(desktopState?.root||configuredStateRoot||(runtimeProfile?wslSelectionStore.root:projectHistory.root),'remote-access');
  const tunnelSettings=new TunnelSettings(remoteDirectory);
@@ -238,10 +239,13 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }
  async function withConversationMetadata(method,output){
   if(!output?.thread&&(method!=='thread/list'||!Array.isArray(output?.data)))return output;
-  const submitted=await projectHistory.submitted().catch(()=>({}));
+  const hasDsh=(output.thread?[output.thread]:output.data).some(t=>t?.engine==='dsh');
+  const [submitted,dshSubmitted]=await Promise.all([projectHistory.submitted().catch(()=>({})),hasDsh?dshProjects.submitted().catch(()=>({})):{}]);
   const apply=thread=>{
    if(!thread?.id)return thread;
-   const submittedAt=Object.hasOwn(submitted,thread.id)?submitted[thread.id]:null;
+   // Earlier versions stored DSH submission timestamps alongside Codex. Read only the verified thread's own entry.
+   const activity=thread.engine==='dsh'&&Object.hasOwn(dshSubmitted,thread.id)?dshSubmitted:submitted;
+   const submittedAt=Object.hasOwn(activity,thread.id)?activity[thread.id]:null;
    return {...thread,...(isProjectless(thread.cwd)?{projectless:true}:{}),...(submittedAt?{submittedAt}:{})};
   };
   return output.thread?{...output,thread:apply(output.thread)}:{...output,data:output.data.map(apply)};
@@ -849,6 +853,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    const auth=req.headers.authorization||'';const expected=`Bearer ${requestToken}`;
    if(Buffer.byteLength(auth)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(auth),Buffer.from(expected))){json(res,401,{error:'访问凭据已失效，请重新启动 GUI'});return;}
    try{
+    const scopedProjectRoute=url.pathname==='/api/config'||url.pathname==='/api/projects'||url.pathname.startsWith('/api/projects/')||['/api/files/preview','/api/files/download','/api/artifacts/preview'].includes(url.pathname);
+    const selectors=scopedProjectRoute?url.searchParams.getAll('engine'):[];
+    if(selectors.length>1||selectors.length===1&&!['codex','dsh'].includes(selectors[0]))throw new Error('项目引擎参数无效。');
+    const projectEngine=selectors[0]??'codex',requestProjects=projectEngine==='dsh'?dshProjects:projects;
+    const initialProjectCwd=projectEngine==='dsh'?'':cwd;
     if(url.pathname.startsWith('/api/providers/'))requireLocalManagement(requestAccess);
     if(wslActive&&(url.pathname.startsWith('/api/dsh/config-sources/')||url.pathname.startsWith('/api/git/')&&url.pathname!=='/api/git/read')){json(res,409,{error:url.pathname.startsWith('/api/git/')?'WSL 模式暂不提供 Git 写操作；可读取状态和差异，暂存、提交和推送请在 WSL 终端操作。':'WSL 模式暂不支持编辑 Windows DSH 配置来源；可在 DSH 连接中选择 Windows DSH。',code:'WSL_UNSUPPORTED',outcome:'notExecuted'});return;}
     if(wslActive&&!wslCandidate&&url.pathname==='/api/git/read')throw Object.assign(new Error('所选 WSL 运行环境不可用，请恢复连接后读取 Git。'),{code:'WSL_RUNTIME_UNAVAILABLE',status:409,outcome:'notExecuted'});
@@ -895,8 +904,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(localManagement(operation.method)||/^(?:app-update|runtime)\//.test(operation.method))requireLocalManagement(requestAccess);
      json(res,200,operation);return;
     }
-    if(url.pathname==='/api/config' && req.method==='GET'){json(res,200,{cwd,codexCommand:command});return;}
-    if(url.pathname==='/api/projects'&&req.method==='GET'){json(res,200,{...await projects.list({initialCwd:cwd}),canPickFolder:requestDesktop&&typeof onDesktopPickFolder==='function'});return;}
+    if(url.pathname==='/api/config' && req.method==='GET'){json(res,200,{cwd:initialProjectCwd,codexCommand:command});return;}
+    if(url.pathname==='/api/projects'&&req.method==='GET'){json(res,200,{...await requestProjects.list({initialCwd:initialProjectCwd}),canPickFolder:requestDesktop&&typeof onDesktopPickFolder==='function'});return;}
     if(url.pathname==='/api/desktop/preferences'&&req.method==='GET'){
      if(!desktopState)throw new Error('仅桌面模式支持本机状态');
      const revision=preferenceWrites;
@@ -1072,7 +1081,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(!['id','path'].includes(field)||typeof input[field]!=='string'||!input[field])throw new Error('项目参数无效');
      let folder=input.path;
      if(field==='id'){
-      const project=(await projects.list()).projects.find(item=>item.id===input.id);
+      const project=(await requestProjects.list()).projects.find(item=>item.id===input.id);
       if(!project)throw new Error('找不到该项目，请刷新项目列表。');
       folder=project.path;
      }
@@ -1081,24 +1090,24 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       else if(process.platform==='win32')throw new Error('此项目使用 Linux 路径，请先连接对应的 WSL 发行版。');
      }
      if(process.platform==='win32'&&!/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(folder))throw new Error('项目文件夹路径无效');
-     await openProjectFolder(await projects.directory(folder));
+     await openProjectFolder(await requestProjects.directory(folder));
      json(res,200,{opened:true});return;
     }
     if(url.pathname==='/api/projects/navigation'){
      if(requestAccess!=='local')throw Object.assign(new Error('项目排列仅由本机保存'),{status:403});
      if(!Array.isArray(input?.order)||Object.keys(input).some(key=>!['order','depth'].includes(key)))throw new Error('项目排列参数无效');
-     await projects.saveNavigationOrder(input.order,input.depth);json(res,200,{});return;
+     await requestProjects.saveNavigationOrder(input.order,input.depth);json(res,200,{});return;
     }
     if(url.pathname==='/api/projects/update'){
      if(!input||typeof input!=='object'||Array.isArray(input)||typeof input.id!=='string'||Object.keys(input).some(key=>!['id','name','pinned'].includes(key)))throw new Error('项目参数无效');
-     const {id,...changes}=input;json(res,200,projectListSnapshot(await projects.updateMetadata(id,changes),cwd));return;
+     const {id,...changes}=input;json(res,200,projectListSnapshot(await requestProjects.updateMetadata(id,changes),initialProjectCwd));return;
     }
     if(['/api/projects/add','/api/projects/select','/api/projects/remove'].includes(url.pathname)){
      const action=url.pathname.slice('/api/projects/'.length),field=action==='add'?'path':'id';
      if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>key!==field&&(action!=='add'||!['recent','select'].includes(key)))||
         (typeof input[field]!=='string'&&(action!=='select'||input[field]!==null))||(input.recent!==undefined&&typeof input.recent!=='boolean')||(input.select!==undefined&&typeof input.select!=='boolean'))throw new Error('项目参数无效');
      if(action==='add'&&isProjectless(input.path))throw new Error('无项目对话的专用目录不能添加为项目。');
-     json(res,200,projectListSnapshot(await projects[action](input[field],input.recent,input.select),cwd));return;
+     json(res,200,projectListSnapshot(await requestProjects[action](input[field],input.recent,input.select),initialProjectCwd));return;
     }
     if(url.pathname==='/api/session/defaults'){
      const profile=rpc.activeProfile;
@@ -1297,16 +1306,27 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       if(accountLogin.snapshot().state!=='waiting')scrub();else{const timer=setTimeout(()=>{scrub();loginTimers.delete(timer);},600000);timer.unref();loginTimers.add(timer);}
      }json(res,200,result);return;
     }
-    if(url.pathname==='/api/files/preview'){json(res,200,await files.preview(input));return;}
+    let fileProjects;
+    if(['/api/files/preview','/api/files/download','/api/artifacts/preview'].includes(url.pathname)){
+     if(selectors.length){
+      if(input?.threadId&&projectEngine!==(dshMain.has(input.threadId)?'dsh':'codex'))throw Object.assign(new Error('对话不属于所选引擎。'),{status:403});
+      fileProjects=requestProjects;
+     }else if(typeof input?.projectId==='string'&&/^[a-f0-9]{32}$/.test(input.projectId)){
+      // Installed Android clients send the saved ID to a fixed download URL.
+      const native=(await projects.list()).projects.find(p=>p.id===input.projectId);
+      if(!native&&(await dshProjects.list()).projects.some(p=>p.id===input.projectId))fileProjects=dshProjects;
+     }
+    }
+    if(url.pathname==='/api/files/preview'){json(res,200,await files.preview(input,fileProjects));return;}
     if(url.pathname==='/api/files/download'){
-     const file=await files.download(input);
+     const file=await files.download(input,fileProjects);
      if(res.destroyed||res.writableEnded)return;
      const name=encodeURIComponent(file.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16));
      res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':file.bytes.length,'Content-Disposition':"attachment; filename=\"download\"; filename*=UTF-8''"+name});
      res.end(file.bytes);return;
     }
     if(url.pathname==='/api/artifacts/preview'){
-     const image=await artifacts.preview(input);
+     const image=await artifacts.preview(input,fileProjects);
      if(res.destroyed||res.writableEnded)return;
      if(requestAccess==='local'&&image.localPath){const header=encodeURIComponent(image.localPath);if(header.length<=7000)res.setHeader('X-Artifact-Local-Path',header);}
      res.setHeader('Content-Security-Policy',"sandbox; default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'");
@@ -1532,8 +1552,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       if(operations.entries.has(input.requestId))Object.assign(error,{outcome:'unknown',code:'REQUEST_ID_CONFLICT'});
       throw error;
      }
-     const rootCall=input.engine==='dsh'||dshMain.has(params.threadId);
-     const rootList=['thread/list','thread/loaded/list'].includes(input.method)&&(rpc.connected||dshMain.history.threads.size||dshMain.status().available);
+     const rootCall=input.method==='thread/start'&&input.engine==='dsh'||dshMain.has(params.threadId);
+     const rootList=['thread/list','thread/loaded/list'].includes(input.method)&&input.engine!=='codex'&&(input.engine==='dsh'||rpc.connected||dshMain.history.threads.size||dshMain.status().available);
      const run=async(currentThread)=>{
       if(params.cwd){try{
        if(wslCandidate&&isProjectless(params.cwd)&&!/^\w:[\\/]/.test(params.cwd))await projectlessWslCommand('/bin/test','-d',hostPathToWsl(params.cwd,wslCandidate.distribution));
@@ -1556,7 +1576,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       const identityGeneration=accountIdentityGeneration;
       const confirmSteer=!rootCall&&input.method==='turn/steer'?dshWakeup?.beginHumanSteer(params.threadId,params.expectedTurnId):null;
       const forward=()=>rootCall?(input.method==='thread/start'?dshMain.start(effective,input.dshModel):dshMain.call(input.method,effective,{userEvidence:humanText})):input.method==='thread/loaded/list'?routeRead(input.method,effective):input.method==='thread/summary'?titleSummary.summarizeSavedThread(currentThread):input.method==='account/read'?readCurrentAccount():sessions.call(input.method,effective);
-      const output=input.method==='thread/list'?await dshMain.list(params,rpc.connected?p=>threadList.http(req,res,p):null):MUTATING_METHODS.has(input.method)?await threadList.mutate(forward):await forward();
+      const output=input.method==='thread/list'?await dshMain.list(params,rpc.connected?p=>threadList.http(req,res,p):null,input.engine):MUTATING_METHODS.has(input.method)?await threadList.mutate(forward):await forward();
       privateReviews.guardResult(output);
       if(!rootCall)statistics.acknowledge(input.method,effective,output);if(output?.thread){artifacts.bindThread(output.thread);files.bindThread(output.thread);}
       if(identityGeneration===accountIdentityGeneration){
@@ -1580,7 +1600,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       if(confirmSteer&&identityGeneration===accountIdentityGeneration&&output?.turnId===params.expectedTurnId)confirmSteer(humanText);
       if((input.method==='turn/start'&&output?.turn?.id)||(input.method==='turn/steer'&&output?.turnId)){
        const submittedAt=Date.now();let activityWarning;
-       try{await projectHistory.recordSubmission(params.threadId,submittedAt);}
+       try{await (rootCall?dshProjects:projectHistory).recordSubmission(params.threadId,submittedAt);}
        catch{activityWarning='消息已发送，但最近活动未能保存。';}
        broadcast({method:'bridge/threadSubmission',params:{threadId:params.threadId,submittedAt}});
        return {...output,submittedAt,...(activityWarning?{activityWarning}:{})};
@@ -1792,7 +1812,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   serviceShutdown=Promise.all([conversationMeter.clear(),lan.close(),closeTunnel(),terminal.close(),accountLogin.close(),providerLogin.close(),providerQuota.close(),Promise.resolve(runtime.close?.()),Promise.resolve(appUpdates.close?.()),stopEngine]).then(async()=>{
    await automaticStartup;await runtimeAutomation?.queue;await usageScanPromise?.catch(()=>{});
    await Promise.all([uploads.close(),fileUploads.close(),statistics.close(),pricing.close(),artifacts.close(),files.close()]);
-   await desktopState?.queue;await projects.queue;
+   await desktopState?.queue;await Promise.all([projects.queue,dshProjects.queue]);
    if(temporaryState)await rm(temporaryState,{recursive:true,force:true});
    if(temporaryProjects)await rm(temporaryProjects,{recursive:true,force:true});
   }).catch(error=>{reportShutdownFailure(error);throw error;});

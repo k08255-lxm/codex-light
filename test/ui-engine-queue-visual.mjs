@@ -193,7 +193,7 @@ try {
   assert.equal(await page.locator('#prompt').inputValue(), '用 DSH 主引擎运行', 'the draft is preserved');
   const refused = rpc.filter(body => body.method === 'thread/start').at(-1);
   assert.equal(refused.engine, 'dsh');
-  assert.deepEqual(Object.keys(refused.params), ['cwd']);
+  assert.deepEqual(refused.params, {}, 'a new DSH profile has no selected folder and never inherits a Codex cwd');
   assert.equal(refused.permissionMode, undefined);
   await shot(page, '05-dsh-refused-by-current-service');
   ok(`A service that cannot start DSH refuses accurately (${refusal.replace(/\s+/g, ' ').slice(0, 60)}…): no conversation, draft kept, engine sent at the top level`);

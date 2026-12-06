@@ -12,6 +12,8 @@ function visible(node, top, height) { const rect = node.getBoundingClientRect();
 export function mountConversationScroll(container) {
   const document = container.ownerDocument, window = document.defaultView;
   const transcript = container.querySelector('#messages');
+  const welcome = container.querySelector('#welcome');
+  const followPosition = () => welcome && !welcome.classList.contains('hidden') && !transcript?.children.length ? 0 : container.scrollHeight;
   const originalAnchor = container.style.overflowAnchor; container.style.overflowAnchor = 'none';
   let following = true, saved = null, frame = null, writing = null, lastTop = container.scrollTop;
   let disclosure = null, sampleTimer = null;
@@ -50,7 +52,7 @@ export function mountConversationScroll(container) {
   }
   function restore(snapshot = saved, { follow = true, preserveMotion = false } = {}) {
     if (destroyed || !snapshot || !container.getClientRects().length) return;
-    if (follow && following && snapshot.following) write(container.scrollHeight);
+    if (follow && following && snapshot.following) write(followPosition());
     else {
       const top = container.getBoundingClientRect().top;
       const item = snapshot.itemId && (!snapshot.node || !container.contains(snapshot.node) || !snapshot.node.getBoundingClientRect().height)
@@ -134,8 +136,8 @@ export function mountConversationScroll(container) {
   }
   function toBottom({ behavior = 'auto' } = {}) {
     disclosure = null; following = true; userUntil = 0; smoothUntil = behavior === 'smooth' ? Date.now() + 1200 : 0;
-    if (behavior === 'smooth') container.scrollTo({ top: container.scrollHeight, behavior });
-    else write(container.scrollHeight);
+    if (behavior === 'smooth') container.scrollTo({ top: followPosition(), behavior });
+    else write(followPosition());
     saved = capture();
   }
   container.addEventListener('scroll', scroll, { passive: true });

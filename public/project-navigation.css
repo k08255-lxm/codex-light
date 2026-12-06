@@ -139,3 +139,7 @@
 .project-navigation button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 /* Scoped display rules must retain native hidden semantics for unknown/removed rows. */
 .project-navigation [hidden] { display: none; }
+.project-engine-switch { display: flex; min-width: 0; gap: 2px; }
+.project-engine-switch button { padding: 4px 6px; border-radius: var(--radius-control); color: var(--secondary); white-space: nowrap; font-size: .75rem; }
+.project-engine-switch button[aria-pressed="true"] { background: var(--selected); color: var(--text); font-weight: 600; }
+@media (pointer:coarse) { .project-engine-switch button { min-height:44px; } }

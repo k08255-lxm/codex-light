@@ -60,7 +60,7 @@ export class FilePreviewService {
     if (this.threads.size > 1000) this.threads.delete(this.threads.keys().next().value);
   }
 
-  async root(input) {
+  async root(input, projects=this.projects) {
     if ((input.threadId === undefined) === (input.projectId === undefined)) throw fail('请选择一个已知对话或项目', 'FILE_PREVIEW_SCOPE_REQUIRED');
     let root;
     if (input.threadId !== undefined) {
@@ -68,14 +68,14 @@ export class FilePreviewService {
       root = this.threads.get(input.threadId);
     } else {
       if (!validId(input.projectId)) throw fail('项目标识无效', 'FILE_PREVIEW_SCOPE_INVALID');
-      root = (await this.projects?.list())?.projects?.find(project => project.id === input.projectId)?.path;
+      root = (await projects?.list())?.projects?.find(project => project.id === input.projectId)?.path;
     }
     if (!root) throw fail('相对文件路径需要已打开对话或项目的工作目录', 'FILE_PREVIEW_SCOPE_UNKNOWN', 403);
     if (typeof root !== 'string' || root.length > 4096 || /[\x00-\x1f\x7f]/.test(root)) throw fail('工作目录无效', 'FILE_PREVIEW_PATH_INVALID');
     return root;
   }
 
-  async resolve(input) {
+  async resolve(input, projects) {
     let source = input.path;
     if (typeof source !== 'string' || !source || source.length > 4096) throw fail('文件路径无效', 'FILE_PREVIEW_PATH_INVALID');
     if (/^file:\/\//i.test(source)) {
@@ -95,7 +95,8 @@ export class FilePreviewService {
     if (process.platform === 'win32' && unsafeWindowsName(source)) throw fail('文件路径包含不支持的名称', 'FILE_PREVIEW_PATH_INVALID');
     const driveAbsolute = /^[A-Za-z]:[\\/]/.test(source);
     let base;
-    if (!unc && !driveAbsolute && !(source.startsWith('/') && (this.wsl || process.platform !== 'win32'))) base = await this.root(input);
+    if (!unc && !driveAbsolute && !(source.startsWith('/') && (this.wsl || process.platform !== 'win32'))) base = await this.root(input, projects);
+    else if(projects&&input.projectId!==undefined)await this.root(input,projects);
     if (!driveAbsolute && this.wsl && (selectedWsl || source.startsWith('/') || (base && !/^[A-Za-z]:[\\/]/.test(base)))) {
       // Validate the selected distribution before normalizing dot segments so UNC
       // traversal can never turn Ubuntu into a different share or distribution.
@@ -110,10 +111,10 @@ export class FilePreviewService {
     return {filename, source, selectedWsl: false};
   }
 
-  preview(input) {return this.request(input, false);}
-  download(input) {return this.request(input, true);}
+  preview(input, projects) {return this.request(input, false, projects);}
+  download(input, projects) {return this.request(input, true, projects);}
 
-  async request(input, download) {
+  async request(input, download, projects) {
     if (this.closed) throw fail('文件预览服务正在关闭', 'FILE_PREVIEW_CLOSED', 409);
     if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['threadId', 'projectId', 'path', 'line', 'endLine'].includes(key))) throw fail('文件预览参数无效', 'FILE_PREVIEW_INPUT_INVALID');
     if (input.threadId !== undefined && input.projectId !== undefined) throw fail('请选择一个对话或项目', 'FILE_PREVIEW_SCOPE_REQUIRED');
@@ -122,13 +123,13 @@ export class FilePreviewService {
     if (input.endLine !== undefined && (input.line === undefined || input.endLine < input.line)) throw fail('文件行号范围无效', 'FILE_PREVIEW_LINE_INVALID');
     if (this.pending.size >= FILE_PREVIEW_LIMITS.concurrent) throw fail('同时预览的文件过多，请稍后重试', 'FILE_PREVIEW_BUSY', 429);
     if (download && (input.line !== undefined || input.endLine !== undefined)) throw fail('下载请求不支持行号', 'FILE_PREVIEW_INPUT_INVALID');
-    const operation = this.read(input, download);
+    const operation = this.read(input, download, projects);
     this.pending.add(operation);
     try {return await operation;} finally {this.pending.delete(operation);}
   }
 
-  async requireProjectPath(input, target) {
-    const base = await this.resolve({path: await this.root(input)});
+  async requireProjectPath(input, target, projects) {
+    const base = await this.resolve({path: await this.root(input, projects)});
     const contained = target.selectedWsl
       ? base.selectedWsl && this.wsl.inside(base.filename, target.filename)
       : !base.selectedWsl && (samePath(base.filename, target.filename) || inside(base.filename, target.filename));
@@ -154,12 +155,12 @@ export class FilePreviewService {
     return {kind: 'directory', path: directoryPath, name: path.basename(filename) || directoryPath, entries, truncated};
   }
 
-  async read(input, download) {
+  async read(input, download, projects) {
     let handle;
     try {
-      const target = await this.resolve(input);
+      const target = await this.resolve(input, projects);
       const {filename, source, selectedWsl} = target, root = path.dirname(filename);
-      if (download) await this.requireProjectPath(input, target);
+      if (download) await this.requireProjectPath(input, target, projects);
       await checkPath(root);
       await checkPath(filename, true);
       const equal = selectedWsl ? (a, b) => a === b : samePath;
@@ -167,7 +168,7 @@ export class FilePreviewService {
       if (!equal(canonicalRoot, root) || !equal(canonicalFile, filename)) throw fail('文件目录已变化，请重新预览', 'FILE_PREVIEW_PATH_CHANGED', 409);
       const rootStat = await fs.lstat(root), before = await fs.lstat(filename);
       if (before.isDirectory() && !download) {
-        await this.requireProjectPath(input, target);
+        await this.requireProjectPath(input, target, projects);
         return await this.listDirectory(target, before);
       }
       if (!before.isFile() || before.nlink > 1) throw fail('此操作仅支持普通文件', 'FILE_PREVIEW_FILE_REFUSED', 403);
@@ -175,7 +176,7 @@ export class FilePreviewService {
       const maxBytes = isImage ? (extension === '.svg' ? ARTIFACT_LIMITS.svgBytes : ARTIFACT_LIMITS.bytes) : FILE_PREVIEW_LIMITS.bytes;
       const meta = {name: path.basename(filename), path: source, bytes: before.size};
       const attachment = async () => {
-        await this.requireProjectPath(input, target);
+        await this.requireProjectPath(input, target, projects);
         if (before.size > FILE_DOWNLOAD_LIMIT) throw fail('文件超过下载上限（64 MiB）', 'FILE_PREVIEW_SIZE_LIMIT', 413);
         return {...meta, path: selectedWsl ? this.wsl.linux(filename) : filename, kind:'download'};
       };

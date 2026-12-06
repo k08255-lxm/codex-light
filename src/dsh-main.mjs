@@ -26,8 +26,8 @@ function terminal(reason){
   return ['failed',{message:safeMessage(reason?.error?.message??reason?.message??reason?.kind??'DSH 未返回完成原因。')}];
 }
 export function dshStartChoice(input){
-  if(input.engine!==undefined&&(input.method!=='thread/start'||!['codex','dsh'].includes(input.engine)))throw fail('主引擎参数无效。');
-  if(input.dshModel!==undefined&&(input.engine!=='dsh'||!input.dshModel?.provider||!modelSelection(input.dshModel)))throw fail('请选择 DSH 提供商和模型。');
+  if(input.engine!==undefined&&(!['thread/start','thread/list'].includes(input.method)||!['codex','dsh'].includes(input.engine)))throw fail('主引擎参数无效。');
+  if(input.dshModel!==undefined&&(input.method!=='thread/start'||input.engine!=='dsh'||!input.dshModel?.provider||!modelSelection(input.dshModel)))throw fail('请选择 DSH 提供商和模型。');
 }
 export class DshMain {
   constructor({root,launcher,onEvent=()=>{},onDelegate,reviewApproval}){
@@ -63,16 +63,27 @@ export class DshMain {
     return pending;
   }
   describe(t,turns=false){return this.history.describe(t,!!this.live.get(t.id)?.turn,turns);}
-  async list(params,readNative){
-    this.history.refresh(null,this.live);
+  async list(params,readNative,engine){
     const {cursor,...filters}=params;
-    const matches=t=>t.archived===!!params.archived&&(!params.searchTerm||(t.name+' '+t.preview).toLowerCase().includes(params.searchTerm.toLowerCase()));
+    const localCursor=typeof cursor==='string'&&cursor.startsWith('dsh-page:');
+    if(engine==='codex'){
+      if(localCursor)throw fail('对话列表游标不属于当前引擎，请刷新。','CURSOR_EXPIRED');
+      const page=await readNative(params);
+      if(!Array.isArray(page?.data))throw fail('Codex 对话列表返回格式无效。');
+      return {...page,data:page.data.map(t=>({...t,engine:'codex'}))};
+    }
+    if(engine==='dsh'){
+      if(cursor&&!localCursor)throw fail('对话列表游标不属于当前引擎，请刷新。','CURSOR_EXPIRED');
+      readNative=null;
+    }
+    this.history.refresh(null,this.live);
+    if(params.searchTerm!=null&&typeof params.searchTerm!=='string')throw fail('对话搜索关键词无效。');
+    const matches=t=>!!t.archived===!!params.archived&&(!params.searchTerm||[t.name,t.preview].filter(Boolean).join(' ').toLowerCase().includes(params.searchTerm.toLowerCase()));
     const key=params.sortKey==='created_at'?'createdAt':'updatedAt',direction=params.sortDirection==='asc'?1:-1;
     const sorted=[...this.history.threads.values()].filter(matches).sort((a,b)=>direction*(a[key]-b[key])||a.id.localeCompare(b.id));
-    const mixed=typeof cursor==='string'&&cursor.startsWith('dsh-page:');
-    if(readNative&&!mixed&&(!sorted.length||cursor))return readNative(params);
-    const signature=JSON.stringify(Object.entries(filters).sort(([a],[b])=>a.localeCompare(b)));
-    const state=mixed?this.pages.get(cursor):{signature,roots:sorted.map(t=>t.id),native:[],next:null,more:!!readNative};
+    if(readNative&&!localCursor&&(!sorted.length||cursor))return readNative(params);
+    const signature=JSON.stringify([engine??'mixed',Object.entries(filters).sort(([a],[b])=>a.localeCompare(b))]);
+    const state=localCursor?this.pages.get(cursor):{signature,roots:sorted.map(t=>t.id),native:[],next:null,more:!!readNative};
     if(!state||state.signature!==signature)throw fail('对话列表游标已过期，请刷新。','CURSOR_EXPIRED');
     const roots=[...state.roots],native=[...state.native],data=[],limit=params.limit??50;
     let {next,more}=state;

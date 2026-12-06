@@ -1,7 +1,7 @@
 import {threadDisplayTitle} from './annotation-message.js';
 import { confirmApp } from './app-confirm-dialog.js';
 import { createBackHandler, dismissBackLayer } from './ui/back-navigation.js';
-import { createNavigationHistory } from './ui/navigation-history.js';
+import { createNavigationHistory, createEngineHistory } from './ui/navigation-history.js';
 import { createThreadCompletion, createTaskbarBadge, createThreadReadReporter } from './ui/thread-completion.js';
 import { mountMobileLayout } from './ui/mobile-layout.js';
 import { mountTaskNotifications } from './ui/task-notifications.js';
@@ -88,8 +88,12 @@ let fileScopeGeneration=0;
 function fileEvidenceScope(thread){
   return state.serverInstance&&thread?.id?JSON.stringify([state.serverInstance,state.runtimeTarget,threadEngine(thread),fileScopeGeneration]):null;
 }
-function bindFileEvidence(thread){fileEvidence.select(fileEvidenceScope(thread),thread?.id);}
+function bindFileEvidence(thread){
+  fileEvidence.select(fileEvidenceScope(thread),thread?.id);
+  if(thread?.id)engineHistory.remember(threadEngine(thread),thread.id);
+}
 function clearFileEvidence(){
+  clearEngineDrafts();
   fileScopeGeneration++;fileEvidence.clear();delegationMonitor.reset();loadedThread=null;
   liveChanges.update(pillChanges([]),null);
 }
@@ -140,7 +144,7 @@ function currentEngine(){ return state.thread ? threadEngine(state.thread) : sta
 // A DSH conversation runs on its own engine, so it does not depend on the Codex connection.
 function engineAvailable(engine){ return engine === 'dsh' ? state.dshMain.available === true : state.connected; }
 function engineUnavailableReason(engine){ return engine === 'dsh' ? (state.dshMain.reason || 'DSH 主引擎当前不可用，消息没有发送。') : '尚未连接 Codex，消息没有发送。'; }
-function engineForId(id){ if(!id) return state.engineChoice; if(state.thread?.id===id) return threadEngine(state.thread); const row=state.threads.find(thread=>thread.id===id); return row ? threadEngine(row) : 'codex'; }
+function engineForId(id){ if(!id) return state.engineChoice; if(state.thread?.id===id) return threadEngine(state.thread); return threadEngine(state.threads.find(thread=>thread.id===id)||unindexedThreads.get(id)||sessionFor(id)); }
 const engineInputs=[...document.querySelectorAll('#engine-choice input[name="engine-choice"]')];
 function syncEngineChoice(){ for (const input of engineInputs) input.checked = input.value === state.engineChoice; }
 for (const input of engineInputs) input.addEventListener('change', () => {
@@ -149,27 +153,116 @@ for (const input of engineInputs) input.addEventListener('change', () => {
   state.engineChoice = value;
   try { saveEngineChoice(engineStorage(), value); }
   catch { notice('引擎选择已应用于当前窗口，重新打开后可能需要重新选择。', true); }
-  renderReasoning(); updateControls();
+  renderThreads(); renderReasoning(); updateControls();
 });
 const sessionControls=createSessionControls({document,defaults:()=>sessionDefaults.snapshot().value,threadId:()=>state.thread?.id,model:()=>effectiveModel().model,onFastChange:tier=>queueLiveTurnSettings({serviceTier:tier}),notice:(...args)=>notice(...args),permissionStore:input=>api('/api/session/permission',input),engine:id=>engineForId(id)});
 const queuedPreviews = new Map();
 let runtimePanel=null,pendingReconciler=null,pendingReconcilerSignature='',pendingReconcilerActive=false,pendingReconcileQueued=false;
 const projectsState={projects:[],selectedId:null,draftCwd:'',canPickFolder:false,busy:false,error:'',generation:0,dialogGeneration:0};
+const engineHistory=createEngineHistory(localSession,()=>state.serverInstance && JSON.stringify([state.serverInstance,state.runtimeTarget]));
+const engineDrafts=new Map();
+const projectEngineButtons=[...document.querySelectorAll('[data-project-engine]')];
+function clearEngineDrafts(){
+  for(const value of engineDrafts.values())for(const url of value.previews.values())URL.revokeObjectURL(url);
+  engineDrafts.clear();
+}
+function exchangeEngineDraft(previous,next,threadId,restore=false){
+  if(previous===next&&(!restore||(state.thread?.id||null)===(threadId||null)))return;
+  const previousKey=JSON.stringify([previous,state.thread?.id||null]),nextKey=JSON.stringify([next,threadId||null]);
+  const prompt=$('prompt'),old=engineDrafts.get(previousKey);
+  if(old)for(const url of old.previews.values())URL.revokeObjectURL(url);
+  const images=attachmentDraft.values(),files=fileAttachmentDraft.values();
+  engineDrafts.delete(previousKey);
+  if(prompt.value||images.length||files.length)engineDrafts.set(previousKey,{text:prompt.value,images,files,previews:new Map(attachmentPreviews)});
+  for(const image of images)attachmentDraft.remove(image.id);
+  for(const file of files)fileAttachmentDraft.remove(file.id);
+  attachmentPreviews.clear();
+  const saved=engineDrafts.get(nextKey);
+  prompt.value='';
+  if(saved){
+    prompt.value=saved.text;
+    for(const image of saved.images)attachmentDraft.add(image);
+    for(const file of saved.files)fileAttachmentDraft.add(file);
+    for(const [id,url] of saved.previews)attachmentPreviews.set(id,url);
+    engineDrafts.delete(nextKey);
+  }
+  // Keep older unsent text and attachment IDs, but release large thumbnail blobs.
+  for(const draft of [...engineDrafts.values()].slice(0,-2)){
+    for(const url of draft.previews.values())URL.revokeObjectURL(url);
+    draft.previews.clear();
+  }
+  autosizePrompt();renderAttachments();slashMenu.close();
+}
+async function restoreEngine(engine){
+  if(state.sending||state.uploadingImages||state.loadingThread)return;
+  const threadId=engineHistory.get(engine);
+  if(state.thread?.id===threadId&&state.thread&&currentEngine()===engine)return;
+  if(!threadId){if(engine!==currentEngine())newThread('',engine);return;}
+  try{await openThread({id:threadId,engine},{expectedEngine:engine});}
+  catch(error){
+    if(error.code==='ENGINE_HISTORY_GONE'||/thread not found|no rollout found|unknown thread|对话不存在/i.test(error.message)){
+      engineHistory.forget(threadId);newThread('',engine);
+    }else notice('未能打开上次的对话：'+error.message,true);
+  }
+}
+for(const button of projectEngineButtons)button.addEventListener('click',()=>void restoreEngine(button.dataset.projectEngine));
+state.sidebarEngine=currentEngine();
+let projectScopeGeneration=0;
+function syncProjectSidebar(){
+  const engine=currentEngine(),name=engine==='dsh'?'DSH':'Codex';
+  const label=$('project-engine-label'),badge=$('thread-engine');
+  for(const button of projectEngineButtons){
+    const pressed=String(button.dataset.projectEngine===engine);
+    if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed);
+    button.disabled=state.sending||state.uploadingImages||state.loadingThread||projectsState.busy;
+  }
+  if(label.textContent!==name+' 项目')label.textContent=name+' 项目';
+  if(badge.textContent!==name)badge.textContent=name;
+  if(badge.hidden!==!state.thread)badge.hidden=!state.thread;
+  if(engine===state.sidebarEngine)return;
+  state.sidebarEngine=engine;state.projectScopeError='';
+  state.archivedGeneration++;state.archivedThreads=[];state.archivedCursor=null;
+  const generation=++projectScopeGeneration;
+  state.searchGeneration++;threadSearchController?.abort();clearTimeout(searchTimer);
+  threadAutoLoad.reset();threadSearchCache.clear();state.nextThreads=null;state.threads=[];
+  projectsState.generation++;projectsState.dialogGeneration++;
+  Object.assign(projectsState,{projects:[],selectedId:null,draftCwd:'',error:''});
+  if($('project-dialog').open)$('project-dialog').close();
+  projectsLoaded=false;normalThreadsLoaded=false;animateProjectOrder=false;
+  restoredOrder=null;navigationDepth=30;
+  searchStatus={text:'',busy:false};projectNavigation.resetScope();
+  state.projectScopeLoading=!state.thread;
+  if(!state.thread)setCwd('');
+  void loadProjects({restore:true}).then(()=>{
+    if(generation!==projectScopeGeneration)return;
+    state.projectScopeLoading=false;updateControls();
+    return loadThreads();
+  }).catch(error=>{if(generation===projectScopeGeneration)notice(error.message,true);});
+}
 let renderedProjectBusy = false;
-let navigationDepth=30, restoredOrder=null, savedOrder=null, desiredOrder=null, failedOrder=null, savingOrder=false;
+let navigationDepth=30, restoredOrder=null;
 let projectsLoaded=false, normalThreadsLoaded=false, animateProjectOrder=false;
+const projectOrderWriters=new Map();
+function orderWriter(engine){
+  if(!projectOrderWriters.has(engine))projectOrderWriters.set(engine,{saved:null,desired:null,failed:null,pending:false});
+  return projectOrderWriters.get(engine);
+}
 async function saveProjectOrder(order) {
-  desiredOrder=JSON.stringify({order,depth:navigationDepth});
-  if(savingOrder||desiredOrder===savedOrder||desiredOrder===failedOrder)return;
-  savingOrder=true;
-  try {
-    while(desiredOrder!==savedOrder){
-      const next=desiredOrder;
-      await api('/api/projects/navigation',JSON.parse(next));
-      savedOrder=next;failedOrder=null;
+  const engine=state.sidebarEngine,writer=orderWriter(engine);
+  writer.desired=JSON.stringify({order,depth:navigationDepth});
+  if(writer.pending||writer.desired===writer.saved||writer.desired===writer.failed)return;
+  writer.pending=true;
+  try{
+    // Serialize writes per engine, including when the user switches away and back.
+    while(writer.desired!==writer.saved){
+      const next=writer.desired;
+      await api('/api/projects/navigation?engine='+engine,JSON.parse(next));
+      writer.saved=next;writer.failed=null;
     }
-  } catch(error) { failedOrder=desiredOrder;notice('项目排列未能保存：'+error.message,true); }
-  finally { savingOrder=false; }
+  }catch(error){
+    writer.failed=writer.desired;
+    if(state.sidebarEngine===engine)notice('项目排列未能保存：'+error.message,true);
+  }finally{writer.pending=false;}
 }
 const recentThreads = new Map();
 const desktopWebView = window.chrome?.webview;
@@ -407,18 +500,22 @@ let taskNavigationReady=false;
 let offlineSnapshot=null;
 function activity(text, running = false) { $('activity').textContent = text; $('activity').classList.toggle('running', running); }
 async function api(path, body, {timeoutMs=90000,signal}={}) {
+  const projectRequest=path==='/api/projects'||path.startsWith('/api/projects/')&&!path.includes('?');
+  const scopeGeneration=projectScopeGeneration;
+  if(projectRequest)path+='?engine='+state.sidebarEngine;
   if (!token) { const error = new Error(access.lan ? '请在电脑的“设置 → 远程控制”中生成局域网或公网配对码，再用手机扫码连接。' : '缺少本地访问令牌，请使用启动器重新打开窗口。'); error.outcome = 'notExecuted'; throw error; }
   const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', signal: signal?AbortSignal.any([controller.signal,signal]):controller.signal, headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const data = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+      if(projectRequest&&scopeGeneration!==projectScopeGeneration)throw Object.assign(new Error('项目视图已切换。'),{code:'PROJECT_SCOPE_CHANGED'});
     const statusDocument = path === '/api/app-update/status' || (body === undefined && (path === '/api/status' || path.startsWith('/api/operations?')));
     if (!r.ok || (data.error && !statusDocument)) { const error = new Error(typeof data.error === 'string' ? data.error : data.error?.message || `HTTP ${r.status}`); error.code = data.code ?? data.error?.code; error.outcome = data.outcome; error.notExecuted = data.notExecuted; error.requestId = data.requestId; throw error; }
     if(data.persistenceWarning){state.persistenceWarning=String(data.persistenceWarning);notice(state.persistenceWarning,true);}
     return data;
   } finally { clearTimeout(timeout); }
 }
-const rpc = (method, params = {},options) => api('/api/rpc', { method, params },options);
+const rpc = (method, params = {},options) => api('/api/rpc', { method, params, ...(options?.engine && {engine:options.engine}) },options);
 const delegationMonitor=createDelegationMonitor({rpc,api,fileCache:fileEvidence,onChange:()=>scheduleRender(),onError:(error,context)=>{
   if(context.threadId===state.thread?.id)state.dshReadErrors.set(`${context.threadId}:${context.agentId}`,error.message||String(error));
 }});
@@ -666,6 +763,7 @@ $('dismiss-dsh-model').addEventListener('click', async () => {
 const dshConnectionView = mountDshConnection($('dsh-connection-root'), { api, runtimeTarget:()=>state.runtimeTarget, onChange: () => refreshDsh(), onModelSaved:() => { dshModelReminder.hidden = true; } });
 function resetUsage(){statsView.reset();accountView.reset();if(currentRoute==='usage')statsView.activate();if(currentRoute==='account')accountView.activate();}
 function resetAccountScopedViews(reason='账户已改变'){
+  engineHistory.clear();
   clearFileEvidence();
   selectionActions.reset();
   void providersView.refresh();
@@ -727,6 +825,8 @@ function updateAttachmentControls() {
  $('add-file').disabled=unavailable;
 }
 function currentSendAvailability(){
+ if(!state.thread&&state.projectScopeError)return{disabled:true,action:'projects',reason:'未能读取当前引擎的项目：'+state.projectScopeError};
+ if(!state.thread&&state.projectScopeLoading)return{disabled:true,quiet:true,reason:'正在读取当前引擎的项目。'};
  if(pendingMutations.storageError)return{disabled:true,reason:'本地消息状态记录无法安全保存，暂不能发送新消息。',action:null};
  const pending=chatPendingRecords();
  if(pending.length)return{disabled:true,quiet:true,reason:pending.some(row=>row.status!=='inFlight'||row.restored)?'发送结果待确认':'正在发送…'};
@@ -749,7 +849,7 @@ function updateControls() { syncSettingsFolderPicker();const availability=curren
  $('queue-send').classList.toggle('hidden',!running);$('queue-send').disabled=!running||!hasDraft();
  $('composer-hint').textContent=running?(canSteer?'Tab 排队 · Shift Enter 换行':'该任务不在本窗口运行，结束后自动刷新 · Tab 排队'):'Enter 发送 · Shift Enter 换行 · / 命令';
  $('prompt').placeholder=running?'补充说明，或排队下一条消息':state.thread?'继续对话':'描述要完成的任务';
- const reason=running||availability.quiet?'':availability.reason;$('send-state-text').textContent=reason;$('send-state').classList.toggle('hidden',!reason||(!availability.action&&reason==='输入消息，或添加图片 / 文件。'));const action=$('send-state-action');action.classList.toggle('hidden',running||!availability.action||availability.action==='stop');action.dataset.action=availability.action||'';action.textContent=({reconnect:'重新检查连接',cwd:'选择工作目录',pending:'查看消息状态'})[availability.action]||'';
+ const reason=running||availability.quiet?'':availability.reason;$('send-state-text').textContent=reason;$('send-state').classList.toggle('hidden',!reason||(!availability.action&&reason==='输入消息，或添加图片 / 文件。'));const action=$('send-state-action');action.classList.toggle('hidden',running||!availability.action||availability.action==='stop');action.dataset.action=availability.action||'';action.textContent=({projects:'重新读取项目',reconnect:'重新检查连接',cwd:'选择工作目录',pending:'查看消息状态'})[availability.action]||'';
  $('stop').classList.toggle('hidden', !state.busy); $('stop').disabled = state.loadingThread || !state.turnId || !engineAvailable(currentEngine()) || !state.serverInstance || state.interruptingTurns.has(state.turnId) || pendingMutations.has('turn/interrupt', state.thread?.id, state.turnId); $('new-thread').disabled = state.sending; $('add-project').disabled=state.sending||projectsState.busy; $('model').disabled = state.sending || state.loadingThread || currentEngine()!=='codex'; $('effort').disabled = $('model').disabled; $('model-trigger').disabled = $('effort').disabled; if ($('effort').disabled) closeReasoning(false); updateAttachmentControls(); for (const input of engineInputs) input.disabled = state.sending || state.loadingThread;
  if(renderedProjectBusy !== (state.sending || projectsState.busy))renderThreads();
  $('thread-menu-button').disabled = !state.thread || state.loadingThread;
@@ -851,8 +951,12 @@ function route(name, { section, back = false } = {}) {
 }
 function openSettings(section = 'general') { route('settings', { section: typeof section === 'string' ? section : 'general' }); }
 function closeSettings() { route('chat'); }
-function newThread(cwd = projectsState.draftCwd) {
+function newThread(cwd = projectsState.draftCwd, engine=currentEngine()) {
   if (state.sending) return;
+  const previousEngine=currentEngine();
+  exchangeEngineDraft(previousEngine,engine,null);
+  state.engineChoice=engine;
+  if(previousEngine!==engine){try{saveEngineChoice(engineStorage(), engine);}catch{}}
   route('chat',{back:true}); sidebarController.closeForNavigation();
   const previous = state.thread?.id || null;
   // A new chat is only a draft; thread/start happens on first send.
@@ -861,6 +965,7 @@ function newThread(cwd = projectsState.draftCwd) {
   recordNavigation();
 }
 function renderThreads() {
+  syncProjectSidebar();
   scheduleThreadRead();
   const runningThreadIds = new Set();
   if (state.connected) {
@@ -894,20 +999,20 @@ function renderThreads() {
 }
 async function loadProjects({restore=false}={}) {
   const generation=++projectsState.generation;
-  failedOrder=null;
+  const writer=orderWriter(state.sidebarEngine);writer.failed=null;
   try {
     const result=await api('/api/projects');
     if(generation!==projectsState.generation)return;
     if(!projectsLoaded){
       restoredOrder=Array.isArray(result.navigationOrder)?result.navigationOrder:null;
       navigationDepth=result.navigationDepth??30;
-      savedOrder=JSON.stringify({order:restoredOrder,depth:navigationDepth});
+      if(!writer.pending)writer.saved=JSON.stringify({order:restoredOrder,depth:navigationDepth});
       animateProjectOrder=!!restoredOrder;
     }
     projectsLoaded=true;
-    applyProjectList(result);projectsState.canPickFolder=result.canPickFolder===true;
+    applyProjectList(result);state.projectScopeError='';projectsState.canPickFolder=result.canPickFolder===true;
     if(restore&&!state.cwd&&!state.thread)setCwd(projectsState.draftCwd);
-  } catch(error) {if(generation===projectsState.generation)projectsState.error=error.message;}
+  } catch(error) {if(generation===projectsState.generation){projectsState.error=error.message;if(restore&&!state.thread)state.projectScopeError=error.message;}}
   if(generation===projectsState.generation){syncSettingsFolderPicker();renderThreads();}
 }
 function syncSettingsFolderPicker() {
@@ -931,7 +1036,7 @@ async function pickSettingsFolder() {
   finally{projectsState.settingsPicking=false;syncSettingsFolderPicker();}
 }
 function setProjectBusy(value){projectsState.busy=value;renderThreads();for(const id of ['project-save','project-browse'])$(id).disabled=value;}
-function projectError(error){projectsState.error=error.message;renderThreads();if($('project-dialog').open)$('project-status').textContent=error.message;else notice(error.message,true);}
+function projectError(error){if(error.code==='PROJECT_SCOPE_CHANGED')return;projectsState.error=error.message;renderThreads();if($('project-dialog').open)$('project-status').textContent=error.message;else notice(error.message,true);}
 async function saveProjectSelection(group,generation,dialogGeneration,forceDraft=false) {
   const selecting=group.projectless||!!group.projectId;
   const result=await api('/api/projects/'+(selecting?'select':'add'),selecting?{id:group.projectId??null}:{path:group.path,...(group.saved===false?{recent:false}:{})});
@@ -963,6 +1068,7 @@ async function removeProject(group) {
 }
 async function handleProjectAction(group,action) {
   if(projectsState.busy||state.sending)return;
+  const projectEngine=state.sidebarEngine;
   if(action==='new'){
     const generation=state.openGeneration,dialogGeneration=projectsState.dialogGeneration;setProjectBusy(true);
     try{await saveProjectSelection(group,generation,dialogGeneration,true);}catch(error){projectError(error);}finally{setProjectBusy(false);}return;
@@ -971,6 +1077,7 @@ async function handleProjectAction(group,action) {
     const threads=[...group.threads];
     if(!state.connected||state.busy||state.loadingThread||pendingMutations.storageError||threads.some(thread=>threadPendingRecords(thread.id).length)){notice('当前无法归档：请等待连接恢复和待处理操作完成。',true);return;}
     if(!threads.length||!await confirm(`归档“${group.name}”中已加载的 ${threads.length} 条聊天吗？未加载的历史聊天保持不变；可以在设置 → 已归档聊天恢复。`))return;
+    if(state.sidebarEngine!==projectEngine)return;
     setProjectBusy(true);state.sending=true;updateControls();let count=0;
     try{for(const thread of threads){await performMutation('thread/archive',{threadId:thread.id});count++;removeListedThread(thread.id,false);}await loadThreads();}
     catch(error){showMutationFailure(error,`归档（已确认完成 ${count} 条）`);await loadThreads().catch(loadError=>projectError(loadError));}
@@ -987,6 +1094,7 @@ async function handleProjectAction(group,action) {
   let changes;
   if(action==='rename'){const name=await editProjectName(document,group);if(name===null)return;changes={name};}
   else if(action==='pin')changes={pinned:!group.pinned};
+  if(state.sidebarEngine!==projectEngine)return;
   setProjectBusy(true);
   try{
     let id=group.projectId;
@@ -1020,7 +1128,8 @@ async function addProject() {
   if(projectsState.busy||state.sending)return;
   if(!projectsState.canPickFolder||state.lan){openProjectDialog();return;}
   const generation=state.openGeneration,dialogGeneration=projectsState.dialogGeneration;setProjectBusy(true);
-  try{const result=await api('/api/desktop/pick-folder',{}, {timeoutMs:310000});if(result.path)await saveProjectSelection({path:result.path},generation,dialogGeneration);}
+  const engine=state.sidebarEngine;
+  try{const result=await api('/api/desktop/pick-folder',{}, {timeoutMs:310000});if(result.path&&engine===state.sidebarEngine)await saveProjectSelection({path:result.path},generation,dialogGeneration);}
   catch(error){projectError(error);}finally{setProjectBusy(false);}
 }
 function withSubmittedActivity(thread){
@@ -1044,12 +1153,13 @@ function rememberThread(thread,submittedAt) {
   const row=withSubmittedActivity({ ...unindexedThreads.get(thread.id), ...summary });
   unindexedThreads.set(thread.id,row);
   const search = $('search').value.trim().toLocaleLowerCase();
-  if (!search || (threadDisplayTitle(summary) || '').toLocaleLowerCase().includes(search)) {
+  if (threadEngine(row)===(state.sidebarEngine||'codex') && (!search || (threadDisplayTitle(summary) || '').toLocaleLowerCase().includes(search))) {
     state.threads=state.threads.some(item=>item.id===thread.id)?state.threads.map(item=>item.id===thread.id?row:item):[...state.threads.slice(0,299),row];
   }
   renderThreads();
 }
 async function loadThreads(more = false, current = ()=>true) {
+  const engine=state.sidebarEngine||'codex';
   const generation = ++state.searchGeneration;
   threadSearchController?.abort();const controller=new AbortController();threadSearchController=controller;
   if (!more) { threadAutoLoad?.reset(); state.nextThreads = null; }
@@ -1062,25 +1172,25 @@ async function loadThreads(more = false, current = ()=>true) {
   // default page can omit projects the user reached by scrolling last time.
   const depth = more || params.searchTerm ? 30 : navigationDepth;
   params.limit = Math.min(depth, 100);
-  let result = await rpc('thread/list', params,{signal:controller.signal});
+  let result = await rpc('thread/list', params,{signal:controller.signal,engine});
   if (generation !== state.searchGeneration || !current()) return;
   const cursors = new Set();
   while (result.nextCursor && !cursors.has(result.nextCursor) && result.data?.length && result.data.length < depth && depth > 30) {
     cursors.add(result.nextCursor);
-    const page = await rpc('thread/list', {...params, cursor:result.nextCursor, limit:Math.min(depth-result.data.length,100)}, {signal:controller.signal});
+    const page = await rpc('thread/list', {...params, cursor:result.nextCursor, limit:Math.min(depth-result.data.length,100)}, {signal:controller.signal,engine});
     if (generation !== state.searchGeneration || !current()) return;
     result = {...page, data:[...result.data,...(page.data||[])]};
     if (!page.data?.length) break;
   }
   const anchor = more ? captureHistoryAnchor($('thread-scroll'), ['.project-group-thread', '[data-project-key]']) : null;
-  const listed = (result.data || []).map(withSubmittedActivity);
+  const listed = (result.data || []).filter(row=>threadEngine(row)===engine).map(withSubmittedActivity);
   for (const row of listed) {
     threadCompletion.trackThread(row);
     if (!state.activeTurns.has(row.id) && !sessionFor(row.id)?.activeTurnId) unindexedThreads.delete(row.id);
     else if (unindexedThreads.has(row.id)) unindexedThreads.set(row.id, { ...unindexedThreads.get(row.id), ...row });
   }
   const search = (params.searchTerm || '').toLocaleLowerCase();
-  const pending = [...unindexedThreads.values()].filter(row => !search || (threadDisplayTitle(row) || '').toLocaleLowerCase().includes(search));
+  const pending = [...unindexedThreads.values()].filter(row => threadEngine(row)===engine && (!search || (threadDisplayTitle(row) || '').toLocaleLowerCase().includes(search)));
   const rows = more ? [...state.threads, ...listed] : listed;
   const ids = new Set(rows.map(row => row.id));
   state.threads = [...pending.filter(row => !ids.has(row.id)), ...new Map(rows.map(row => [row.id, row])).values()];
@@ -1131,7 +1241,7 @@ function loadedThreadMatches(thread) {
     && !!state.serverInstance && state.serverInstance === loadedThread.serverInstance
     && threadEngine(state.thread) === loadedThread.engine && threadEngine(thread) === loadedThread.engine;
 }
-async function openThread(thread, { refresh = false } = {}) {
+async function openThread(thread, { refresh = false, expectedEngine = null } = {}) {
   const wasOverlay = sidebarController.isOverlayOpen();
   const reuse = !refresh && loadedThreadMatches(thread);
   route('chat',{back:true});
@@ -1152,6 +1262,12 @@ async function openThread(thread, { refresh = false } = {}) {
     const read=rpc('thread/read',{threadId:thread.id,includeTurns:false});
     const [result,reasoning]=await Promise.all([read,api('/api/session/reasoning',{threadId:thread.id}).catch(error=>{if(generation===state.openGeneration)notice('未能读取对话模型设置：'+error.message,true);return null;}),read.then(result=>sessionControls.load(thread.id,threadEngine(result?.thread||thread))).catch(error=>{if(generation===state.openGeneration)notice('未能读取对话批准方式：'+error.message,true);})]);
     if (generation !== state.openGeneration) return;
+    if(expectedEngine&&(result.thread?.id!==thread.id||threadEngine(result.thread)!==expectedEngine||result.thread?.archived)){
+      throw Object.assign(new Error('上次的对话已不可用。'),{code:'ENGINE_HISTORY_GONE'});
+    }
+    const nextEngine=threadEngine(result.thread||thread);
+    exchangeEngineDraft(currentEngine(),nextEngine,thread.id,!!expectedEngine);
+    if(expectedEngine){state.engineChoice=nextEngine;try{saveEngineChoice(engineStorage(),nextEngine);}catch{}}
     const restoredScope=fileEvidence.active?.scope;
     state.thread = withSubmittedActivity(result.thread || thread); bindFileEvidence(state.thread); dshTasks.reset(state.thread.id); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); restoreThreadReasoning({ model: state.thread.model, reasoningEffort: state.thread.reasoningEffort, sessionReasoning:reasoning, serviceTier: Object.hasOwn(result,'serviceTier') ? result.serviceTier : state.thread.serviceTier });
     openingReasoning=null;
@@ -2203,8 +2319,8 @@ $('settings-cwd-browse').addEventListener('click',pickSettingsFolder);
 $('refresh').addEventListener('click', () => {loadProjects();loadThreads().catch(e => notice(e.message, true));});
 const threadAutoLoad = mountThreadAutoLoad({
   container: $('thread-scroll'), button: $('more-threads'), status: $('thread-load-status'),
-  getKey: () => $('search').value,
-  canLoad: () => !!state.nextThreads && (state.connected || state.dshMain.available),
+  getKey: () => state.sidebarEngine+':'+$('search').value,
+  canLoad: () => !!state.nextThreads && (state.connected || state.sidebarEngine==='dsh'),
   load: () => loadThreads(true),
 });
 function hasEarlierHistory(){
@@ -2242,7 +2358,6 @@ function setDetailsVisible(visible) {
 $('toggle-details').addEventListener('click', () => showDetails());
 $('close-details').addEventListener('click', () => { setDetailsVisible(false); $('toggle-details').focus(); syncDshLiveContext(); });
 $('refresh-dsh').addEventListener('click', refreshDsh); $('refresh-dsh-settings').addEventListener('click', refreshDsh);
-// Starter prompts only fill the composer: nothing is sent until the person presses Enter.
 let searchTimer; $('search').addEventListener('input', () => {
   clearTimeout(searchTimer);state.searchGeneration++;threadSearchController?.abort();threadAutoLoad?.reset();
   normalThreadsLoaded=false;animateProjectOrder=false;
@@ -2286,7 +2401,7 @@ window.CodexLightNavigation = Object.freeze({ back: createBackHandler({ document
 function openInlineCwd(){openProjectDialog();}
 function saveInlineCwd(){selectProject({path:$('cwd-inline-input').value.trim()});}
 $('cwd-inline-save').addEventListener('click',saveInlineCwd);$('cwd-inline-input').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();saveInlineCwd();}});$('cwd-inline-cancel').addEventListener('click',()=>{$('cwd-setup').classList.add('hidden');$('prompt').focus();});
-$('send-state-action').addEventListener('click',async()=>{const action=$('send-state-action').dataset.action;if(action==='cwd')openInlineCwd();else if(action==='pending'){$('pending-submissions').scrollIntoView({block:'nearest'});$('pending-submissions').querySelector('button')?.focus();}else if(action==='stop')$('stop').click();else if(action==='reconnect'){try{await syncStatus();connectionBootstrap.retry();sessionDefaults.retry();updateControls();}catch(error){notice('连接检查失败：'+error.message+'。没有重新发送消息。',true);}}});
+$('send-state-action').addEventListener('click',async()=>{const action=$('send-state-action').dataset.action;if(action==='projects'){await loadProjects({restore:true});updateControls();}else if(action==='cwd')openInlineCwd();else if(action==='pending'){$('pending-submissions').scrollIntoView({block:'nearest'});$('pending-submissions').querySelector('button')?.focus();}else if(action==='stop')$('stop').click();else if(action==='reconnect'){try{await syncStatus();connectionBootstrap.retry();sessionDefaults.retry();updateControls();}catch(error){notice('连接检查失败：'+error.message+'。没有重新发送消息。',true);}}});
 $('settings-form').addEventListener('submit', saveSettings);
 $('settings-back').addEventListener('click', closeSettings); $('settings-cancel').addEventListener('click', closeSettings);
 for(const shortcut of document.querySelectorAll('.rail-btn[data-rail-section]'))shortcut.addEventListener('click',()=>openSettings(shortcut.dataset.railSection));
@@ -2388,7 +2503,7 @@ async function loadArchived(more = false) {
   const generation = ++state.archivedGeneration; $('refresh-archived').disabled = true; $('more-archived').disabled = true;
   if (!more) $('archived-list').replaceChildren(el('p', '', '正在读取已归档对话…'));
   try {
-    const result = await rpc('thread/list', { archived: true, limit: 30, sortKey: 'updated_at', sortDirection: 'desc', ...(more && state.archivedCursor ? {cursor:state.archivedCursor} : {}) });
+    const result = await rpc('thread/list', { archived: true, limit: 30, sortKey: 'updated_at', sortDirection: 'desc', ...(more && state.archivedCursor ? {cursor:state.archivedCursor} : {}) }, {engine:state.sidebarEngine});
     if (generation !== state.archivedGeneration) return;
     state.archivedThreads = (more ? [...state.archivedThreads, ...(result.data || [])] : result.data || []).slice(-300); state.archivedCursor = result.nextCursor; renderArchived();
   } catch (e) { if (generation === state.archivedGeneration) $('archived-list').replaceChildren(el('p', 'inline-error', '归档列表读取失败：' + e.message)); }
@@ -2431,6 +2546,7 @@ function updateThreadName(id, name) {
   renderThreads();
 }
 function removeListedThread(id, deleted) {
+  engineHistory.forget(id);
   fileEvidence.forget(id);
   if(deleted)reasoningWrites.delete(id);
   clearRunningTurn(id,state.activeTurns.get(id));
@@ -2568,7 +2684,7 @@ async function init() {
     const config = await api('/api/config'); await loadProjects({restore:true}); $('command-info').textContent = config.codexCommand || 'codex'; let status = await syncStatus();
     events();
     if (!state.lan && !state.demo) api('/api/dsh/connection/modelReminder', {}).then(result => { dshModelReminder.hidden = !result.needed; }).catch(error => notice(error.message,true));
-    if(!status.connected)activity('正在等待 Codex 连接，连接成功后会自动加载模型与历史。');
+    if(!status.connected){if(currentEngine()==='dsh')await loadThreads();else activity('正在等待 Codex 连接，连接成功后会自动加载模型与历史。');}
   } catch (e) { setConnected(false); notice(e.message, true); activity('未发送任何模型请求'); }
 }
 init();

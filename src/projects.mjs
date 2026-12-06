@@ -57,11 +57,12 @@ async function noLinks(file) {
 }
 
 export class ProjectStore {
-  constructor({root, platform = process.platform, wslDistribution} = {}) {
+  constructor({root, platform = process.platform, wslDistribution, engine='codex'} = {}) {
     root ??= platform === 'win32' ? (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'CodexLight', 'state') : null) : path.join(homedir(), '.local', 'share', 'codex-light', 'state');
     if (!root || !path.isAbsolute(root)) throw stateError();
     this.root = root;
-    this.file = path.join(root, 'projects.json');
+    if (!['codex','dsh'].includes(engine)) throw stateError();
+    this.file = path.join(root, engine==='dsh'?'projects-dsh.json':'projects.json');
     this.paths = platform === 'win32' ? path.win32 : path.posix;
     this.platform = platform;
     this.wsl = wslDistribution ? new WslFileScope(wslDistribution) : null;

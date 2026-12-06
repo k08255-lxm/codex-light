@@ -1,4 +1,5 @@
 import {threadDisplayTitle} from '../public/annotation-message.js';
+import {threadEngine} from '../public/state.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -12,7 +13,7 @@ function harness(depth=30) {
   const unindexedThreads = new Map(), recentThreads = new Map(), search = { value: '' };
   let list = { data: [], nextCursor: null };
   const threadCompletion = createThreadCompletion();
-  const ports = {threadDisplayTitle,  state, unindexedThreads, threadCompletion, threadSearchCache:new Map(),searchStatus:{}, $: () => search, threadAutoLoad: {reset() {}}, captureHistoryAnchor: () => null, restoreHistoryAnchor() {}, sessionFor: () => null, renderThreads() {}, notice() {}, rpc: async (_method,params) => typeof list==='function'?list(params):list };
+  const ports = {threadDisplayTitle, threadEngine, state, unindexedThreads, threadCompletion, threadSearchCache:new Map(),searchStatus:{}, $: () => search, threadAutoLoad: {reset() {}}, captureHistoryAnchor: () => null, restoreHistoryAnchor() {}, sessionFor: () => null, renderThreads() {}, notice() {}, rpc: async (_method,params) => typeof list==='function'?list(params):list };
   return { state, search, unindexedThreads, threadCompletion, setList(value) { list = value; }, ...new Function('recentThreads','navigationDepth',...Object.keys(ports), 'let normalThreadsLoaded=false,threadSearchController=null;'+source + ';return {rememberThread,loadThreads};')(recentThreads,depth,...Object.values(ports)) };
 }
 

@@ -139,26 +139,26 @@ export class ArtifactPreviewService {
    while(this.referenceCount>4096)this.dropReferences(this.references.keys().next().value);
   }
  }
- async root(input){
+ async root(input,projects=this.projects){
   if((input.threadId===undefined)===(input.projectId===undefined))throw fail('预览需唯一的已知对话或项目','ARTIFACT_SCOPE_REQUIRED');
   let root;
   if(input.threadId!==undefined){if(!safeId(input.threadId))throw fail('对话标识无效','ARTIFACT_SCOPE_INVALID');root=this.threads.get(input.threadId);}
-  else{if(!safeId(input.projectId))throw fail('项目标识无效','ARTIFACT_SCOPE_INVALID');root=(await this.projects?.list())?.projects?.find(project=>project.id===input.projectId)?.path;}
+  else{if(!safeId(input.projectId))throw fail('项目标识无效','ARTIFACT_SCOPE_INVALID');root=(await projects?.list())?.projects?.find(project=>project.id===input.projectId)?.path;}
   if(!root)throw fail('尚未授权该项目或绑定对话目录，请先打开对应项目或对话','ARTIFACT_SCOPE_UNKNOWN',403);
   return this.wsl?this.wsl.host(root):path.resolve(root);
  }
- async preview(input){
+ async preview(input,projects){
   if(this.closed)throw fail('产物预览服务正在关闭','ARTIFACT_CLOSED',409);
   if(!input||typeof input!=='object'||Array.isArray(input))throw fail('产物预览参数无效','ARTIFACT_INPUT_INVALID');
   const history = this.readHistoryImage && Object.hasOwn(input,'historyImage');
   if(!history && (Object.keys(input).some(key=>!['threadId','projectId','path','workspaceOnly'].includes(key))||(input.workspaceOnly!==undefined&&input.workspaceOnly!==true)))throw fail('产物预览参数无效','ARTIFACT_INPUT_INVALID');
   if(this.pending.size>=ARTIFACT_LIMITS.concurrent)throw fail('同时预览过多图片，请稍后重试','ARTIFACT_BUSY',429);
-  const operation=history?this.readHistoryImage(input):this.read(input);this.pending.add(operation);try{return await operation;}finally{this.pending.delete(operation);}
+  const operation=history?this.readHistoryImage(input):this.read(input,projects);this.pending.add(operation);try{return await operation;}finally{this.pending.delete(operation);}
  }
- async read(input){
+ async read(input,projects){
   let handle;
   try{
-   const projectRoot=await this.root(input);
+   const projectRoot=await this.root(input,projects);
    let source=input.path;
    if(typeof source!=='string'||!source||source.length>4096)throw fail('图片路径无效','ARTIFACT_PATH_INVALID',400);
    if(/^file:\/\//i.test(source)){

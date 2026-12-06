@@ -205,6 +205,7 @@ main.stage { display: flex; flex: 1; flex-direction: column; min-width: 0; min-h
 .crumbs strong { color: var(--text); font-size: .875rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The conversation title is the page identity: it outranks the project crumb by weight, not by size. */
 #thread-title { font-weight: 600; }
+#thread-engine { flex: none; font-size: .75rem; color: var(--secondary); }
 #thread-load-indicator {
   visibility: hidden;
 }
@@ -219,7 +220,8 @@ main.stage { display: flex; flex: 1; flex-direction: column; min-width: 0; min-h
 }
 .crumb-project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Give the project its natural width before allocating space to the conversation. */
-#thread-title { min-width: 0; flex: 1 1 0; }
+.thread-identity { display: flex; align-items: center; gap: inherit; min-width: 0; flex: 1 1 0; }
+#thread-title { min-width: 0; }
 .crumb-sep { flex: none; }
 .remote-lan-section { margin-top: 8px; }
 .crumb-sep { color: var(--muted); }
@@ -268,12 +270,13 @@ dialog::backdrop { background: var(--overlay); }
 
 /* ---------- Chat ---------- */
 .conversation { flex: 1; min-height: 0; overflow-y: auto; padding: 16px max(24px, calc((100% - var(--content-width)) / 2)) 24px; scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.conversation:has(>.welcome:not(.hidden)) { display: flex; flex-direction: column; align-items: center; justify-content: safe center; }
+.conversation:has(>.welcome:not(.hidden)) { display: flex; flex-direction: column; align-items: center; }
 .conversation:has(>.welcome:not(.hidden))>#messages:empty { display: none; }
 /* The live-change pill floats above the dock, so the last visible line (a running turn's timer) needs
    room to clear it. Reserved only while the pill is showing, so a quiet conversation keeps its air. */
 .stage.chat:has(.composer-overlays .live-changes:not(.hidden)) .conversation { padding-bottom: 72px; }
-.welcome { text-align: center; width: 100%; max-width: var(--content-width); }
+.welcome { flex: 1 0 auto; display: grid; grid-template-rows: minmax(max-content, 1fr) auto minmax(0, 1fr); justify-items: center; row-gap: clamp(16px, 4vh, 40px); text-align: center; width: 100%; max-width: var(--content-width); }
+.welcome-greeting { grid-row: 2; }
 .welcome-mark { display: inline-grid; place-items: center; width: 44px; height: 44px; margin-bottom: 14px; border-radius: var(--radius-card); background: var(--surface); color: var(--brand); }
 .welcome-mark .ui-icon { width: 26px; height: 26px; stroke-width: 2.2; }
 .welcome h1 { text-wrap: balance; padding-inline: 16px; min-height: 2.6em; display: grid; place-items: center; font-size: 1.375rem; line-height: 1.3; font-weight: 500; margin: 0; }
@@ -281,9 +284,9 @@ dialog::backdrop { background: var(--overlay); }
 /* Main engine of a new conversation: two native radios, one line each. The checked dot and a doubled
    accent frame carry the selection together, so it never depends on colour alone; the surface itself
    stays put, because a tinted fill would drop the note text under 4.5:1 in the light palettes. */
-.engine-choice { width: min(100%, 34rem); margin: 20px auto 0; padding: 0; border: 0; }
+.engine-choice { grid-row: 1; align-self: start; width: min(100%, 34rem); min-width: 0; margin: clamp(4px, 2vh, 20px) 0 0; padding: 0; border: 0; }
 .engine-choice-label { padding: 0; margin: 0 0 8px; color: var(--tertiary); font-size: .75rem; font-weight: 500; }
-.engine-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.engine-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(12px, 2vw, 20px); }
 .engine-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; align-items: center; gap: 2px 10px; min-height: 56px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); text-align: start; cursor: pointer; }
 .engine-option input { grid-row: 1 / span 2; margin: 0; }
 .engine-option-name { color: var(--text); font-size: .9375rem; font-weight: 600; line-height: 1.35; }
@@ -701,6 +704,11 @@ input[type=checkbox]:disabled, .skills-switch[aria-disabled=true] { cursor: not-
 }
 
 @media (max-height:620px) { .welcome-mark { display: none; } .rail-brand { display: none; } }
+@media (max-height:660px) {
+  .welcome { display: flex; flex-direction: column; align-items: center; gap: 20px; }
+  .welcome .engine-choice { align-self: center; margin-top: 0; }
+  .welcome-greeting { margin-block: auto; }
+}
 /* ---------- Touch & phone ----------
    Finger targets ≥44px, 16px inputs (no iOS zoom), no hover-only actions, safe areas,
    and the composer stays above the soft keyboard (dvh + visualViewport padding set by app.js). */

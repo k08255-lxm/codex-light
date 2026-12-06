@@ -47,6 +47,8 @@ test('DSH root HTTP stays connected independently, routes host requests, and res
   assert.equal(launcher.launched[0].runtime.init.rootThreadId,id);assert.equal(launcher.launched[0].runtime.init.provider,'chosen');
   const input={threadId:id,cwd:directory,input:[{type:'text',text:'Test root'}]};
   const {body:{turn}}=await rpc('turn/start',input);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(directory,'projects-dsh.json'),'utf8')).submissions[id]>0);
+  assert.equal((await app.projectStore.submitted())[id],undefined);
   const rt=launcher.launched.at(-1).runtime;
   assert.equal(rt.calls.at(-1).method,'session/prompt');
   assert.equal((await rpc('turn/start',input)).body.code,'TURN_ACTIVE');

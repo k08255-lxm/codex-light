@@ -52,13 +52,18 @@ test('opening a trusted RPC thread supplies the base for relative links', async 
 test('LAN capability can preview both project and explicitly linked outside local files', async t => {
   const {app, root} = await fixture(t), lan = await app.lan.enable({address});
   const token = new URLSearchParams(new URL(lan.url).hash.slice(1)).get('token');
-  const request = (input, auth = token) => new Promise((resolve, reject) => {
+  const request = (input, auth = token, route = '/api/files/preview') => new Promise((resolve, reject) => {
     const body = JSON.stringify(input);
-    const req = http.request({hostname: '127.0.0.1', port: lan.port, method: 'POST', path: '/api/files/preview', headers: {Host: new URL(lan.origin).host, Origin: lan.origin, Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body)}}, response => {const chunks = []; response.on('data', chunk => chunks.push(chunk)); response.on('end', () => resolve({status: response.statusCode, json: JSON.parse(Buffer.concat(chunks))})); response.on('error', reject);});
+    const req = http.request({hostname: '127.0.0.1', port: lan.port, method: 'POST', path: route, headers: {Host: new URL(lan.origin).host, Origin: lan.origin, Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body)}}, response => {const chunks = []; response.on('data', chunk => chunks.push(chunk)); response.on('end', () => resolve({status: response.statusCode, json: JSON.parse(Buffer.concat(chunks))})); response.on('error', reject);});
     req.on('error', reject); req.end(body);
   });
   const result = await request({projectId: 'project', path: '测试.txt'}); assert.equal(result.status, 200); assert.equal(result.json.text, 'first\n第二行');
   assert.equal((await request({projectId: 'project', path: '测试.txt'}, app.token)).status, 401);
+  const created=await request({path:root},token,'/api/projects/add?engine=dsh');assert.equal(created.status,200);
+  const dshId=created.json.selectedId;
+  assert.equal((await request({projectId:dshId,path:'测试.txt'},token,'/api/files/preview?engine=dsh')).status,200);
+  assert.equal((await request({projectId:dshId,path:'测试.txt'},token,'/api/files/preview?engine=codex')).status,403);
+  for(const [path,body] of [['/api/projects/open',{id:dshId}],['/api/projects/navigation',{order:[]}],['/api/desktop/pick-folder',{}]])assert.equal((await request(body,token,path+'?engine=dsh')).status,403);
   const outside = await request({projectId: 'project', path: '../outside.txt'}); assert.equal(outside.status, 200); assert.equal(outside.json.text, 'outside');
   const absolute = await request({path: path.join(root, '..', 'outside.txt')}); assert.equal(absolute.status, 200); assert.equal(absolute.json.text, 'outside');
   assert.equal((await request({path: String.raw`\\server.invalid\share\file.txt`})).status, 403);
