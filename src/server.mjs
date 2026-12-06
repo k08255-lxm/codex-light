@@ -1611,7 +1611,14 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
        try{await (rootCall?dshProjects:projectHistory).recordSubmission(params.threadId,submittedAt);}
        catch{activityWarning='消息已发送，但最近活动未能保存。';}
        broadcast({method:'bridge/threadSubmission',params:{threadId:params.threadId,submittedAt}});
-       return {...output,submittedAt,...(activityWarning?{activityWarning}:{})};
+       const receipt={...output,submittedAt,...(activityWarning?{activityWarning}:{})};
+       // Some engines echo full image inputs. Keep retry receipts lightweight and
+       // reuse the signed history references to access the original image.
+       if(input.attachmentIds?.length&&output.turn?.items?.length){
+        const page=historyImages.project('thread/items/list',{threadId:params.threadId,turnId:output.turn.id,limit:100},{data:output.turn.items});
+        receipt.turn={...output.turn,items:page.data};
+       }
+       return receipt;
       }
       observeRemote(input.method,params,output);
       if(input.method==='thread/delete'){

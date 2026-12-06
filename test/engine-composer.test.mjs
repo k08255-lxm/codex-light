@@ -82,7 +82,7 @@ test('a Codex conversation keeps its real approval fields and permission reads',
 
 // ---------- Composer: engine-aware submission ----------
 const IMAGE_ID='00000000-0000-4000-8000-0000000000aa';
-async function composerHarness({engine=()=>'codex',mutation,threadResult={},images=[]}={}){
+async function composerHarness({engine=()=>'codex',mutation,threadResult={},images=[],discardImages}={}){
   const document=createDocument();const nodes=new Map();
   const $=id=>{if(!nodes.has(id)){const n=document.createElement('div');n.id=id;n.className='hidden';nodes.set(id,n);}return nodes.get(id);};
   $('prompt').value='';$('model').value='gpt-x';$('prompt').maxLength=100000;
@@ -97,7 +97,7 @@ async function composerHarness({engine=()=>'codex',mutation,threadResult={},imag
     mode:()=>'request',adopt:(...args)=>calls.push(['adopt',...args])};
   const composer=createComposer({document,
     session:{state,followUps,sessionFor:id=>id===state.thread?.id&&state.busy&&state.owned?{activeTurnId:state.turnId}:null,sessionControls,effectiveModel:()=>({id:'gpt-x',model:null}),engine},
-    drafts:{attachmentDraft:draftList,fileAttachmentDraft:empty,attachmentPreviews:new Map(),queuedPreviews:new Map(),clearSubmittedDraft(){},renderAttachments(){},autosizePrompt(){},selections:{entries:()=>[],consume(){},restore(){}}},
+    drafts:{attachmentDraft:draftList,fileAttachmentDraft:empty,attachmentPreviews:new Map(),queuedPreviews:new Map(),discardImages,clearSubmittedDraft(){},renderAttachments(){},autosizePrompt(){},selections:{entries:()=>[],consume(){},restore(){}}},
     ledger:{performMutation:async(method,params,extras={})=>{
         // The real envelope builder: an engine on anything but thread/start would throw here.
         const {onRequest,...rest}=extras;const {envelope}=makeMutation(INSTANCE,method,params,{now:NOW,uuid:uuid(++sequence),...rest});
@@ -167,6 +167,23 @@ async function queueTwo(h){
   return h.followUps.list('t');
 }
 const idle=h=>{h.state.busy=false;h.state.turnId=null;};
+
+test('queue transfer retains images, explicit removal waits for acknowledgment and an uncertain removal cannot send',async()=>{
+  const requests=[],first=Promise.withResolvers();
+  const h=await queuedHarness({images:[{id:IMAGE_ID,name:'a.png'}],discardImages:ids=>{requests.push(ids);if(requests.length===1)return first.promise;}});
+  h.$('prompt').value='排队';await h.composer.queueDraft();
+  const [row]=h.followUps.list('t'),action=label=>h.$('queue').querySelectorAll('button').find(button=>button.textContent===label);
+  assert.deepEqual(requests,[]);action('移除').click();
+  assert.equal(h.followUps.list('t')[0].status,'removing');
+  idle(h);await h.composer.drainQueue('t');await h.composer.sendQueuedNow('t',row.id);
+  first.reject(new Error('断开连接'));await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.followUps.list('t')[0].status,'removeFailed');assert.equal(action('立即发送'),undefined);
+  await h.composer.sendQueuedNow('t',row.id);assert.deepEqual(sent(h),[]);
+  action('重试移除').click();await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.followUps.list('t'),[]);assert.deepEqual(requests,[[IMAGE_ID],[IMAGE_ID]]);
+  h.followUps.add('t',{text:'仅文本',images:[],files:[]});h.composer.renderQueue();action('移除').click();
+  assert.deepEqual(requests,[[IMAGE_ID],[IMAGE_ID]]);assert.deepEqual(sent(h),[]);
+});
 
 test('send now steers the running turn with its expectedTurnId and reuses the queued attachments',async()=>{
   const h=await queuedHarness({thread:{},images:[{id:IMAGE_ID,name:'a.png'}]});

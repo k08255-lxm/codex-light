@@ -15,7 +15,7 @@ test('long chat sends over 20 images, side chat and steer free quota only on eng
   return {status:r.status,value:await r.json()};
  };
  const rpc=(method,params,extra={})=>post('/api/rpc',{method,params,requestId:requestId(),...extra});
- const png=Buffer.from('89504e470d0a1a0a0000000d49484452','hex');
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN1sAAAAASUVORK5CYII=','base64');
  const upload=async()=>{
   const r=await fetch(app.origin+'/api/uploads',{method:'POST',headers,body:png});assert.equal(r.status,200);
   return (await r.json()).id;
@@ -24,6 +24,10 @@ test('long chat sends over 20 images, side chat and steer free quota only on eng
  const first=await upload(),localPath=app.uploads.resolve([first])[0].path;
  const firstBody={method:'turn/start',requestId:requestId(),params:{threadId:thread.id,cwd:process.cwd(),input:[{type:'text',text:''}]},attachmentIds:[first]};
  const sent=await post('/api/rpc',firstBody);assert.equal(sent.status,200,JSON.stringify(sent.value));const turnId=sent.value.turn.id;
+ const user=sent.value.turn.items.find(item=>item.type==='userMessage');
+ assert.doesNotMatch(JSON.stringify(app.operations.get(firstBody.requestId)),/data:image\/png;base64,/);
+ const preview=await app.artifacts.preview({threadId:thread.id,historyImage:{itemId:user.id,slot:0,key:user._historyImages[0]}});
+ assert.ok(preview.bytes.equals(png));
  assert.equal(app.uploads.total,0);
  for(let i=0;i<21;i++) {
   const id=await upload();

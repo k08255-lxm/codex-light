@@ -30,9 +30,10 @@ try {
   browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH});
   const page = await browser.newPage(), session = await page.context().newCDPSession(page);
   page.setDefaultTimeout(8000);
-  const errors = [], uploads = [];
+  const errors = [], uploads = [], discards = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {if (/\/api\/(file-)?uploads$/.test(request.url())) uploads.push(request.url());});
+  page.on('request', request => {if(request.url().endsWith('/api/uploads/discard'))discards.push(request.postDataJSON());});
   await page.goto(app.url);
   await page.waitForFunction(() => !document.querySelector('#add-file').disabled && document.querySelector('#connection-text').textContent.includes('演示'));
   if (await page.locator('#first-theme').evaluate(el=>el.open)) await page.locator('#first-theme button[type=submit]').click();
@@ -71,6 +72,13 @@ try {
   await drag([jsonl,jsonl,jsonl,jsonl], true);
   await page.locator('#notice').filter({hasText:'合计最多 5 个'}).waitFor();
   assert.equal(uploads.length, 2);
+  const removeImage=page.getByRole('button',{name:'取消附带 image.png'});
+  await page.route('**/api/uploads/discard',route=>route.fulfill({status:503,json:{error:'连接中断'}}),{times:1});
+  await removeImage.click();
+  await page.locator('#notice').filter({hasText:'可再次点击取消附带'}).waitFor();
+  await removeImage.click();await removeImage.waitFor({state:'detached'});
+  assert.equal(discards.length,2);assert.equal(discards[0].ids.length,1);assert.deepEqual(discards[0],discards[1]);
+  await drag([png],true);await removeImage.waitFor();
   await drag([zip], true);
   await chips.filter({hasText:'发送前需确认风险'}).waitFor();
   await page.locator('#send').click();
@@ -119,6 +127,7 @@ try {
   await cards.nth(1).waitFor();
   await assertSteer();
   assert.deepEqual(errors, []);
+  assert.equal(discards.length,2,'normal send, steer, file removal and navigation leave submitted uploads alone');
   console.log('PASS browser drag and picker with 24 MiB ZIP, normal send, two-file steer, model reference, legacy merged history, reload and reopen.');
 } finally {
   await browser?.close(); await app.close(); await rm(root,{recursive:true,force:true});
