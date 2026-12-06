@@ -83,7 +83,7 @@ import { validateRpc, validateResponse } from './security.mjs';
 import { OperationStore, MUTATING_METHODS } from './operations.mjs';
 import { UploadStore } from './uploads.mjs';
 import { DshReadService } from './dsh-read.mjs';
-import {DshConfigSourcesService} from './dsh-config-sources.mjs';
+import {DshConfigSourcesService,discoverDshInstallation} from './dsh-config-sources.mjs';
 import {DshProviderManagement} from './dsh-provider-management.mjs';
 import {BundledDshBridge,DshConnectionService} from './dsh-connection.mjs';
 import {DshDefaultConnection} from './dsh-default-connection.mjs';
@@ -719,7 +719,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const skillsManagement=createSkillsManagement(rpc,{wsl:wslActive});
  const skillImporter=desktop&&!demo&&!wslActive&&typeof onDesktopPickFolder==='function'?createSkillImporter({chooseFolder:onDesktopPickFolder}):null;
  const sessionDefaults=new SessionDefaultsService({rpc,demo});
- const dshConfigSources=dshConfigSourcesService||new DshConfigSourcesService({demo});
+ const dshConfigSources=dshConfigSourcesService||new DshConfigSourcesService({demo,
+  discover:()=>discoverDshInstallation({bundledConfigDir:desktopBridge.configDir})});
  let dshWakeup=null,dshWakeupError=null;
  const callbackDir=dshCallbackRoot??(wslCandidate?path.join(wslSelectionStore.root,'wsl-profiles',runtimeProfile,'callbacks'):path.join(desktopBridge.stateRoot,'callbacks'));
  if(!demo&&(dshCallbackRoot||wslCandidate||desktop&&!client)){try{dshWakeup=new DshWakeup({root:callbackDir,targetIdentity:runtimeProfile||'desktop',rpc,sessions,reviewChildApproval:reviewChildApproval??reviewDshChildApproval,verifyParentMessage:p=>dsh.pendingParentMessage(p),onEvent:message=>{broadcast(message);scheduleMobileTasks();},beforeSend:()=>{if(stopping||engineStopped)throw Object.assign(new Error('Application is stopping'),{code:'CLIENT_CLOSING',outcome:'notExecuted'});updateReservation.assertOpen();if(storage.running)throw Object.assign(new Error('Storage maintenance is active'),{code:'STORAGE_BUSY',outcome:'notExecuted'});if(runtime.upgrading)throw Object.assign(new Error('Runtime upgrade is active'),{code:'RUNTIME_BUSY',outcome:'notExecuted'});}});}catch{dshWakeupError='Automatic DSH wakeup could not initialize; use dsh_wait until callback state is repaired.';}}

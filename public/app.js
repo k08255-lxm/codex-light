@@ -509,7 +509,7 @@ async function api(path, body, {timeoutMs=90000,signal}={}) {
     const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', signal: signal?AbortSignal.any([controller.signal,signal]):controller.signal, headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const data = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
       if(projectRequest&&scopeGeneration!==projectScopeGeneration)throw Object.assign(new Error('项目视图已切换。'),{code:'PROJECT_SCOPE_CHANGED'});
-    const statusDocument = path === '/api/app-update/status' || (body === undefined && (path === '/api/status' || path.startsWith('/api/operations?')));
+    const statusDocument = path === '/api/app-update/status' || path.startsWith('/api/dsh/config-sources/') || (body === undefined && (path === '/api/status' || path.startsWith('/api/operations?')));
     if (!r.ok || (data.error && !statusDocument)) { const error = new Error(typeof data.error === 'string' ? data.error : data.error?.message || `HTTP ${r.status}`); error.code = data.code ?? data.error?.code; error.outcome = data.outcome; error.notExecuted = data.notExecuted; error.requestId = data.requestId; throw error; }
     if(data.persistenceWarning){state.persistenceWarning=String(data.persistenceWarning);notice(state.persistenceWarning,true);}
     return data;

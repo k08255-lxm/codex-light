@@ -6,9 +6,24 @@ import {ProviderSources} from './dsh-provider-sources.mjs';
 const failure=(code,message,status=503)=>Object.assign(new Error(message),{code,status,outcome:'notExecuted'});
 function fileJson(file){const stat=fs.statSync(file);if(!stat.isFile()||stat.size>128*1024)throw failure('DSH_INSTALLATION_INVALID','DSH 桥安装记录无效');return JSON.parse(fs.readFileSync(file,'utf8'));}
 /** Read only the named bridge environment path, never credentials or arbitrary TOML values. */
-export function discoverDshInstallation({env=process.env,home=os.homedir(),requireAdapter=true}={}){
- let configDir=env.CODEX_LIGHT_DSH_CONFIG||env.DSH_SUBAGENT_CONFIG;
- if(!configDir){const toml=path.join(env.CODEX_HOME||path.join(home,'.codex'),'config.toml');if(fs.existsSync(toml)){const stat=fs.statSync(toml);if(stat.size>1024*1024)throw failure('DSH_DISCOVERY_FAILED','Codex 配置过大，无法定位 DSH 桥');let selected=false;for(const line of fs.readFileSync(toml,'utf8').split(/\r?\n/)){if(/^\s*\[/.test(line))selected=/^\s*\[mcp_servers\.(?:dsh_subagent|"dsh_subagent")\.env\]\s*$/.test(line);if(!selected)continue;const match=/^\s*DSH_SUBAGENT_CONFIG\s*=\s*("(?:[^"\\]|\\.)*")\s*(?:#.*)?$/.exec(line);if(match){try{configDir=JSON.parse(match[1]);}catch{throw failure('DSH_DISCOVERY_FAILED','DSH 桥路径配置无法读取');}break;}}}}
+function registeredConfigDir(env,home){
+ const toml=path.join(env.CODEX_HOME||path.join(home,'.codex'),'config.toml');
+ if(!fs.existsSync(toml))return;
+ if(fs.statSync(toml).size>1024*1024)throw failure('DSH_DISCOVERY_FAILED','Codex 配置过大，无法定位 DSH 桥');
+ let selected=false;
+ for(const line of fs.readFileSync(toml,'utf8').split(/\r?\n/)){
+  if(/^\s*\[/.test(line))selected=/^\s*\[mcp_servers\.(?:dsh_subagent|"dsh_subagent"|'dsh_subagent')\.env\]\s*(?:#.*)?$/.test(line);
+  if(!selected)continue;
+  const match=/^\s*DSH_SUBAGENT_CONFIG\s*=\s*(?:("(?:[^"\\]|\\.)*")|'([^']*)')\s*(?:#.*)?$/.exec(line);
+  if(!match)continue;
+  if(match[2]!==undefined)return match[2];
+  try{return JSON.parse(match[1]);}catch{throw failure('DSH_DISCOVERY_FAILED','DSH 桥路径配置无法读取');}
+ }
+}
+
+export function discoverDshInstallation({env=process.env,home=os.homedir(),bundledConfigDir,requireAdapter=true}={}){
+ let configDir=env.CODEX_LIGHT_DSH_CONFIG||env.DSH_SUBAGENT_CONFIG||registeredConfigDir(env,home);
+ if(configDir===undefined&&bundledConfigDir&&fs.existsSync(path.join(bundledConfigDir,'installation.json')))configDir=bundledConfigDir;
  configDir??=process.platform==='win32'?path.join(env.LOCALAPPDATA||path.join(home,'AppData','Local'),'dsh-subagent-mcp','config'):path.join(env.XDG_CONFIG_HOME||path.join(home,'.config'),'dsh-subagent-mcp');
  if(typeof configDir!=='string'||!path.isAbsolute(configDir)||/[\x00-\x1f\x7f]/.test(configDir))throw failure('DSH_DISCOVERY_FAILED','DSH 桥配置路径无效');
  const file=path.join(configDir,'installation.json');if(!fs.existsSync(file))throw failure('DSH_NOT_INSTALLED','未找到本机 DSH 桥安装记录');

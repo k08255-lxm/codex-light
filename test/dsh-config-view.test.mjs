@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createDocument } from './mini-dom.mjs';
 import { mountDshConfig, configureBody, sharedProviders, effectiveMode } from '../public/ui/dsh-config-view.js';
 
@@ -73,6 +74,20 @@ test('unavailable bridge shows the backend reason and no controls', async () => 
   const h = harness([{ available: false, error: { message: '未安装 DSH 桥' }, sources: [], selectedSourceIds: [] }]);
   h.view.activate(); await settle();
   assert.match(h.host.textContent, /未安装 DSH 桥/); assert.equal(h.byText('保存选择'), undefined);
+});
+test('the app renders DSH source status errors once and still rejects HTTP failures', async () => {
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const apiSource = app.slice(app.indexOf('async function api('), app.indexOf('const rpc ='));
+  const unavailable = { available: false, error: { code: 'DSH_NOT_INSTALLED', message: '未找到本机 DSH 桥安装记录' } };
+  let response = Response.json(unavailable);
+  const api = new Function('token', 'fetch', apiSource + '\nreturn api;')('fixture-token', async () => response.clone());
+  const host = createDocument().createElement('div');
+  mountDshConfig(host, { api }).activate();
+  await settle();
+  assert.match(host.textContent, /未找到本机 DSH 桥安装记录/);
+  assert.doesNotMatch(host.textContent, /尚未读取/);
+  response = Response.json({ code: 'LOCAL_ONLY', error: '仅限本机' }, { status: 403 });
+  await assert.rejects(api('/api/dsh/config-sources/status', {}), { code: 'LOCAL_ONLY' });
 });
 const builtinRadio = h => h.host.querySelectorAll('input').find(i => i.type === 'radio');
 test('built-in only: deselecting every source saves sourceIds [] instead of demanding a source', async () => {
