@@ -15,7 +15,7 @@
 .stats-popover {
   position:fixed; inset:auto; z-index:60; box-sizing:border-box; margin:0; padding:14px;
   max-height:var(--available-height,calc(100dvh - 32px)); overflow:auto; overscroll-behavior:contain;
-  border:1px solid var(--border-strong); border-radius:var(--r-lg); background:var(--raised);
+  border:1px solid var(--border-strong); border-radius:var(--radius-popover); background:var(--raised);
   color:var(--text); box-shadow:var(--shadow-popover); font-size:.8125rem; text-align:start;
   --entry-offset:-6px; transform-origin:var(--anchor-x,50%) top;
   opacity:0; transform:translateY(var(--entry-offset)) scale(.96); pointer-events:none;
@@ -242,7 +242,7 @@
 .changes-pill .ui-icon { width: 14px; height: 14px; color: var(--tertiary); }
 .changes-pill[data-running="true"] .ui-icon { color: var(--brand); }
 .changes-pill[aria-expanded="true"] { background: var(--raised); color: var(--text); }
-.changes-panel { position:absolute;left:50%;right:auto;translate:-50% 0;width:min(560px,calc(100vw - 80px));bottom:calc(100% + 6px);z-index:44;max-height:min(420px,55dvh);overflow:auto;background:var(--raised);border-radius:var(--r-lg);box-shadow:var(--shadow-popover); }
+.changes-panel { position:absolute;left:50%;right:auto;translate:-50% 0;width:min(560px,calc(100vw - 80px));bottom:calc(100% + 6px);z-index:44;max-height:min(420px,55dvh);overflow:auto;background:var(--raised);border:1px solid var(--border);border-radius:var(--radius-popover);box-shadow:var(--shadow-popover); }
 .scroll-to-bottom { position:absolute;z-index:25;transform:translateX(-50%);display:grid;place-items:center;width:32px;height:32px;padding:0;border-radius:50%;border:1px solid var(--border-strong);background:var(--raised);color:var(--text);box-shadow:0 2px 8px #0002; }
 .scroll-to-bottom[hidden] { display:none; }
 .scroll-button-host { position:relative; }
@@ -276,7 +276,7 @@
 
 /* ---------- Subagents (native + DSH) ---------- */
 .agent-list { display: flex; flex-direction: column; gap: 6px; }
-.agent-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); font-size: .8125rem; }
+.agent-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); font-size: .8125rem; }
 .agent-card.selected { border-color: var(--focus); }
 .agent-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .agent-glyph { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: var(--r-md); background: var(--canvas); color: var(--secondary); }
@@ -329,7 +329,7 @@
 .artifact-strip { display: flex; flex-wrap: wrap; gap: 8px; }
 .md-image-source > .artifact-strip { display: inline-flex; vertical-align: middle; max-width: 100%; }
 .md-image-source:has(> .artifact-strip) > .md-file-link { display: none; }
-.artifact { display: flex; flex-direction: column; width: 152px; margin: 0; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
+.artifact { display: flex; flex-direction: column; width: 152px; margin: 0; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); overflow: hidden; }
 .artifact-frame { display: grid; place-items: center; width: 100%; height: 112px; padding: 0; border-radius: 0; color: var(--muted);
   background: repeating-conic-gradient(var(--canvas) 0 25%, var(--surface) 0 50%) 0 0 / 14px 14px; }
 .artifact-frame:disabled { opacity: 1; cursor: default; background: var(--canvas); }
@@ -726,6 +726,9 @@
   #lan-root .access-quick > .btn, #lan-root .lan-link > .btn { flex:0 0 auto; width:fit-content; }
   .tunnel-configuration .tunnel-fields { grid-template-columns:minmax(0,1fr); }
   .tunnel-configuration .tunnel-fields > .tunnel-field:last-child { width:100%; }
+  /* The listen-address option is a full sentence, so it takes the whole row instead of a third of it. */
+  #lan-root .lan-panel .lan-address-row { flex-direction:column; align-items:stretch; }
+  #lan-root .lan-panel .lan-address-row > select { width:100%; max-width:100%; }
 }
 @media (max-width: 460px) {
   .lan-address-row { align-items: stretch; flex-direction: column; }
@@ -741,3 +744,31 @@
 .stats-skeleton:nth-child(n+5){grid-column:1/-1;height:220px}
 
 .storage-protected-files{margin:8px 0 16px;padding-left:20px;display:grid;gap:6px}.storage-protected-files li{overflow-wrap:anywhere;line-height:1.5}
+
+/* ---------- Settings pages on a phone (general, providers, archived, skills, shortcuts) ---------- */
+/* Long paths wrap after a separator, never inside a segment such as codex-light. */
+.path-seg { display:inline-block; max-width:100%; overflow-wrap:anywhere; }
+
+/* A connection value is a sentence: each fact gets the full width instead of one orphan character. */
+@media (max-width:600px) {
+  #settings-general .card-facts { grid-template-columns:minmax(0,1fr); }
+  #settings-general .card-facts dd { text-wrap:pretty; }
+}
+
+/* Backup and restore are the point of their pages: visible buttons with a finger-sized target. */
+@media (pointer:coarse) {
+  #settings-providers .provider-backup .provider-actions .btn,
+  #settings-archived .archive-row .btn { min-height:44px; }
+}
+
+/* Settings can be left in two directions, so both top-bar controls say where they go. */
+.rail-btn .rail-sidebar-label { display:none; }
+@media (max-width:760px) {
+  #settings-dialog .stage-actions > #rail-sidebar { flex:0 0 auto; width:auto; min-width:44px; height:44px; min-height:44px; padding:0 12px; gap:6px; white-space:nowrap; }
+  #settings-dialog .stage-actions > #rail-sidebar .rail-sidebar-label { display:inline; }
+  #settings-dialog .stage-actions #settings-back .label { display:inline; }
+}
+
+/* A touch screen has no Ctrl, Tab or Esc key; the note says what an external keyboard adds. */
+#settings-shortcuts .shortcuts-note { display:none; }
+@media (pointer:coarse) { #settings-shortcuts .shortcuts-note { display:block; } }

@@ -65,7 +65,7 @@ function validateProviders(providers){
  for(const [id,provider] of Object.entries(providers)){
   if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(id)||!plain(provider)||Object.keys(provider).some(key=>!PROVIDER_KEYS.has(key)))throw fail('INVALID_PROVIDER','提供商声明含无效或未支持字段');
   if(own(provider,'apiKeyEnv')&&(typeof provider.apiKeyEnv!=='string'||! /^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(provider.apiKeyEnv)))throw fail('INVALID_CREDENTIAL_REFERENCE','凭据引用须为环境变量名称');
-  if(own(provider,'api')&&(typeof provider.api!=='string'||!['openai-completions','openai-responses','anthropic-messages'].includes(provider.api)))throw fail('UNSUPPORTED_PROVIDER_API','此桥仅支持已安装适配器声明的三种文本协议');
+  if(own(provider,'api')&&(typeof provider.api!=='string'||!['openai-completions','openai-responses','anthropic-messages','google-generative-ai'].includes(provider.api)))throw fail('UNSUPPORTED_PROVIDER_API','不支持此 DSH 供应商协议');
   if(own(provider,'baseURL')){let url;try{url=new URL(provider.baseURL);}catch{throw fail('INVALID_PROVIDER_URL','提供商地址无效');}if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw fail('INVALID_PROVIDER_URL','提供商地址须为不含认证或查询参数的 HTTP(S) 地址');}
   if(own(provider,'models')&&(!Array.isArray(provider.models)||provider.models.some(model=>!plain(model)||typeof model.id!=='string'||!model.id||model.id.length>256)))throw fail('INVALID_PROVIDER','模型声明无效');
   validateProfile(provider);

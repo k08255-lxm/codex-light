@@ -7,12 +7,13 @@ import { dshEventsSnapshot } from './dsh.js';
 const terminal = status => ['completed','interrupted','failed','error','errored','shutdown','closed','cancelled','idle','context_exhausted','notFound'].includes(status);
 
 /** Scoped read-only collection. At most two jobs run; each job owns its sequential page reads. */
-export function createDelegationMonitor({ rpc, api, onChange = () => {}, onError = () => {} }) {
+export function createDelegationMonitor({ rpc, api, fileCache, onChange = () => {}, onError = () => {} }) {
   const collector = new NativeAgentChanges(), records = new Map(), queue = [];
   const capabilities = historyCapabilities();
   let context = {}, generation = 0, active = 0, timer = null, disposed = false;
   const enabled = () => !disposed && context.threadId && context.connected && context.visible;
-  const current = job => !disposed && generation === job.generation && context.threadId === job.threadId;
+  const current = job => !disposed && generation === job.generation && context.threadId === job.threadId&&
+    (!fileCache||fileCache.active?.id===job.threadId&&fileCache.active?.scope===context.scope);
   function schedule(delay = 1000) {
     clearTimeout(timer); timer = null;
     if (enabled()) timer = setTimeout(() => { timer = null; reconcile(); }, delay);
@@ -63,9 +64,15 @@ export function createDelegationMonitor({ rpc, api, onChange = () => {}, onError
       if (job.source === 'native') {
         const snapshot = await readNative(job);
         if (!current(job)) return;
-        collector.ingest(job.threadId,snapshot.thread,{complete:snapshot.complete});
-        const signature = JSON.stringify(snapshot.thread);
-        changed = signature !== record.signature; record.signature = signature;
+        const updated=collector.ingest(job.threadId,snapshot.thread,{complete:snapshot.complete});
+        const present=new Set(),rejected=new Set();
+        for(const t of snapshot.thread.turns)for(const item of t.items??[]){
+          if(item.type!=='fileChange')continue;
+          const key=`native:${job.id}:${t.id}:${item.id}`;
+          if(item.status==='completed')present.add(key);
+          else if(['failed','declined','rejected','cancelled','canceled'].includes(item.status))rejected.add(key);
+        }
+        changed=fileCache?.reconcileAgent('native',job.id,present,rejected,snapshot.complete)||updated;
         const status = snapshot.thread.turns.at(-1)?.status;
         record.terminal = status ? terminal(status) : !job.active;
       } else {
@@ -74,7 +81,13 @@ export function createDelegationMonitor({ rpc, api, onChange = () => {}, onError
         if (response.threadId && response.threadId !== job.threadId || response.agentId && response.agentId !== job.id) throw new Error('修改记录返回了其他会话或子代理');
         const projection = dshEventsSnapshot(response.result,{retainChanges:true});
         if (!projection.available) throw new Error('子代理修改记录格式无法识别');
-        changed = job.dshTasks.ingestChanges(job.threadId,job.id,projection.events,{hasMore:projection.has_more});
+        const present=new Set(),rejected=new Set();
+        for(const e of projection.events){
+          const key=JSON.stringify([job.id,String(e.event_id??e.seq)]);
+          if(e.success===true&&e.changes?.length)present.add(key);else if(e.success===false)rejected.add(key);
+        }
+        const removed=fileCache?.reconcileAgent('dsh',job.id,present,rejected,!projection.has_more);
+        changed=job.dshTasks.ingestChanges(job.threadId,job.id,projection.events,{hasMore:projection.has_more,authoritative:true,projected:true})||removed;
         record.hasMore = projection.has_more;
         record.terminal = !job.active;
       }
@@ -91,7 +104,7 @@ export function createDelegationMonitor({ rpc, api, onChange = () => {}, onError
   }
   function update(next) {
     if (disposed) return;
-    if (next.threadId !== context.threadId) {
+    if (next.threadId !== context.threadId || next.scope!==context.scope||next.openGeneration!==context.openGeneration) {
       generation++; queue.length = 0; records.clear(); collector.reset(next.threadId || null);
     }
     context = next;
@@ -100,6 +113,7 @@ export function createDelegationMonitor({ rpc, api, onChange = () => {}, onError
   }
   return {
     update,
+    reset(){generation++;context={};queue.length=0;records.clear();collector.reset();clearTimeout(timer);timer=null;},
     changes:() => collector.changes({turns:context.turns || [],activeTurnId:context.activeTurnId || null}),
     dispose(){disposed=true;generation++;queue.length=0;records.clear();clearTimeout(timer);collector.reset();},
   };

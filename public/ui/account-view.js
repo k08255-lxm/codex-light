@@ -28,6 +28,13 @@ function usageFailureText(scope, failure) {
   const codes = [failure.httpStatus ? `HTTP ${failure.httpStatus}` : '', failure.rpcCode !== null ? `RPC ${failure.rpcCode}` : ''].filter(Boolean);
   return `${scope}：${descriptions[failure.kind]}${codes.length ? `（${codes.join('；')}）` : ''}。`;
 }
+const sameFailure = (a, b) => !!a && !!b && a.kind === b.kind && a.httpStatus === b.httpStatus && a.rpcCode === b.rpcCode;
+// One engine-side refusal can fail both reads. The scopes then share a single sentence
+// instead of repeating the same reason twice; different reasons stay separate lines.
+function usageFailureLines(accountFailure, threadFailure) {
+  if (sameFailure(accountFailure, threadFailure)) return [usageFailureText('官方账户汇总与当前对话的官方用量', accountFailure)];
+  return [accountFailure && usageFailureText('官方账户汇总', accountFailure), threadFailure && usageFailureText('当前对话的官方用量', threadFailure)].filter(Boolean);
+}
 
 export function mountAccount(host, { rpc, loginPanelHost, pendingHost, demo = () => false, getThreadId = () => null, onQuota = () => {} }) {
   const document = host.ownerDocument;
@@ -258,11 +265,9 @@ export function mountAccount(host, { rpc, loginPanelHost, pendingHost, demo = ()
         children.push(dataTable(columns.map(([, name]) => name), groups.map(group => columns.map(([key, , format]) => group[key] == null ? UNKNOWN : format(group[key])))));
       }
     }
-    if (result?.accountUsageError) children.push(el(document, 'p', 'inline-error', usageFailureText('官方账户汇总', result.accountUsageError)));
-    if (result?.usageThreadId && result.usageThreadId === getThreadId()) {
-      if (result.threadUsageError) children.push(el(document, 'p', 'inline-error', usageFailureText('当前对话的官方用量', result.threadUsageError)));
-      else if (!thread) children.push(el(document, 'p', 'empty-line', '暂无当前对话的官方用量。'));
-    }
+    const threadScoped = !!result?.usageThreadId && result.usageThreadId === getThreadId();
+    for (const line of usageFailureLines(result?.accountUsageError, threadScoped ? result.threadUsageError : null)) children.push(el(document, 'p', 'inline-error', line));
+    if (threadScoped && !result.threadUsageError && !thread) children.push(el(document, 'p', 'empty-line', '暂无当前对话的官方用量。'));
     section(usage, '官方账户用量', ...children);
   }
 
@@ -317,11 +322,7 @@ export function mountAccount(host, { rpc, loginPanelHost, pendingHost, demo = ()
       const accountUsageError = accountResult.status === 'rejected' ? usageReadFailure(accountResult.reason) : null;
       const threadUsageError = threadResult?.status === 'rejected' ? usageReadFailure(threadResult.reason) : null;
       const threadUsage = threadResult?.status === 'fulfilled' ? threadResult.value?.threadUsage : null;
-      if (accountUsageError && !threadUsage) {
-        const errors = [usageFailureText('官方账户汇总', accountUsageError)];
-        if (threadUsageError) errors.push(usageFailureText('当前对话的官方用量', threadUsageError));
-        throw new Error(errors.join(' '));
-      }
+      if (accountUsageError && !threadUsage) throw new Error(usageFailureLines(accountUsageError, threadUsageError).join(' '));
       return { ...accountResult.value, threadUsage, usageThreadId: threadId, accountUsageError, threadUsageError };
     };
     loadTask = Promise.all([

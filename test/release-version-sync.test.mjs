@@ -43,6 +43,10 @@ test('public download instructions match the release asset/version contract', ()
   if (version === '0.4.13') assert.equal(apkNames[0], 'codex-light-0.4.13.apk');
   if (version === '0.4.15') assert.equal(apkNames[0], 'codex-light-0.4.15.apk');
   if (version === '0.4.20') assert.equal(apkNames[0], 'codex-light-0.4.20.apk');
+  if (version === '1.0.0') {
+    assert.equal(versionCode, '10000');
+    assert.equal(apkNames[0], 'codex-light-android-1.0.0.apk');
+  }
   assert.ok(android.includes(`versionCode 为 ${versionCode}`));
   assert.ok(readme.includes('SHA256SUMS.txt'));
   assert.ok(android.includes('SHA256SUMS.txt'));

@@ -108,7 +108,7 @@ export class ThreadSessions {
    if(this.closed)throw fail('Light 正在关闭，此请求未发送','CLIENT_CLOSING');
    const e=this.entries.get(id);
    if(!e?.loaded||e.activeTurnId!==params.expectedTurnId)throw fail('运行任务已变化，请刷新后重新选择立即发送或排队','ACTIVE_TURN_MISMATCH');
-   return this.rpc.call(method,params);
+   return this.rpc.call(method,params,beforeSend?{beforeSend}:{});
   });
   if(workMethods.has(method))return this.serial(id,async()=>{
    if(this.closed)throw fail('Light 正在关闭，此请求未发送','CLIENT_CLOSING');

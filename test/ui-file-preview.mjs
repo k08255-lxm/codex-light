@@ -203,19 +203,17 @@ try {
       await show(main.filter({hasText:'设置截图'}),slashPath(screenshot));
       await show(desktop.locator('.artifact[data-kind="referenced"] .artifact-frame').first(),screenshot);
       await show(desktop.locator('.artifact[data-kind="generated"] .artifact-frame').first(),null);
-      const projected=desktop.locator('.agent-reply .md-file-link');
-      const collapsed=desktop.locator('.turn-work:not([open])').filter({has:projected});
-      if(await collapsed.count())await collapsed.locator(':scope > summary').click();
-      for(const [label,file] of [['相对报告',path.join(childDocs,'report.pdf')],['相对目录',path.join(childRoot,'artifacts')+path.sep]]){
-        await projected.filter({hasText:label}).click();
-        await desktop.waitForFunction(expected=>window.posted.filter(m=>m.type==='revealLocalPath').at(-1)?.path===expected,file);
-      }
       await main.filter({hasText:'预览文档'}).click();
       await desktop.locator('.file-preview-row.is-selected[data-line="2"]').waitFor();
       await desktop.getByRole('button',{name:'关闭文件预览'}).click();
       const event=desktop.locator('.agent-lifecycle-event[data-item-id="child-event"]');
       if(!await event.isVisible())await desktop.locator('.turn-work').filter({has:event}).locator(':scope > summary').click();
       await event.click();
+      const projected=desktop.locator('.agent-detail-content .md-file-link');
+      for(const [label,file] of [['相对报告',path.join(childDocs,'report.pdf')],['相对目录',path.join(childRoot,'artifacts')+path.sep]]){
+        await projected.filter({hasText:label}).click();
+        await desktop.waitForFunction(expected=>window.posted.filter(m=>m.type==='revealLocalPath').at(-1)?.path===expected,file);
+      }
       await show(desktop.locator('.agent-detail-content .md-file-link').filter({hasText:'子代理截图'}),path.join(childRoot,'子 截图.png'));
       assert.equal(await desktop.evaluate(()=>posted.filter(m=>m.type==='revealLocalPath').length),4);
     } finally {await desktop.close();}

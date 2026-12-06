@@ -1,15 +1,17 @@
 import {dshEventPagePayload,dshResultError} from '../public/dsh.js';
+import {projectTodoPlan} from '../components/dsh-bridge/src/todo-plan.mjs';
 
 // Read one recorded event. Keep full MCP envelopes and runtime metadata off the web API.
-async function eventData(read,id,type){
+export async function readDshEventData(read,id,type,{maxPages=8,listed=false}={}){
   let after,buffer='';
-  for(let page=0;page<8;page++){
+  for(let page=0;page<maxPages;page++){
     const reply=await read(id,after);
     const failure=dshResultError(reply);
     if(failure)throw new Error(failure);
     const batch=dshEventPagePayload(reply);
-    const row=batch?.events.find(event=>event.event_id===id&&event.type===type);
+    const row=batch?.events.find(event=>event.event_id===id&&(event.type===type||listed&&event.type===undefined));
     if(!row)return null;
+    if(row.truncated===true||row.summary?.truncated===true||batch.truncated===true)return null;
     if(row.data)return row.data.event?.data??row.data;
     if(typeof row.data_chunk!=='string')return null;
     buffer+=row.data_chunk;
@@ -27,7 +29,7 @@ function preview(value){
   return value.length>16000?value.slice(0,16000)+'\n…（预览已截断）':value;
 }
 export async function readDshToolDetail(read,eventId,resultIds){
-  const call=await eventData(read,eventId,'tool/call');
+  const call=await readDshEventData(read,eventId,'tool/call');
   if(!call)throw new Error('DSH 未返回这次调用的详情。');
   let args=call.arguments??call.args??call.input;
   if(typeof args==='string'){try{args=JSON.parse(args);}catch{args=null;}}
@@ -38,10 +40,11 @@ export async function readDshToolDetail(read,eventId,resultIds){
     else if(Number.isFinite(value))fields[key]=value;
   }
   const result={name:call.name||call.tool,arguments:fields};
+  if(result.name==='todo_write')result.todoPlan=projectTodoPlan(args?.todos,{maxSteps:128,maxChars:16000});
   const callId=call.callId||call.call_id;
   if(!callId)return result;
   for(const id of resultIds){
-    const data=await eventData(read,id,'tool/result'),message=data?.message;
+    const data=await readDshEventData(read,id,'tool/result'),message=data?.message;
     if((message?.toolCallId||message?.source?.callId)!==callId)continue;
     const content=message.content;
     const output=typeof content==='string'?content:(Array.isArray(content)?content:[]).filter(block=>block?.type==='text').map(block=>block.text).join('\n');

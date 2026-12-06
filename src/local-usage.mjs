@@ -27,14 +27,15 @@ function* byteLines(bytes){
 }
 /** sourceId identifies the supplied source, never a rate-limit bucket. No filesystem access. */
 export function parseLocalCodexUsage(input, {sourceId} = {}) {
+  const parser=createLocalUsageParser({sourceId});
+  parser.append(input);
+  return parser.result();
+}
+export function createLocalUsageParser({sourceId}={}){
   if (!string(sourceId)) throw new TypeError('A bounded sourceId is required');
-  const binary=Buffer.isBuffer(input);
-  if (typeof input !== 'string' && !Array.isArray(input)&&!binary) throw new TypeError('Expected JSONL or records array');
-  if (binary&&input.length>MAX_RECOVERY_LOG_BYTES)throw new RangeError('Input exceeds recovery byte limit');
-  if (typeof input === 'string' && input.length > 32 * 1024 * 1024) throw new RangeError('Input exceeds 32 Mi characters');
   const diagnostics = [], counts = new Map();
-  const diagnose = (code, record) => { counts.set(code, (counts.get(code) ?? 0) + 1); if (diagnostics.length < 100) diagnostics.push({code, record}); };
-  const raw = binary?byteLines(input):typeof input === 'string' ? input.split('\n') : input;
+  const recordIssue=(counts,diagnostics,code,record)=>{counts.set(code,(counts.get(code)??0)+1);if(diagnostics.length<100)diagnostics.push({code,record});};
+  const diagnose=(code,record)=>recordIssue(counts,diagnostics,code,record);
   let declaredVersion = null;
   const usageCounters=value=>{
     const result=counters(value);
@@ -54,10 +55,19 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
   let firstTimestamp = null, lastTimestamp = null, tokenEvents = 0, duplicateEvents = 0;
   const increments = [], requests=[], seen = new Set();
   let i=-1;
+  function append(input){
+  const binary=Buffer.isBuffer(input);
+  if (typeof input !== 'string' && !Array.isArray(input)&&!binary) throw new TypeError('Expected JSONL or records array');
+  if (binary&&input.length>MAX_RECOVERY_LOG_BYTES)throw new RangeError('Input exceeds recovery byte limit');
+  if (typeof input === 'string' && input.length > 32 * 1024 * 1024) throw new RangeError('Input exceeds 32 Mi characters');
+  const raw = binary?byteLines(input):typeof input === 'string' ? input.split('\n') : input;
+  if(i>=MAX_RECORDS)return;
+  let localIndex=-1;
   for (let row of raw) {
+    localIndex++;
     if(++i>=MAX_RECORDS){diagnose('record-limit',MAX_RECORDS);blocked=true;break;}
     if (binary||typeof input === 'string') {
-      const last=binary?row.last:i===raw.length-1;
+      const last=binary?row.last:localIndex===raw.length-1;
       if(binary){row=row.text;if(i===0&&row.charCodeAt(0)===0xfeff)row=row.slice(1);}
       if (!row.trim()) continue;
       try { row = JSON.parse(row); } catch { diagnose(last ? 'incomplete-tail' : 'invalid-json',i+1); blocked = true; continue; }
@@ -235,6 +245,11 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
     } else if (Object.values(difference).some(n => n !== null && n > 0)) { diagnose('inconsistent-counters',i+1); blocked = true; }
     baseline = current;
   }
+  }
+  // Final reconciliation can discard legacy observations in favour of native
+  // receipts. Keep the streaming state intact for the next append.
+  function finish(blocked,increments,requests,coverageStarts,coverageGaps,counts,diagnostics){
+  const diagnose=(code,record)=>recordIssue(counts,diagnostics,code,record);
   if (!metadataSeen) diagnose('session-meta-missing',0);
   if(awaitingOwnerSettings){diagnose('parent-baseline-unresolved',0);blocked=true;}
   let receiptCoverage;
@@ -296,6 +311,8 @@ export function parseLocalCodexUsage(input, {sourceId} = {}) {
     provider,turns:identityBlocked||!threadId||counts.has('excluded-non-codex-source')?[]:[...turns.values()].map(t=>({...t,coverageComplete:!blocked&&coverageStarts.has(t.turnId)&&!coverageGaps.has(t.turnId)&&coveredTurns.has(t.turnId)})),turnAttribution:identityBlocked||!threadId?'deferred':'observed-turn-records',attribution:blocked || !threadId ? 'deferred' : 'observed-differences-only',
     diagnostics,diagnosticCounts:Object.fromEntries(counts),
     notice:'仅传入本地记录的观察值；不是官方全局统计或账单，不与其他来源相加。首个累计快照不分摊到模型；缓存与推理不另加到总量。'};
+  }
+  return {append,result:()=>finish(blocked,[...increments],[...requests],new Set(coverageStarts),new Set(coverageGaps),new Map(counts),[...diagnostics])};
 }
 /** Last supplied parse replaces an earlier parse of the same thread+source; never adds snapshots. */
 export function mergeLocalCodexUsage(results) {

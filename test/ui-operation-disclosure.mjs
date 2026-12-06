@@ -82,9 +82,11 @@ try {
   await measure(row,'Enter',false,true);
   await row.locator(':scope > summary').click();
   await measure(group,'Space',false,true);
-  assert.equal(await row.evaluate(node=>node.open),false,'closing the group resets the nested operation');
+  assert.equal(await row.count(),0,'a collapsed group releases its tool rows after the transition');
   await group.locator('summary').first().focus();
-  await page.keyboard.press('Enter');await page.waitForTimeout(45);await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');await page.waitForTimeout(45);
+  assert.equal(await row.evaluate(node=>node.open),false,'reopening the group resets the nested operation');
+  await page.keyboard.press('Enter');
   await page.waitForTimeout(220);assert.equal(await group.evaluate(node=>node.open),false);
   await measure(work,'Enter',false,true);
   assert.ok(Math.abs(await offset(summary)-base)<4,'same history header after closing');

@@ -4,24 +4,40 @@ const tokens=n=>Number.isSafeInteger(n)&&n>=0?n:null;
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 export const priceStructureKey=cost=>JSON.stringify(canonical(cost));
 export function catalogPriceCandidates(catalog,model){
- return Object.entries(catalog||{}).filter(([,entry])=>Object.hasOwn(entry?.models||{},model)&&entry.models[model]?.cost).map(([provider,entry])=>({provider,model,cost:entry.models[model].cost}));
+ const publisher=modelPublisher(model),candidates=[];
+ for(const [provider,entry] of Object.entries(catalog||{})){
+  const models=entry?.models||{};
+  let id=model;
+  if(provider===publisher&&!Object.hasOwn(models,model)){
+   // DSH routes can lowercase the publisher's ID. Keep distinct spellings
+   // ambiguous and never use fuzzy matching on third-party routes.
+   const matches=Object.keys(models).filter(key=>key.toLowerCase()===model.toLowerCase());
+   if(matches.length!==1)continue;
+   id=matches[0];
+  }
+  if(Object.hasOwn(models,id)&&models[id]?.cost)candidates.push({provider,model:id,cost:models[id].cost});
+ }
+ return candidates;
 }
 // Family identifies the model's publisher, never the user's billing route.
 // Require an exact catalog model ID; do not guess aliases or prices.
 export function modelPublisher(model){
- const rules=[[/^(gpt-|o[134](?:-|$))/,'openai'],[/^claude-/,'anthropic'],[/^gemini-/,'google'],[/^deepseek-/,'deepseek'],[/^grok-/,'xai']];
+ const rules=[[/^(gpt-|o[134](?:-|$))/,'openai'],[/^claude-/,'anthropic'],[/^gemini-/,'google'],[/^deepseek-/,'deepseek'],[/^grok-/,'xai'],[/^minimax-/i,'minimax']];
  return rules.find(([pattern])=>pattern.test(model))?.[1]||null;
 }
 export function modelPriceFromCatalog(catalog,model,{provider='openai',fetchedAt=null,aliases=[]}={}){
  if(typeof model!=='string'||!model||model.length>200)throw new Error('模型标识无效');
  if(provider!==null&&(typeof provider!=='string'||!provider||provider.length>100))throw new Error('供应商标识无效');
  const alias=aliases.find(row=>row?.provider===provider&&row?.model===model);
- let catalogProvider=alias?.catalogProvider||provider;const catalogModel=alias?.catalogModel||model;
+ let catalogProvider=alias?.catalogProvider||provider,catalogModel=alias?.catalogModel||model;
  let entry=catalogProvider!==null&&Object.hasOwn(catalog||{},catalogProvider)&&Object.hasOwn(catalog[catalogProvider]?.models||{},catalogModel)?catalog[catalogProvider].models[catalogModel]:null;
  const candidates=catalogPriceCandidates(catalog,model);let modelReference=false,publisherReference=false;
  const publisher=modelPublisher(model);
  if(!entry?.cost)entry=null;
- if(!entry&&!alias&&publisher&&Object.hasOwn(catalog?.[publisher]?.models||{},model)&&catalog[publisher].models[model]?.cost){catalogProvider=publisher;entry=catalog[publisher].models[model];publisherReference=true;}
+ if(!entry&&!alias&&publisher){
+  const original=candidates.find(row=>row.provider===publisher);
+  if(original){catalogModel=original.model;catalogProvider=publisher;entry=catalog[publisher].models[catalogModel];publisherReference=true;}
+ }
  // Routing IDs do not identify billing providers. A model reference is safe only
  // when every full cost structure agrees, including cache fields and tiers.
  if(!entry&&!alias&&candidates.length&&candidates.every(row=>price(row.cost.input)!==null&&price(row.cost.output)!==null&&priceStructureKey(row.cost)===priceStructureKey(candidates[0].cost))){catalogProvider=candidates[0].provider;entry=catalog[catalogProvider].models[model];modelReference=true;}

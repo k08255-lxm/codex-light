@@ -2,8 +2,9 @@ import fs from 'node:fs/promises';
 import {constants} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import {createHash} from 'node:crypto';
 import {contextFields,contextSnapshot} from '../public/context-usage.js';
-import {parseLocalCodexUsage,MAX_RECOVERY_LOG_BYTES,replyTiming} from './local-usage.mjs';
+import {createLocalUsageParser,MAX_RECOVERY_LOG_BYTES,replyTiming} from './local-usage.mjs';
 import {approvalMode} from '../public/permission-mode.js';
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 export const defaultRolloutRoots=()=>['sessions','archived_sessions'].map(p=>path.join(process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),p));
@@ -22,13 +23,13 @@ async function openThreadRollout({rollout,threadId,roots=defaultRolloutRoots(),c
  if(typeof rollout!=='string'||!path.isAbsolute(rollout)||!roots.some(r=>within(path.resolve(r),rollout)&&(!caseSensitive||rollout.startsWith(path.resolve(r)+path.sep)))||!path.basename(rollout).endsWith('-'+threadId+'.jsonl'))return null;
  for(let p=rollout;;p=path.dirname(p)){const s=await fs.lstat(p);if(s.isSymbolicLink())throw Error('History link refused');if(path.dirname(p)===p)break;}
  if(!samePath(await fs.realpath(rollout),path.resolve(rollout)))throw Error('History path changed');
- const before=await fs.lstat(rollout);
+ const before=await fs.lstat(rollout,{bigint:true});
  const handle=await fs.open(rollout,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
  try{
-  const info=await handle.stat();
-  if(!info.isFile()||info.nlink!==1||before.isSymbolicLink()||info.dev!==before.dev||info.ino!==before.ino||
+  const info=await handle.stat({bigint:true});
+  if(!info.isFile()||info.nlink!==1n||before.isSymbolicLink()||info.dev!==before.dev||info.ino!==before.ino||
    !samePath(await fs.realpath(rollout),path.resolve(rollout)))throw Error('History file changed');
-  return {handle,info};
+  return {handle,info:{dev:info.dev,ino:info.ino,birthtimeNs:info.birthtimeNs,mtimeNs:info.mtimeNs,ctimeNs:info.ctimeNs,size:Number(info.size)}};
  }catch(error){await handle.close();throw error;}
 }
 
@@ -110,8 +111,7 @@ const fromLog = values => Object.fromEntries(contextFields.map(([key])=>[
 ]));
 
 // Price only attributable counter differences, grouped by their recorded model and provider.
-function historyCostGroups(bytes,completeFile,child) {
- const usage=parseLocalCodexUsage(bytes,{sourceId:'thread-history'});
+function historyCostGroups(usage,completeFile,child) {
  if(usage.attribution!=='observed-differences-only')return [];
  if(usage.receiptCoverage!==undefined)return usage.requests.map(receipt=>({
   ...receipt,responseRecord:!!receipt.responseId,coverageComplete:completeFile&&usage.receiptCoverage,
@@ -132,80 +132,155 @@ function historyCostGroups(bytes,completeFile,child) {
  return [...groups.values()];
 }
 
+// Retain numeric observations from the bounded tail, never conversation text.
+function contextRecords(bytes,position,cutoff,threadId,skipFirst){
+ const rows=[];
+ for(let start=0;start<bytes.length;){
+  let end=bytes.indexOf(10,start);if(end<0)end=bytes.length;
+  const at=position+start,line=bytes.subarray(start,end);start=end+1;
+  if(skipFirst){skipFirst=false;continue;}
+  if(at<=cutoff||!line.includes('"session_meta"')&&!line.includes('"thread_settings_applied"')&&
+      !line.includes('"token_count"')&&!line.includes('"time_to_first_token_ms"')&&!line.includes('"content_token_count"'))continue;
+  let row;try{row=JSON.parse(line.toString('utf8'));}catch{continue;}
+  if(row.type==='session_meta'){rows.push({at,meta:true});continue;}
+  const e=row.payload;
+  if(row.type!=='event_msg'||!e)continue;
+  if(e.type==='thread_settings_applied'&&e.thread_id===threadId){rows.push({at,owner:true});continue;}
+  if(e.type==='token_count'&&e.info){
+   const snapshot=contextSnapshot({threadId,turnId:e.turn_id,tokenUsage:{last:fromLog(e.info.last_token_usage),
+    total:fromLog(e.info.total_token_usage),modelContextWindow:e.info.model_context_window}});
+   if(snapshot&&(snapshot.window!==null||[...Object.values(snapshot.last),...Object.values(snapshot.total)].some(v=>v!==null)))rows.push({at,snapshot});
+  }else if(e.type==='item_completed'){
+   const sample=replyTiming(e,threadId,new Set());
+   if(sample)rows.push({at,sample,item:e.item.id});
+  }else if((e.type==='task_complete'||e.type==='turn_complete')&&typeof e.turn_id==='string'&&e.turn_id.length&&e.turn_id.length<=256&&
+    Number.isSafeInteger(e.time_to_first_token_ms)&&e.time_to_first_token_ms>=0&&(!Number.isFinite(e.duration_ms)||e.time_to_first_token_ms<=e.duration_ms)){
+   rows.push({at,turn:e.turn_id,ttft:e.time_to_first_token_ms});
+  }
+ }
+ return rows;
+}
+function contextSummary(rows,needsOwner,owns,offset){
+ const ttfts=new Map(),replies=new Map(),seen=new Set();let snapshot=null;
+ for(const row of rows){
+  if(row.meta){
+   if(!needsOwner)return null;
+   owns=false;snapshot=null;ttfts.clear();replies.clear();seen.clear();continue;
+  }
+  if(row.owner)owns=true;
+  if(!owns)continue;
+  if(row.snapshot)snapshot=row.snapshot;
+  if(row.turn)ttfts.set(row.turn,row.ttft);
+  if(row.sample){
+   const s=row.sample,key=JSON.stringify([s.turnId,row.item]);
+   if(seen.has(key))continue;
+   seen.add(key);
+   const previous=replies.get(s.turnId);
+   if(previous){previous.decodeMs+=s.decodeMs;previous.decodeTokens+=s.decodeTokens;}
+   else replies.set(s.turnId,{...s});
+  }
+ }
+ return {snapshot:snapshot?{...snapshot,source:'history'}:null,timings:{
+  ttftMs:ttfts.size?[...ttfts.values()].reduce((sum,v)=>sum+v,0)/ttfts.size:null,
+  partial:offset>0||!owns,...(replies.size&&{replies:[...replies.values()]})}};
+}
+const digest=bytes=>createHash('sha256').update(bytes).digest('base64');
+const sameFile=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.birthtimeNs===b.birthtimeNs;
+const EDGE_BYTES=4096;
+
 /** Recover only the verified thread's latest recorded token counters. */
-export async function readInlineHistoryContext({rollout,threadId,roots,caseSensitive=false,onTimings,includeCost=false}){
+export async function readInlineHistoryContext({rollout,threadId,roots,caseSensitive=false,onTimings,includeCost=false,cache}){
  const opened=await openThreadRollout({rollout,threadId,roots,caseSensitive});
  if(!opened)return null;
  const {handle,info}=opened;
  try{
-  async function read(position,length,asBytes=false){
-   const bytes=Buffer.alloc(length);let offset=0;
+  async function read(position,length){
+   const bytes=Buffer.allocUnsafe(length);let offset=0;
    while(offset<length){
     const {bytesRead}=await handle.read(bytes,offset,length-offset,position+offset);
-    if(!bytesRead)return null;
+    if(!bytesRead)throw Error('History truncated while reading');
     offset+=bytesRead;
    }
-   return asBytes ? bytes : bytes.toString('utf8');
+   return bytes;
   }
-  const prefix=await read(0,Math.min(info.size,HISTORY_CONTEXT_HEAD));
-  const firstEnd=prefix?.indexOf('\n')??-1;
-  if(firstEnd<0)return null;
-  const header=JSON.parse(prefix.slice(0,firstEnd));
-  if(header.type!=='session_meta'||header.payload?.id!==threadId)return null;
-  const offset=Math.max(0,info.size-HISTORY_CONTEXT_TAIL);
-  const tail=await read(offset,info.size-offset);
-  if(tail===null)return null;
-  const lines=tail.split('\n');
-  let snapshot=null;
-  const ttfts=new Map(),replies=new Map(),timedItems=new Set(),meta=header.payload;
-  const needsOwner=Boolean(meta.parent_thread_id||meta.forked_from_id||meta.history_base||meta.source?.subagent);
-  // Copied parent events can precede the child's first explicit settings event.
-  const ownerMarker=line=>{
-   if(!line.includes('"thread_settings_applied"'))return false;
-   try{const row=JSON.parse(line);return row.type==='event_msg'&&row.payload?.type==='thread_settings_applied'&&row.payload.thread_id===threadId;}catch{return false;}
+  const key=JSON.stringify([rollout,threadId,caseSensitive,roots??defaultRolloutRoots()]);
+  let prior=cache?.get(key);
+  if(prior&&!sameFile(info,prior.info))prior=null;
+  const deliver=result=>{
+   if(result&&onTimings){
+    const {costGroups,costThroughTokens,...speed}=result.timings;
+    onTimings(includeCost?result.timings:speed);
+   }
+   return result?.snapshot??null;
   };
-  const beforeTail=offset>0&&needsOwner ? (offset>=HISTORY_CONTEXT_HEAD?prefix:await read(0,offset)) : '';
-  let owns=!needsOwner||beforeTail?.split('\n').slice(1,-1).some(ownerMarker);
-  // Line zero is the header, or an incomplete record at the start of the tail.
-  for(const line of lines.slice(1)){
-   if(!owns&&ownerMarker(line)){owns=true;continue;}
-   if(!line.includes('"session_meta"')&&(!owns||!line.includes('"token_count"')&&!(onTimings&&(line.includes('"time_to_first_token_ms"')||line.includes('"content_token_count"')))))continue;
-   let row;try{row=JSON.parse(line);}catch{continue;}
-   if(row.type==='session_meta'){
-    if(!needsOwner)return null;
-    owns=false;snapshot=null;ttfts.clear();replies.clear();timedItems.clear();continue;
-   }
-   if(!owns||row.type!=='event_msg')continue;
-   const event=row.payload;
-   const sample=onTimings&&replyTiming(event,threadId,timedItems);
-   if(sample){
-    const prior=replies.get(sample.turnId);
-    if(prior){prior.decodeMs+=sample.decodeMs;prior.decodeTokens+=sample.decodeTokens;}
-    else replies.set(sample.turnId,sample);
-   }
-   if(onTimings&&(event?.type==='task_complete'||event?.type==='turn_complete')){
-    const {turn_id:id,time_to_first_token_ms:value,duration_ms:duration}=event;
-    if(typeof id==='string'&&id.length<=256&&id.length&&Number.isSafeInteger(value)&&value>=0&&
-       (!Number.isFinite(duration)||value<=duration))ttfts.set(id,value);
-   }
-   const usage=event?.type==='token_count'?event.info:null;
-   if(!usage||typeof usage!=='object')continue;
-   const candidate=contextSnapshot({threadId,turnId:event.turn_id,tokenUsage:{
-    last:fromLog(usage.last_token_usage),total:fromLog(usage.total_token_usage),modelContextWindow:usage.model_context_window,
-   }});
-   if(candidate&&(candidate.window!==null||[...Object.values(candidate.last),...Object.values(candidate.total)].some(value=>value!==null)))snapshot=candidate;
+  if(prior&&info.size===prior.info.size&&info.mtimeNs===prior.info.mtimeNs&&info.ctimeNs===prior.info.ctimeNs&&(!includeCost||prior.cost)){
+   cache.delete(key);cache.set(key,prior);return deliver(prior.result);
   }
-  let costGroups;
-  if(includeCost){
-   // Read the complete verified rollout on demand within the recovery parser's budget.
-   // For larger logs the first complete tail counter establishes a fresh baseline.
-   const bytes=offset===0 ? Buffer.from(tail) : info.size<=MAX_RECOVERY_LOG_BYTES
-    ? await read(0,info.size,true) : Buffer.from(prefix.slice(0,firstEnd+1)+lines.slice(1).join('\n'));
-   costGroups=bytes ? historyCostGroups(bytes,info.size<=MAX_RECOVERY_LOG_BYTES,Boolean(meta.parent_thread_id||meta.source?.subagent?.thread_spawn)) : [];
+  cache?.delete(key);
+  const full=info.size<=MAX_RECOVERY_LOG_BYTES,offset=Math.max(0,info.size-HISTORY_CONTEXT_TAIL);
+  let append=prior&&full&&prior.completeLine&&info.size>prior.info.size&&(!includeCost||prior.cost);
+  if(append){
+   const length=Math.min(EDGE_BYTES,prior.info.size);
+   append=digest(await read(0,length))===prior.headHash&&digest(await read(prior.info.size-length,length))===prior.endHash;
   }
-  const after=await handle.stat();
-  if(after.size<info.size||after.nlink!==1)return null;
-  if(onTimings)onTimings({ttftMs:ttfts.size?[...ttfts.values()].reduce((a,b)=>a+b,0)/ttfts.size:null,partial:offset>0||!owns,...(replies.size&&{replies:[...replies.values()]}),...(costGroups?{costGroups,costThroughTokens:snapshot?.total?.totalTokens??null}:{})});
-  return snapshot?{...snapshot,source:'history'}:null;
+  let prefix,firstEnd,header,headOwner,headHash,rows,bytes,parser,completeLine;
+  if(append){
+   ({header,headOwner,headHash,parser}=prior);
+   bytes=await read(prior.info.size,info.size-prior.info.size);
+   rows=prior.rows.filter(r=>r.at>offset);
+   rows.push(...contextRecords(bytes,prior.info.size,offset,threadId,false));
+   // A short file's head grows along with it.
+   if(prior.info.size<EDGE_BYTES)headHash=digest(await read(0,Math.min(EDGE_BYTES,info.size)));
+   if(header.needsOwner&&prior.info.size<HISTORY_CONTEXT_HEAD){
+    const owner=rows.find(r=>r.owner&&r.at<HISTORY_CONTEXT_HEAD);
+    if(owner)headOwner=owner.at;
+   }
+  }else{
+   prefix=await read(0,Math.min(info.size,HISTORY_CONTEXT_HEAD));
+   firstEnd=prefix.indexOf(10);if(firstEnd<0)return null;
+   const meta=JSON.parse(prefix.toString('utf8',0,firstEnd));
+   if(meta.type!=='session_meta'||meta.payload?.id!==threadId)return null;
+   const data=meta.payload;
+   header={needsOwner:Boolean(data.parent_thread_id||data.forked_from_id||data.history_base||data.source?.subagent),child:Boolean(data.parent_thread_id||data.source?.subagent?.thread_spawn)};
+   headHash=digest(prefix.subarray(0,EDGE_BYTES));
+   if(header.needsOwner){
+    const head=prefix.subarray(0,prefix.lastIndexOf(10)+1);
+    headOwner=contextRecords(head,0,0,threadId,true).find(r=>r.owner)?.at;
+   }
+   const start=includeCost&&full?0:offset;
+   bytes=info.size===prefix.length?prefix:await read(start,info.size-start);
+   rows=contextRecords(bytes,start,offset,threadId,true);
+   if(includeCost)parser=createLocalUsageParser({sourceId:'thread-history'});
+  }
+  completeLine=bytes.at(-1)===10;
+  const result=contextSummary(rows,header.needsOwner,!header.needsOwner||headOwner<offset,offset);
+  if(!result)return null;
+  if(parser){
+   if(full)parser.append(bytes);
+   else{
+    parser.append(prefix.subarray(0,firstEnd+1));
+    const start=bytes.indexOf(10);
+    if(start>=0)parser.append(bytes.subarray(start+1));
+   }
+   result.timings.costGroups=historyCostGroups(parser.result(),full,header.child);
+   result.timings.costThroughTokens=result.snapshot?.total?.totalTokens??null;
+  }
+  const after=await handle.stat({bigint:true});
+  if(after.size<BigInt(info.size)||after.nlink!==1n||!sameFile(info,after)||
+     after.size===BigInt(info.size)&&(after.mtimeNs!==info.mtimeNs||after.ctimeNs!==info.ctimeNs))return null;
+  if(cache){
+   const length=Math.min(EDGE_BYTES,info.size);
+   const endHash=digest(bytes.length>=length?bytes.subarray(bytes.length-length):await read(info.size-length,length));
+   cache.set(key,{info,header,headOwner,headHash,endHash,rows,result,completeLine,cost:!!parser,parser:full?parser:null});
+   // Keep numeric state for recent conversations under both an entry and a
+   // source-size budget. Oversized sources retain only their bounded tail.
+   while(cache.size>32)cache.delete(cache.keys().next().value);
+   let weight=0;
+   for(const [id,entry] of [...cache].reverse()){
+    weight+=Math.min(entry.info.size,entry.parser?MAX_RECOVERY_LOG_BYTES:HISTORY_CONTEXT_TAIL);
+    if(weight>128*1024*1024)cache.delete(id);
+   }
+  }
+  return deliver(result);
  }finally{await handle.close();}
 }

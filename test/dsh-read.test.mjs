@@ -54,7 +54,8 @@ test('monitor binds only the real thread cwd, lists tasks into the thread store,
  assert.equal(s.bindThread({id:'thread1',cwd}),true);
  assert.equal(s.bindThread({id:'thread2',cwd:'relative'}),false);
  const monitor=await s.monitor({threadId:'thread1'});
- assert.deepEqual(Object.keys(monitor).sort(),['checkedAt','cwd','result','threadId','tool']);
+ assert.deepEqual(Object.keys(monitor).sort(),['checkedAt','cwd','result','runs','threadId','tool']);
+ assert.deepEqual(monitor.runs,[]);
  assert.equal(monitor.threadId,'thread1');assert.equal(monitor.cwd,cwd);assert.equal(monitor.tool,'dsh_list');assert.match(monitor.checkedAt,/^\d{4}-\d\d-\d\dT.*Z$/);
  assert.deepEqual(calls[0],{method:'mcpServer/tool/call',params:{threadId:'reader-1',server:'dsh_subagent',tool:'dsh_list',arguments:{cwd,legacy:false,limit:50,max_chars:16000}}});
  assert.ok(s.threads.get('thread1').values().some(task=>task.agentId==='listed'),'list result must authorize a read target');

@@ -101,7 +101,10 @@ test('conversation renders native agents and artifacts outside the collapsed pro
     { id: 'f', type: 'agentMessage', phase: 'final_answer', text: '完成 ![预览](out/b.png)', _turnId: 't', _complete: true }];
   view.render(buildTurns(items, ledger));
   const process = host.querySelector('.turn-process'); assert.equal(process.open, false);
-  const agentStep=process.querySelector('.step');agentStep.open=true;
+  host.querySelector('.turn-work-summary').click();
+  assert.equal(process.querySelector('.step'),null);
+  process.firstElementChild.click();
+  const agentStep=process.querySelector('.step');agentStep.firstElementChild.click();
   assert.match(agentStep.querySelector('.step-detail').textContent,/运行中/);
   process.querySelector('.step-agent-link').click();assert.deepEqual(opened,[['a','native']]);
   const strip = host.querySelector('.turn-image-gallery');
@@ -139,17 +142,18 @@ function statsHarness(responses, ensure = async () => ({available:false})) {
 }
 const page = (rows, nextCursor, total) => ({ scope: 'light', generatedAt: '2026-11-12T00:00:00Z', totals: { totalTokens: 1000, inputTokens: 800, outputTokens: 200, cachedInputTokens: 400, cacheHitRate: .5, turnCount: 3, submissionCount: 4, successRate: 1, completedCount: 3, failedCount: 0, interruptedCount: 0, estimatedCost: { usd: null, pricedRows: 0, totalRows: 3, complete: false }, performance: { firstTextLatencyMs: { count: 2, p50: 1200, p95: 3000 }, durationMs: { count: 0 }, textCharsPerSecond: { count: 5, p50: 900, p95: 1200 }, replyTokensPerSecond: { count: 2, weighted: 19.5, p50: 12.5, p95: 40 }, ttftMs: null, outputTokensPerSecond: null } }, trend: [{ start: '2026-11-11T00:00:00Z', totalTokens: 1000, turnCount: 3 }], models: [{ model: 'm1', turnCount: 3 }], providers: [{ provider: 'openai' }], details: { data: rows, nextCursor, total }, coverage: { notes: [] }, pricing: { available: false }, dsh: { available: false, reason: '无遥测' } });
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-test('usage rows omit uniform labels and turn timings appear in the dedicated turn tab',async()=>{
- const requestPage=page([{id:'r',kind:'request'},{id:'extra',kind:'remainder'}],null,2);
+test('request log shows app, real provider and honest unknowns; turn timings stay in the turn tab',async()=>{
+ const requestPage=page([{id:'r',kind:'request',source:'dsh',provider:'codecang_abc',model:'m1',tokens:{inputTokens:100,cachedInputTokens:40,cacheWriteInputTokens:10,outputTokens:20}},{id:'extra',kind:'remainder'}],null,2);
  const turnPage=page([{id:'t',kind:'turn',status:'inProgress',performance:{firstTextLatencyMs:1530}}],null,1);
  const h=statsHarness([requestPage,turnPage,requestPage]);h.view.activate();await settle();
  const table=()=>h.host.querySelector('.data-table');
  const tab=label=>h.host.querySelector('.table-tabs').querySelectorAll('.tab').find(b=>b.textContent.startsWith(label));
- assert.doesNotMatch(table().textContent,/模型请求|首次可见输出|回合 tok\/s/);
- assert.match(table().textContent,/未分项用量/);
+ assert.deepEqual([...table().querySelectorAll('th')].map(th=>th.textContent),['时间','应用','供应商','模型','费用','新增输入','输出','缓存命中','速度','首字']);
+ assert.match(table().textContent,/DSH/);assert.match(table().textContent,/codecang_abc/);assert.match(table().textContent,/未分项用量/);
+ assert.doesNotMatch(table().textContent,/模型请求|首次可见输出|回合 tok\/s|NaN|undefined/);
  tab('回合性能').click();await settle();assert.equal(h.calls.at(-1).body.detailLevel,'turn');
  assert.match(table().textContent,/1\.5s进行中待采集/);
- tab('用量明细').click();await settle();assert.equal(h.calls.at(-1).body.detailLevel,'request');h.view.deactivate();
+ tab('请求日志').click();await settle();assert.equal(h.calls.at(-1).body.detailLevel,'request');h.view.deactivate();
 });
 test('saved reset range waits for quota, follows the latest window and freezes its bounds for paging',async()=>{
   const document=createDocument(),host=document.createElement('div'),queries=[];
@@ -190,7 +194,7 @@ test('statistics pager enables Next after load and keeps one frozen time window 
   assert.equal(h.calls[2].body.cursor, undefined, 'refresh starts a fresh first page');
   assert.match(h.host.textContent, /首次可见输出等待/);
   const metrics = h.host.querySelector('.perf-strip').textContent + h.host.querySelector('.kpi-row').textContent;
-  assert.match(metrics,/缓存命中50\.0%/);
+  assert.match(metrics,/缓存命中率50\.0%/);
   assert.doesNotMatch(metrics, /TTFT|API 请求|字\/秒|字\/s/, 'no character-rate or API-request metrics in the primary strip');
   assert.match(metrics, /回复输出速度19.5 tok\/s/); assert.doesNotMatch(metrics, /900/, 'the character-rate number is never relabelled as tok/s');
   assert.match(h.host.querySelector('.perf-strip').innerTitle ?? h.host.querySelector('.perf-strip').children[2].title, /可见回复的 token 总数/);
@@ -210,7 +214,8 @@ test('late automatic price sync does not reset a newer page or its frozen time r
 });
 test('statistics query anchors time, and cost coverage is honest', () => {
   const q = statisticsQuery({ scope: 'local', range: '24h', anchor: Date.parse('2026-11-12T00:00:00Z'), model: 'm', cursor: 'x' });
-  assert.deepEqual(q, { scope: 'local', bucket: 'hour', limit: 30, from: '2026-11-11T00:00:00.000Z', to: '2026-11-12T00:00:00.001Z', model: 'm', cursor: 'x' });
+  assert.deepEqual(q, { scope: 'local', appType: 'all', bucket: 'hour', limit: 30, from: '2026-11-11T00:00:00.000Z', to: '2026-11-12T00:00:00.001Z', model: 'm', cursor: 'x' });
+ assert.deepEqual(statisticsQuery({ scope: 'light', appType: 'dsh', range: '24h', anchor: Date.parse('2026-11-12T00:00:00Z'), provider: 'codecang_x' }), { scope: 'light', appType: 'dsh', bucket: 'hour', limit: 30, from: '2026-11-11T00:00:00.000Z', to: '2026-11-12T00:00:00.001Z', provider: 'codecang_x' });
   assert.equal(statisticsQuery({ range: 'all' }).from, undefined);
   const midnight = new Date(2026, 2, 8), nextMidnight = new Date(2026, 2, 9);
   for (const anchor of [+midnight, +nextMidnight - 1]) {

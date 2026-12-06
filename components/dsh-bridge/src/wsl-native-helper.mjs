@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {ProviderSources} from './provider-sources.mjs';
-import {builtinModel,builtinProvider,modelChoices,modelSelection,readModelDefaults,saveModelDefaults} from './model-defaults.mjs';
+import {builtinModel,builtinProvider,modelChoices,modelSelection,readModelDefaults,saveModelDefaults,readPermissionDefault,savePermissionDefault,readReviewerDefault,saveReviewerDefault} from './model-defaults.mjs';
 import {loadInstalledModelCatalog} from './model-catalog.mjs';
 import {createRequire} from 'node:module';
 import {resolvePresetLayout} from './preset-layout.mjs';
@@ -102,9 +102,18 @@ export function prepareNative(p,expected){
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{
   const action=process.argv[2];let result;
-  if(action==='model-status'||action==='model-save'){
+  if(['model-status','model-save','permission-status','permission-save','reviewer-status','reviewer-save'].includes(action)){
    const stateRoot=path.join(os.homedir(),'.local/share/codecang/dsh-native'),dir=path.join(stateRoot,'config');
-   if(action==='model-save'){
+   if(action==='permission-status')result={permission:readPermissionDefault(dir)};
+   else if(action==='reviewer-status')result={reviewer:readReviewerDefault(dir)};
+   else if(action==='reviewer-save'){
+    ownedDirectory(stateRoot);ownedDirectory(dir);
+    result={reviewer:saveReviewerDefault(dir,JSON.parse(process.argv[4]).reviewer)};
+   }
+   else if(action==='permission-save'){
+    ownedDirectory(stateRoot);ownedDirectory(dir);
+    result={permission:savePermissionDefault(dir,JSON.parse(process.argv[4]).permission)};
+   }else if(action==='model-save'){
     const selection=modelSelection(JSON.parse(process.argv[4]).selection);
     ownedDirectory(stateRoot);ownedDirectory(dir);result=saveModelDefaults(dir,selection);
    }else{

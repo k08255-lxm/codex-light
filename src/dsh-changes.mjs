@@ -2,10 +2,12 @@ import path from 'node:path';
 import {dshResultError} from '../public/dsh.js';
 import {diffLines} from '../public/vendor/jsdiff/libesm/diff/line.js';
 import {projectDelegatedEdit} from '../public/delegated-changes.js';
+import {readDshEventData} from './dsh-tool-detail.mjs';
 
-const EDIT_TOOLS = /^(?:write|edit|multi_edit|multiedit|apply_patch|delete_file|write_file|edit_file)$/i;
+export const EDIT_TOOLS = /^(?:write|edit|multi_edit|multiedit|apply_patch|delete_file|write_file|edit_file)$/i;
 const WRITE_TOOLS = /^(?:write|write_file)$/i;
 const CREATE_OPS = new Set(['create','add']);
+const NOT_APPLIED = new Set(['cancelled','canceled','interrupted','rejected','declined','failed','error']);
 const TERMINAL = new Set(['completed','idle','interrupted','error','failed','closed','context_exhausted']);
 const WINDOWS_ABSOLUTE = /^[A-Za-z]:[\\/]/;
 const UNC_PATH = /^\\\\[^\\]/;
@@ -62,18 +64,10 @@ function truncated(...rows) {
 
 // A create reported without hunks still proves the old file did not exist, but only the
 // paired successful write call can prove what the new file contains. Read that call once.
-async function readCreatedContent({call, agentId, callEventId, callId, toolName, metaPath, cwd}) {
-  if (!Number.isSafeInteger(callEventId)) return null;
-  const response = await call('dsh_events', {agent_id:agentId, event_id:callEventId, include_tool_events:true, include_descendants:true, max_chars:65536});
-  const error = dshResultError(response); if (error) throw new Error(error);
-  const batch = payload(response);
-  if (batch.truncated === true) return null;
-  const event = (Array.isArray(batch.events) ? batch.events : []).find(row => row?.event_id === callEventId);
-  if (!event || event.type !== 'tool/call' || truncated(event, batch)) return null;
-  const data = object(event.data), summary = object(event.summary);
-  const name = typeof data.name === 'string' ? data.name : typeof summary.name === 'string' ? summary.name : '';
-  const id = typeof data.callId === 'string' ? data.callId : typeof summary.callId === 'string' ? summary.callId : '';
-  if (!id || id !== callId || !name || name.toLowerCase() !== toolName.toLowerCase() || !WRITE_TOOLS.test(name)) return null;
+function createdContent(data,callId,toolName,metaPath,cwd) {
+  if(!data||truncated({data}))return null;
+  const name=data.name, id=data.callId;
+  if (!id || id !== callId || typeof name!=='string' || name.toLowerCase() !== toolName.toLowerCase() || !WRITE_TOOLS.test(name)) return null;
   let args = data.arguments;
   if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return null; } }
   if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
@@ -81,6 +75,27 @@ async function readCreatedContent({call, agentId, callEventId, callId, toolName,
   if (typeof filePath !== 'string' || typeof content !== 'string') return null;
   if (!sameTarget(filePath, metaPath, cwd)) return null;
   return content;
+}
+
+// Both the local journal and MCP paging use the same evidence and projection.
+export function recordedEdit(data,event,pairing){
+  const message=object(data?.message),callId=message.toolCallId||message.source?.callId;
+  if(!pairing||!callId||!Number.isSafeInteger(data.turn)||data.turn<1)return null;
+  const collected=editChanges({data});
+  if(!collected)return null;
+  const project=()=>projectDelegatedEdit({success:true,changes:collected.changes})?.changes||[];
+  const changes=project();
+  const needsCall=CREATE_OPS.has(collected.operation)&&WRITE_TOOLS.test(pairing.name)&&changes.some(r=>r.path===collected.meta.path)&&
+    !changes.some(r=>Number.isSafeInteger(r.lineStats?.added)&&Number.isSafeInteger(r.lineStats?.removed));
+  return {needsCall,finish(call,cwd){
+    let result=changes;
+    if(needsCall&&call){
+      const content=createdContent(call,callId,pairing.name,collected.meta.path,cwd);
+      if(content!==null&&applyCreatedContent(collected,content))result=project();
+    }
+    return result.length?{type:'tool/result',event_id:`change:${data.turn}:${event.event_id}`,seq:event.seq??event.event_id,
+      taskTurn:data.turn,callId,success:true,changes:result}:null;
+  }};
 }
 
 // Count physical lines from complete content: CRLF and CR normalize to LF, one trailing
@@ -94,20 +109,35 @@ function addedLines(content) {
 
 function editChanges(event) {
   const data = object(event.data), message = object(data.message), meta = object(data.meta);
-  if (message.isError !== false) return null;
+  if (message.isError !== false || [data.status,message.status,meta.status].some(status=>NOT_APPLIED.has(status))) return null;
   const changes = [], paths = new Set();
   const operation = typeof meta.operation === 'string' ? meta.operation.toLowerCase() : '';
   const kind = {create:'add',add:'add',delete:'delete',remove:'delete'}[operation] || 'update';
   for (const row of (Array.isArray(meta.diffs)?meta.diffs:[])) {
     if (typeof row?.path !== 'string' || !row.path || row.path.length > 4096) continue;
     paths.add(row.path);
+    if(NOT_APPLIED.has(row.status))continue;
     const change = {path:row.path,kind:{type:kind}};
     if(typeof row.diff==='string'){change.diff=row.diff;change.diffFormat='unified';}
     else if((row.oldText===null||typeof row.oldText==='string')&&typeof row.newText==='string'){
       // DSH computeHunkDiffs records applied hunks with shared context. Diff the fragments
       // without inventing whole-file locations or counting unchanged context as edits.
       const parts=diffLines(row.oldText??'',row.newText,{timeout:50,maxEditLength:20000,ignoreNewlineAtEof:true});
-      if(parts){let added=0,removed=0;const preview=[];for(const part of parts){if(part.added)added+=part.count;else if(part.removed)removed+=part.count;preview.push(...part.value.replace(/\n$/,'').split('\n').map(line=>(part.added?'+':part.removed?'-':' ')+line));}change.lineStats={added,removed};change.diffFormat='fragment';change.diff='已应用的编辑片段（无完整文件行号）\n'+preview.join('\n');}
+      if(parts){
+        let added=0,removed=0,preview='已应用的编辑片段（无完整文件行号）';
+        for(const part of parts){
+          if(part.added)added+=part.count;
+          if(part.removed)removed+=part.count;
+          const prefix=part.added?'+':part.removed?'-':' ';
+          if(preview.length>=65536){change.diffTruncated=true;continue;}
+          for(const line of part.value.replace(/\n$/,'').split('\n')){
+            const room=65536-preview.length;
+            preview+=('\n'+prefix+line).slice(0,room);
+            if(line.length+2>room){change.diffTruncated=true;break;}
+          }
+        }
+        change.lineStats={added,removed};change.diffFormat='fragment';change.diff=preview;
+      }
       else change.statsReason='limited';
     }
     changes.push(change);
@@ -135,8 +165,36 @@ function applyCreatedContent(collected, content) {
 
 /** Incremental edit evidence. Read-only tool records never inspect the workspace diff. */
 export class DshChangeReader {
-  constructor() { this.agents = new Map(); }
-  clear() { this.agents.clear(); }
+  constructor() { this.agents = new Map();this.local=new Map(); }
+  clear() { this.agents.clear();this.local=new Map(); }
+  async readLocal(key,pull){
+    const cache=this.local,prior=cache.get(key);
+    let checkpoint=prior?.checkpoint,events=prior?.result.structuredContent.events??[],weight=prior?.weight??0;
+    let delta;
+    do{
+      delta=await pull(checkpoint);
+      if(cache!==this.local)throw new Error('DSH 查询已失效，请重新加载');
+      if(!delta){cache.delete(key);return null;}
+      if(delta.reset){events=[];weight=0;}
+      if(delta.hasMore&&checkpoint?.version===delta.version&&checkpoint?.cursor===delta.cursor)throw new Error('DSH 编辑记录分页未向前推进');
+      if(delta.events.length){
+        events=events.concat(delta.events);
+        for(const e of delta.events)for(const c of e.changes)weight+=256+2*(c.path.length+(c.diff?.length??0));
+      }
+      checkpoint={version:delta.version,cursor:delta.cursor};
+    }while(delta.hasMore);
+    this.agents.delete(key);
+    cache.delete(key);
+    const result=prior?.checkpoint.version===checkpoint.version&&prior.checkpoint.cursor===checkpoint.cursor?
+      prior.result:{structuredContent:{events,next_cursor:checkpoint.cursor,has_more:false}};
+    cache.set(key,{checkpoint,result,weight});
+    let bytes=0,count=0;
+    for(const [id,entry] of [...cache].reverse()){
+      bytes+=entry.weight;
+      if(++count>100||bytes>32*1024*1024)cache.delete(id);
+    }
+    return result;
+  }
   async read(key, agentId, call, {status, updatedAt, cwd} = {}) {
     let state = this.agents.get(key);
     if (!state) {
@@ -145,6 +203,7 @@ export class DshChangeReader {
       while (this.agents.size > 100) this.agents.delete(this.agents.keys().next().value);
     }
     const response = hasMore => ({structuredContent:{events:[...state.events.values()],next_cursor:state.cursor,has_more:hasMore}});
+    const read=(id,after)=>call('dsh_events',{agent_id:agentId,event_id:id,include_tool_events:true,include_descendants:true,max_chars:65536,...(after&&{after})});
     if (state.finished && TERMINAL.has(status) && state.updatedAt === updatedAt) return response(false);
     let hasMore = true, detailReads = 0;
     for (let page = 0; page < 2 && hasMore; page++) {
@@ -160,36 +219,28 @@ export class DshChangeReader {
             state.edits.set(summary.callId, {eventId:event.event_id, name:summary.name});
           }
         }
-        if (event.type === 'tool/result' && state.edits.size) {
+        if (event.type === 'tool/result' && state.edits.size && (!summary.callId||state.edits.has(summary.callId))) {
           if (state.processed.has(event.event_id)) { state.cursor = event.event_id; continue; }
           if (detailReads >= 20) return response(true);
-          const full = await call('dsh_events',{agent_id:agentId,event_id:event.event_id,include_tool_events:true,include_descendants:true,max_chars:65536});
+          const data=await readDshEventData(read,event.event_id,'tool/result',{maxPages:64,listed:true});
           detailReads++;
-          const fullError = dshResultError(full); if (fullError) throw new Error(fullError);
-          const complete = payload(full).events.find(row => row.event_id === event.event_id);
-          if (!complete?.data) throw new Error('DSH 编辑结果尚未完整返回');
-          const data = object(complete.data), message = object(data.message);
+          if (!data) throw new Error('DSH 编辑结果尚未完整返回');
+          const message = object(data.message);
           const callId = message.toolCallId || message.source?.callId;
           const pairing = state.edits.get(callId);
           if (pairing) {
-            const collected = editChanges(complete);
-            let changes = collected ? projectDelegatedEdit({success:true,changes:collected.changes})?.changes||[] : [];
-            const countable = changes.some(row => Number.isSafeInteger(row.lineStats?.added) && Number.isSafeInteger(row.lineStats?.removed));
-            // A successful create with no countable hunk can be counted from the complete
-            // write call that produced it. Updates never use this path: they need the old file.
-            if (collected && !countable && CREATE_OPS.has(collected.operation) && WRITE_TOOLS.test(pairing.name) && typeof collected.meta.path === 'string') {
+            const edit=recordedEdit(data,event,pairing);
+            let call;
+            if(edit?.needsCall){
               if (detailReads >= 20) return response(true);
-              const content = await readCreatedContent({call,agentId,callEventId:pairing.eventId,callId,toolName:pairing.name,metaPath:collected.meta.path,cwd});
+              call=await readDshEventData(read,pairing.eventId,'tool/call',{maxPages:64,listed:true});
               detailReads++;
-              if (content !== null && applyCreatedContent(collected, content)) changes = projectDelegatedEdit({success:true,changes:collected.changes})?.changes||[];
             }
-            if (changes.length && Number.isSafeInteger(data.turn) && data.turn > 0){
+            const record=edit?.finish(call,cwd);
+            if (record){
               const editKey=`${data.turn}:${event.event_id}`;
               if(!state.events.has(editKey)&&state.events.size>=1000)throw new Error('子代理编辑记录超过读取上限，当前汇总尚不完整');
-              state.events.set(editKey,{
-                type:'tool/result', event_id:`change:${data.turn}:${event.event_id}`, seq:event.seq ?? event.event_id,
-                taskTurn:data.turn, callId, success:true, changes,
-              });
+              state.events.set(editKey,record);
             }
             state.edits.delete(callId);
           }

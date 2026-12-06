@@ -36,9 +36,9 @@ export function createTurnActivity(turnId) {
     observe({method, params}) {
       if (method === 'turn/plan/updated' && Array.isArray(params?.plan)) {
         const plan = params.plan;
-        if (plan.length > 1024 || !plan.every(step=>['pending','inProgress','completed'].includes(step?.status))) return;
+        if (plan.length > 1024 || !plan.every(step=>['pending','inProgress','in_progress','completed'].includes(step?.status))) return;
         const next = plan.filter(step=>step.status==='completed').length;
-        const current=taskPreview(plan.find(entry=>entry.status==='inProgress')?.step);
+        const current=taskPreview(plan.find(entry=>entry.status==='inProgress'||entry.status==='in_progress')?.step);
         if (next !== done || total !== plan.length || step!==current) {done=next; total=plan.length; step=current; revision++;}
         return;
       }

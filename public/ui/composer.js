@@ -1,7 +1,7 @@
 // Composer submission controller: first send (draft → thread/start → turn/start), steer into a
 // running turn, and the per-thread follow-up queue. Text moves immediately into a pending
 // bubble; attachment cleanup waits for acknowledgement. Unknown outcomes are never replayed.
-import { steerParams } from '../state.js';
+import { steerParams, threadEngine } from '../state.js';
 import { outcomeFromError } from '../submissions.js';
 import { reasoningParameter } from '../reasoning.js';
 import { OptimisticMessages } from './optimistic-messages.js';
@@ -11,7 +11,7 @@ import {annotationSummary} from '../annotation-message.js';
 
 /**
  * Ports (explicit dependencies, grouped by responsibility):
- * - session: shared `state`, `followUps` queue, `sessionFor(threadId)`
+ * - session: shared `state`, `followUps` queue, `sessionFor(threadId)`, `engine(threadId?)`
  * - drafts: attachment drafts + previews, `clearSubmittedDraft`, `renderAttachments`, `autosizePrompt`
  * - ledger: `performMutation`, `pendingMutations`, `scopedPending`, `currentSendAvailability`, `renderPendingMutations`
  * - thread: `restoreThreadReasoning`, `loadThreads`, `syncStatus`, DSH resets and `rememberThread` after a confirmed send
@@ -19,6 +19,10 @@ import {annotationSummary} from '../annotation-message.js';
  */
 export function createComposer({ document, session, drafts, ledger, thread, view }) {
   const { state, followUps, sessionFor, sessionControls, effectiveModel } = session;
+  // The engine of the current view (a draft's choice) or of a named thread (server truth).
+  const engineFor = session.engine ?? (() => 'codex');
+  // A DSH conversation does not need the Codex connection; its own engine has to be available.
+  const availableFor = session.available ?? (() => state.connected);
   const { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, clearSubmittedDraft, renderAttachments, autosizePrompt, selections } = drafts;
   const { performMutation, pendingMutations, scopedPending, currentSendAvailability, renderPendingMutations } = ledger;
   const { restoreThreadReasoning, loadThreads, syncStatus, resetThreadDsh, rememberThread, recordSubmission } = thread;
@@ -48,7 +52,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     if(decision==='succeeded')scheduleRender();
   }
   function retryOptimistic(row){
-    if(row.status!=='notExecuted'||state.sending||state.loadingThread||!state.connected)return;
+    if(row.status!=='notExecuted'||state.sending||state.loadingThread||!availableFor())return;
     const current=draftSnapshot();
     const sameIds=(a,b)=>a.length===b.length&&a.every((x,i)=>x.id===b[i].id);
     if(current.text&&current.text!==row.text||!sameIds(current.images,row.images)||!sameIds(current.files,row.files)) {notice('草稿或附件已改变，请检查输入框后手动发送。原消息未重发。');return;}
@@ -69,7 +73,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
       const labels={sending:'正在发送…',accepted:'已发送',notExecuted:'未发送',failed:'发送失败',unknown:'结果待确认，请勿重复发送'};
       const status=el('div','optimistic-status',labels[row.status]);status.setAttribute('role','status');if(row.error)status.title=row.error;
       article.append(body,status);
-      if(row.status==='notExecuted'){const retry=el('button','btn ghost small','重新发送');retry.type='button';retry.disabled=state.sending||!state.connected;retry.addEventListener('click',()=>retryOptimistic(row));article.append(retry);}
+      if(row.status==='notExecuted'){const retry=el('button','btn ghost small','重新发送');retry.type='button';retry.disabled=state.sending||!availableFor();retry.addEventListener('click',()=>retryOptimistic(row));article.append(retry);}
       if(['failed','notExecuted'].includes(row.status)){const dismiss=el('button','btn ghost small','移除此提示');dismiss.type='button';dismiss.addEventListener('click',()=>{optimistic.remove(row.id);renderOptimistic();});article.append(dismiss);}
       fragment.append(article);
     }
@@ -90,12 +94,14 @@ export function createComposer({ document, session, drafts, ledger, thread, view
   function runningInputAvailable() {
     // Steer is only valid for a turn this bridge owns; reading history of someone else's task never subscribes.
     const owned = sessionFor(state.thread?.id)?.activeTurnId === state.turnId;
-    return !!(owned && state.busy && state.thread && state.turnId && state.connected && state.serverInstance && !state.sending && !state.loadingThread && !state.uploadingImages && !pendingMutations.storageError && !scopedPending('chat',{threadId:state.thread.id}).length);
+    return !!(owned && state.busy && state.thread && state.turnId && availableFor() && state.serverInstance && !state.sending && !state.loadingThread && !state.uploadingImages && !pendingMutations.storageError && !scopedPending('chat',{threadId:state.thread.id}).length);
   }
   const confirmRiskyFiles=files=>confirmFileReferences(files,confirm);
   function imageCapabilityError(images) {
+    // Only the Codex catalog can describe a Codex model. A DSH conversation answers for its own model.
+    if (!images.length || engineFor() !== 'codex') return '';
     const selectedModel = effectiveModel ? effectiveModel().model : state.models.find(model => model.model === $('model').value);
-    return images.length && Array.isArray(selectedModel?.inputModalities) && !selectedModel.inputModalities.includes('image') ? '所选模型未声明图片输入能力。请选择支持图片的模型，或移除附件。' : '';
+    return Array.isArray(selectedModel?.inputModalities) && !selectedModel.inputModalities.includes('image') ? '所选模型未声明图片输入能力。请选择支持图片的模型，或移除附件。' : '';
   }
   function tooLong(draft){
     if(draft.references.length && draft.text.length>$('prompt').maxLength){
@@ -112,28 +118,33 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     const consentThread=state.thread?.id, consentTurn=state.turnId, consentServer=state.serverInstance, consentGeneration=state.openGeneration;
     const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.openGeneration!==consentGeneration || state.sending || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
     // One immutable logical submission: navigation/model/cwd edits cannot retarget its second stage.
-    const submission = { cwd: state.cwd, model: $('model').value, effort: reasoningParameter(state.reasoning), text: draft.text, attachmentIds: attachmentDraft.ids(), fileAttachmentIds:fileAttachmentDraft.ids(), confirmedFileAttachmentIds:confirmed };
-    try { submission.controls=sessionControls.snapshot(); } catch(error){notice(error.message,true);return;}
+    const submission = { cwd: state.cwd, model: $('model').value, effort: reasoningParameter(state.reasoning), text: draft.text, attachmentIds: attachmentDraft.ids(), fileAttachmentIds:fileAttachmentDraft.ids(), confirmedFileAttachmentIds:confirmed, engine: engineFor() };
+    // A DSH conversation never sends Codex model, speed or approval fields. A draft is captured
+    // anyway, because the server decides which engine the created thread actually runs on.
+    if (submission.engine === 'codex' || !state.thread) { try { submission.controls=sessionControls.snapshot(); } catch(error){notice(error.message,true);return;} }
     state.sending = true; const optimisticRow=beginOptimistic(draft,'turn/start',retryId);updateControls(); activity('正在发送…'); const generation = state.openGeneration;
     try {
       if (!state.thread) {
         // The draft becomes a real thread only now, immediately before its first turn.
-        const params = submission.cwd ? {cwd:submission.cwd} : {}; if (submission.model) params.model = submission.model;
-        Object.assign(params,sessionControls.params(submission.controls,'thread'));
-        const result = await performMutation('thread/start', params,{permissionMode:sessionControls.mode(),onRequest:envelope=>optimistic.patch(optimisticRow.id,{requestId:envelope.requestId,method:'thread/start'})}); optimistic.patch(optimisticRow.id,{threadId:result.thread.id});if (generation !== state.openGeneration) { optimistic.patch(optimisticRow.id,{status:'notExecuted',error:'已切换对话，消息未发送。'});renderOptimistic();notice('新对话已创建；你已切换页面，因此消息未继续发送。'); return; }
-        sessionControls.adopt(result.thread.id);
+        const params = submission.cwd ? {cwd:submission.cwd} : {};
+        if (submission.engine === 'codex') { if (submission.model) params.model = submission.model; Object.assign(params,sessionControls.params(submission.controls,'thread')); }
+        const result = await performMutation('thread/start', params,{engine:submission.engine,permissionMode:submission.engine==='codex'?sessionControls.mode():undefined,onRequest:envelope=>optimistic.patch(optimisticRow.id,{requestId:envelope.requestId,method:'thread/start'})}); optimistic.patch(optimisticRow.id,{threadId:result.thread.id});if (generation !== state.openGeneration) { optimistic.patch(optimisticRow.id,{status:'notExecuted',error:'已切换对话，消息未发送。'});renderOptimistic();notice('新对话已创建；你已切换页面，因此消息未继续发送。'); return; }
+        sessionControls.adopt(result.thread.id, threadEngine(result.thread));
         state.thread = result.thread; restoreThreadReasoning(result, submission.effort); resetThreadDsh(state.thread.id); $('thread-title').textContent = annotationSummary(submission.text).slice(0, 55) || '附件对话'; $('welcome').classList.add('hidden'); renderContext();
       }
       const submittedThread = state.thread;
-      const params = { threadId: submittedThread.id, cwd: submission.cwd || submittedThread.cwd, input: [{ type: 'text', text: submission.text }] }; if (submission.model) params.model = submission.model; if (submission.effort) params.effort = submission.effort;
-      Object.assign(params,sessionControls.params(submission.controls,'turn'));
+      // The created thread's engine is server truth; only a Codex thread receives Codex settings and a
+      // client-side working directory. A DSH turn resolves its own workspace from the thread.
+      const onCodex = threadEngine(submittedThread) === 'codex';
+      const params = { threadId: submittedThread.id, ...(onCodex ? { cwd: submission.cwd || submittedThread.cwd } : {}), input: [{ type: 'text', text: submission.text }] };
+      if (onCodex) { if (submission.model) params.model = submission.model; if (submission.effort) params.effort = submission.effort; Object.assign(params,sessionControls.params(submission.controls,'turn')); }
       const result = await performMutation('turn/start', params, { attachmentIds: submission.attachmentIds, fileAttachmentIds:submission.fileAttachmentIds, confirmedFileAttachmentIds:submission.confirmedFileAttachmentIds,onRequest:envelope=>optimistic.patch(optimisticRow.id,{requestId:envelope.requestId,method:'turn/start'}) });
       rememberThread({ ...submittedThread, preview: annotationSummary(submission.text).slice(0, 55) || submittedThread.preview }, result.submittedAt);
       if(result.activityWarning)notice(result.activityWarning,true);
       optimistic.patch(optimisticRow.id,{status:'accepted',turnId:result.turn?.id});renderOptimistic();
       clearSubmittedDraft({ preserveText:true, method: 'turn/start', params, attachmentIds: submission.attachmentIds, fileAttachmentIds:submission.fileAttachmentIds });
       if (generation !== state.openGeneration) { notice('消息已发送到原对话，未发送到当前页面。'); return; }
-      if (submission.effort) state.reasoning.inherited = submission.effort;
+      if (onCodex && submission.effort) state.reasoning.inherited = submission.effort;
       acceptStartedTurn(params.threadId, result.turn);
       // The optimistic insertion already revealed the submitted message. A delayed
       // acknowledgement must respect any reading position chosen while it was pending.
@@ -141,6 +152,7 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     } catch (e) {
       const outcome = outcomeFromError(e);
       optimistic.patch(optimisticRow.id,{status:outcome,error:e.message});restoreUnsentText(optimisticRow);renderOptimistic();
+      // The service's own reason is the accurate one, including for a DSH conversation it cannot start.
       notice(outcome === 'unknown' ? `请求结果未知：${e.message}。正在自动同步消息状态，不会自动重发。` : `请求未完成：${e.message}。${outcome === 'notExecuted' ? '服务确认该请求未执行，草稿已保留。' : '服务返回明确失败；请检查是否有部分改动。'}没有自动重发。`, true);
       activity(outcome === 'unknown' ? '请求结果未知，请确认后再继续' : '请求未完成');
     } finally { state.sending = false; renderOptimistic(); renderPendingMutations(); updateControls(); drainAll(); }
@@ -201,17 +213,24 @@ export function createComposer({ document, session, drafts, ledger, thread, view
   }
   function releaseQueuedPreviews(item) { for (const image of item.images || []) { const url = queuedPreviews.get(image.id); if (url) URL.revokeObjectURL(url); queuedPreviews.delete(image.id); } }
   const draining = new Set();
+  // Threads with an explicit "send now" in flight. The automatic drain waits for it, so one row is never sent twice.
+  const immediate = new Set();
+  /** A queued message becomes a turn of its own thread; a DSH thread keeps its own workspace, model and permissions. */
+  function queuedTurnParams(threadId, item) {
+    const onCodex = engineFor(threadId) === 'codex';
+    const params = { threadId, ...(onCodex ? { cwd: item.cwd } : {}), input: [{ type: 'text', text: item.text }] };
+    if (onCodex) { if (item.model) params.model = item.model; if (item.effort) params.effort = item.effort; Object.assign(params, sessionControls.params(item.controls, 'turn')); }
+    return params;
+  }
   function drainAll() { for (const threadId of followUps.threadIds()) drainQueue(threadId); }
   /** Sends exactly the head of one thread's queue after the thread is idle. Never retries automatically. */
   async function drainQueue(threadId) {
-    if (draining.has(threadId) || !state.connected || !state.serverInstance || state.sending || pendingMutations.storageError) return;
+    if (draining.has(threadId) || immediate.has(threadId) || !availableFor(threadId) || !state.serverInstance || state.sending || pendingMutations.storageError) return;
     if (threadBusy(threadId) || scopedPending('chat', { threadId }).length) return;
     const item = followUps.next(threadId); if (!item) return;
     draining.add(threadId); followUps.update(threadId, item.id, { status: 'sending', error: '' }); renderQueue();
-    const params = { threadId, cwd: item.cwd, input: [{ type: 'text', text: item.text }] }; if (item.model) params.model = item.model; if (item.effort) params.effort = item.effort;
     try {
-      Object.assign(params,sessionControls.params(item.controls,'turn'));
-      const result = await performMutation('turn/start', params, { attachmentIds: item.images.map(image => image.id), fileAttachmentIds: item.files.map(file => file.id), confirmedFileAttachmentIds: item.confirmedFileAttachmentIds });
+      const result = await performMutation('turn/start', queuedTurnParams(threadId, item), { attachmentIds: item.images.map(image => image.id), fileAttachmentIds: item.files.map(file => file.id), confirmedFileAttachmentIds: item.confirmedFileAttachmentIds });
       recordSubmission?.(threadId,result.submittedAt,result.activityWarning);
       followUps.update(threadId, item.id, { status: 'sent' }); followUps.remove(threadId, item.id); releaseQueuedPreviews(item);
       acceptStartedTurn(threadId, result.turn);
@@ -221,6 +240,37 @@ export function createComposer({ document, session, drafts, ledger, thread, view
       followUps.pause(threadId, outcome === 'unknown' ? '上一条排队消息结果未知' : '上一条排队消息未发送');
       notice(outcome === 'unknown' ? `排队消息结果未知：${e.message}。队列已暂停，不会重发。` : `排队消息未发送：${e.message}。队列已暂停，可编辑后重试。`, true);
     } finally { draining.delete(threadId); renderQueue(); renderPendingMutations(); updateControls(); }
+  }
+  /**
+   * Sends one queued message right now: a steer into the running turn when this window owns it,
+   * otherwise a new turn. The row is claimed before any await, so the automatic drain cannot send
+   * it a second time; a failed or unknown result leaves the original row in place.
+   */
+  async function sendQueuedNow(threadId, id) {
+    const row = followUps.list(threadId).find(item => item.id === id);
+    if (!row || row.status === 'sending') return;
+    if (row.status === 'unknown') { notice('这条排队消息的结果未知，可能已发送；为避免重复，不会再次发送。', true); return; }
+    if (immediate.has(threadId) || draining.has(threadId) || state.sending) { notice('这条消息正在发送，请稍候。'); return; }
+    if (!availableFor(threadId) || !state.serverInstance || pendingMutations.storageError) { notice('尚未连接本地服务，排队消息没有发送。', true); return; }
+    if (scopedPending('chat', { threadId }).length) { notice('这条消息的发送状态正在同步，请稍候。'); return; }
+    const busy = threadBusy(threadId);
+    const steer = busy && threadId === state.thread?.id && runningInputAvailable();
+    if (busy && !steer) { notice('当前任务不在本窗口运行，无法立即发送；消息仍在队列中。', true); return; }
+    let steerInput = null;
+    if (steer) { try { steerInput = steerParams(threadId, state.turnId, row.text); } catch (error) { notice(error.message, true); return; } }
+    immediate.add(threadId); followUps.update(threadId, id, { status: 'sending', error: '' }); renderQueue();
+    try {
+      const result = await performMutation(steer ? 'turn/steer' : 'turn/start', steer ? steerInput : queuedTurnParams(threadId, row), { attachmentIds: row.images.map(image => image.id), fileAttachmentIds: row.files.map(file => file.id), confirmedFileAttachmentIds: row.confirmedFileAttachmentIds });
+      recordSubmission?.(threadId,result.submittedAt,result.activityWarning);
+      followUps.update(threadId, id, { status: 'sent' }); followUps.remove(threadId, id); releaseQueuedPreviews(row);
+      if (steer) scheduleRender(); else acceptStartedTurn(threadId, result.turn);
+    } catch (e) {
+      const outcome = outcomeFromError(e);
+      followUps.update(threadId, id, { status: outcome === 'unknown' ? 'unknown' : 'failed', error: e.message });
+      // An unknown result must not let the queue advance on its own; a confirmed failure keeps the row for a retry.
+      if (outcome === 'unknown') followUps.pause(threadId, '立即发送的结果未知');
+      notice(outcome === 'unknown' ? `立即发送结果未知：${e.message}。消息仍保留在队列中，不会重发。` : `立即发送未完成：${e.message}。消息仍保留在队列中，可编辑或重试。`, true);
+    } finally { immediate.delete(threadId); renderQueue(); renderPendingMutations(); updateControls(); drainQueue(threadId); }
   }
   function renderQueue() {
     const host = $('queue'); const threadId = state.thread?.id;
@@ -254,6 +304,14 @@ export function createComposer({ document, session, drafts, ledger, thread, view
       if(row.images.length){const media=el('div','queue-images');for(const image of row.images){const url=queuedPreviews.get(image.id);if(!url)continue;const button=el('button','attachment-preview');button.type='button';button.setAttribute('aria-label','预览 '+image.name);const preview=el('img');preview.src=url;preview.alt=image.name||'排队图片';button.append(preview);button.addEventListener('click',()=>openImage?.({url,name:image.name||'图片'}));media.append(button);}li.append(media);}
       const actions = el('div', 'queue-item-actions');
       if (row.status !== 'sending') {
+        // An unknown result may already have been delivered, so only a confirmed row can be sent again.
+        if (row.status !== 'unknown') {
+          const now = el('button', 'queue-action queue-action-now', '立即发送'); now.type = 'button';
+          now.title = '立即发送这条排队消息：当前任务在本窗口运行时补充到该任务，否则作为新一轮发送';
+          now.setAttribute('aria-label', '立即发送：' + (message.text || '仅附件').slice(0, 24));
+          now.addEventListener('click', () => { sendQueuedNow(threadId, row.id); });
+          actions.append(now);
+        }
         const edit = el('button', 'queue-action', '编辑'); edit.type = 'button';
         edit.addEventListener('click', () => editQueued(threadId, row, li));
         const remove = el('button', 'queue-action', '移除'); remove.type = 'button';
@@ -285,5 +343,5 @@ export function createComposer({ document, session, drafts, ledger, thread, view
   }
 
 
-  return { timelineItems:items=>optimistic.timeline(state.thread?.id,items),renderOptimistic,resolveOptimistic, send, steerDraft, queueDraft, hasDraft, runningInputAvailable, drainAll, drainQueue, renderQueue, acceptStartedTurn };
+  return { timelineItems:items=>optimistic.timeline(state.thread?.id,items),renderOptimistic,resolveOptimistic, send, steerDraft, queueDraft, hasDraft, runningInputAvailable, drainAll, drainQueue, sendQueuedNow, renderQueue, acceptStartedTurn };
 }

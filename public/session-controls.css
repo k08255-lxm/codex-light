@@ -1,52 +1,120 @@
-.composer-tools{position:relative}
-#permissions-info{gap:5px;border-radius:8px;font-size:.75rem;min-width:0;max-width:100%;flex-shrink:1}
-#permissions-info .label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.permission-chip-icon{display:inline-flex;align-items:center;flex:none}
-#permissions-info[data-warning="true"],.permission-danger{color:#f0ac68}
-.permission-menu{position:fixed;width:272px;max-width:calc(100vw - 16px);box-sizing:border-box;padding:5px;border-radius:13px;background:var(--raised,#292729);box-shadow:var(--shadow-popover,0 12px 40px #0005),0 0 0 1px var(--border,#ffffff13);z-index:160;overflow-y:auto;overscroll-behavior:contain}
-.permission-menu-heading{padding:6px 8px 7px;color:var(--tertiary,#aaa3a9);font-size:.75rem;font-weight:500}
-.permission-menu button{display:grid;grid-template-columns:18px minmax(0,1fr) 16px;align-items:center;text-align:left;gap:8px;width:100%;min-height:40px;padding:8px;border:0;border-radius:8px;background:transparent;color:var(--text);font:inherit;cursor:pointer}
-.permission-menu button > .ui-icon{width:18px;height:18px}
-.permission-menu button > .permission-choice-check{width:16px;height:16px}
-.permission-choice-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
-.permission-choice-title{font-size:.875rem;line-height:1.4;font-weight:500}
-.permission-choice-check{visibility:hidden;color:var(--secondary)}
-.permission-menu button[aria-checked="true"] .permission-choice-check{visibility:visible}
-.permission-menu button:focus-visible{outline:2px solid var(--accent,#82b7f6);outline-offset:-2px}
-.permission-menu small{font-size:.75rem;color:var(--tertiary,#aaa3a9);line-height:1.5;overflow-wrap:anywhere}
-.permission-menu .permission-danger{color:#f0ac68}
-.permission-menu .permission-danger small{color:inherit}
-.reasoning-heading output{grid-column:2}
-.reasoning-fast{grid-area:1/1;position:relative;display:grid;place-items:center;justify-self:start;width:26px;height:26px;border-radius:7px;color:var(--tertiary);cursor:pointer}
-.reasoning-fast .ui-icon{width:16px;height:16px}
-.reasoning-fast:has(:checked){background:var(--selected);color:var(--reasoning-blue)}
-.reasoning-fast:has(:checked) .ui-icon{fill:currentColor}
-.reasoning-fast:has(:disabled){opacity:.45;cursor:default}
-#fast-toggle{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
-.reasoning-fast:has(:focus-visible){outline:2px solid var(--focus);outline-offset:1px}
-#speed-list-open{grid-column:1;justify-self:start;align-items:center;justify-content:center;border-radius:7px;color:var(--secondary)}
-#speed-list-open[data-tier="fast"],#speed-list-open[data-tier="ultrafast"]{background:var(--selected);color:var(--reasoning-blue)}
-#speed-list-open[data-tier="ultrafast"]{color:var(--speed-purple,#965aed)}
-#speed-list-open .ui-icon{width:16px;height:16px;fill:currentColor}
-#reasoning-speed-list{position:absolute;z-index:3;width:min(254px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;overscroll-behavior:contain;padding:5px;border:1px solid var(--border);border-radius:14px;background:var(--raised);box-shadow:var(--shadow-popover,0 6px 24px #0002)}
-#speed-options{display:grid;gap:2px}
-#speed-options button{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:49px;padding:7px 11px;text-align:start;border-radius:9px;color:var(--text);font-size:.875rem;font-weight:500}
-#speed-options button[hidden]{display:none}
-#speed-options small{display:block;margin-top:2px;color:var(--secondary);font-size:.75rem;line-height:1.4;font-weight:400}
-#speed-options .ui-icon{width:16px;height:16px;visibility:hidden;color:var(--reasoning-blue)}
-#speed-options [aria-checked="true"] .ui-icon{color:var(--secondary)}
-#speed-options [aria-checked="true"] .ui-icon{visibility:visible}
-#speed-options button:focus-visible,.speed-entry:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
-@media(hover:hover){#speed-options button:hover{background:var(--selected)}}
-:root[data-visual-style="codex"] :is(#speed-list-open[data-tier="fast"],#speed-list-open[data-tier="ultrafast"],.reasoning-fast:has(:checked)){color:var(--speed-purple,#965aed)}
-#model-trigger-fast[data-tier="ultrafast"]:not(.hidden){color:var(--speed-purple,#965aed)}
-#model-trigger-fast:not(.hidden){display:inline-flex;flex:none;align-items:center;color:var(--secondary)}
-#model-trigger-fast .ui-icon{width:13px;height:13px;fill:currentColor;stroke-width:1}
-#model-trigger-effort{white-space:nowrap;flex:none}
-#model-trigger-effort:empty{display:none}
-@media(hover:hover){.permission-menu button:hover{background:var(--selected,#383538)}}
-@media(pointer:coarse){.permission-menu button{min-height:48px}.reasoning-fast{width:44px;height:44px}}
-.approval .actions{align-items:center}
-.approval .actions button{white-space:nowrap}
-.approval-scope-select{max-width:100%;min-width:0;min-height:32px;padding:5px 28px 5px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:.8125rem}
-.approval-rule{font-size:.8125rem;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+/* Session controls: permission chip and menu, reasoning speed entry and list, approval scope.
+   Every colour comes from the shared semantic tokens, so codex / claude / dsh and light / dark
+   follow the main visual system without per-theme overrides here. */
+
+.composer-tools { position: relative; }
+
+/* ---------- Permission chip ---------- */
+#permissions-info { gap: 5px; min-width: 0; max-width: 100%; flex-shrink: 1; border-radius: var(--r-md); font-size: .75rem; }
+#permissions-info .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.permission-chip-icon { display: inline-flex; align-items: center; flex: none; }
+/* Full access is a risk state. The colour comes from the shared warning token; the chip also
+   carries its own icon and label, so the state never depends on colour alone. */
+#permissions-info[data-warning="true"], .permission-danger { color: var(--warning); }
+/* A DSH conversation has nothing to choose here, so the chip is disabled; its explanation stays
+   readable instead of being dimmed like an unavailable action. */
+#permissions-info:disabled { opacity: 1; color: var(--tertiary); cursor: default; }
+
+/* ---------- Permission menu ---------- */
+.permission-menu {
+  position: fixed; z-index: 160; box-sizing: border-box;
+  width: 272px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px);
+  padding: 5px; border: 0; border-radius: var(--r-lg);
+  background: var(--raised); color: var(--text);
+  box-shadow: var(--shadow-popover), 0 0 0 1px var(--border);
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.permission-menu-heading { padding: 6px 8px 7px; color: var(--secondary); font-size: .75rem; font-weight: 500; }
+.permission-menu button {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) 16px; align-items: center; gap: 8px;
+  width: 100%; min-height: 40px; padding: 8px; border: 0; border-radius: var(--r-md);
+  background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.permission-menu button > .ui-icon { width: 18px; height: 18px; }
+.permission-menu button > .permission-choice-check { width: 16px; height: 16px; }
+.permission-choice-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.permission-choice-title { font-size: .875rem; line-height: 1.4; font-weight: 500; }
+.permission-choice-check { visibility: hidden; color: var(--secondary); }
+.permission-menu button[aria-checked="true"] { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.permission-menu button[aria-checked="true"] .permission-choice-check { visibility: visible; }
+.permission-menu small { font-size: .75rem; line-height: 1.5; color: var(--secondary); overflow-wrap: anywhere; }
+.permission-menu .permission-danger, .permission-menu .permission-danger small { color: var(--warning); }
+.permission-menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (hover: hover) { .permission-menu button:hover { background: var(--selected); } }
+
+/* ---------- Reasoning speed entry ---------- */
+.reasoning-heading output { grid-column: 2; }
+/* The tier accents are shared tokens. As small icons on the dark selected surface they sit
+   just under 3:1, so the icons mix a little body text into them; the effort track keeps the
+   pure token because it is a large fill rather than an icon. */
+.reasoning-fast, #speed-list-open { --tier-icon: color-mix(in srgb, var(--reasoning-blue, var(--focus)) 78%, var(--text)); }
+.reasoning-fast, #speed-list-open, #model-trigger-fast { --speed-icon: color-mix(in srgb, var(--speed-purple, #965aed) 78%, var(--text)); }
+.reasoning-fast {
+  grid-area: 1 / 1; position: relative; display: grid; place-items: center; justify-self: start;
+  width: 26px; height: 26px; border-radius: 7px; color: var(--tertiary); cursor: pointer;
+}
+.reasoning-fast .ui-icon { width: 16px; height: 16px; }
+.reasoning-fast:has(:checked) { background: var(--selected); color: var(--tier-icon); }
+.reasoning-fast:has(:checked) .ui-icon { fill: currentColor; }
+.reasoning-fast:has(:disabled) { opacity: .45; cursor: default; }
+#fast-toggle { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.reasoning-fast:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
+#speed-list-open { grid-column: 1; justify-self: start; align-items: center; justify-content: center; border-radius: 7px; color: var(--secondary); }
+#speed-list-open[data-tier="fast"], #speed-list-open[data-tier="ultrafast"] { background: var(--selected); color: var(--tier-icon); }
+#speed-list-open[data-tier="ultrafast"] { color: var(--speed-icon); }
+#speed-list-open .ui-icon { width: 16px; height: 16px; fill: currentColor; }
+
+/* ---------- Reasoning speed list ---------- */
+#reasoning-speed-list {
+  position: absolute; z-index: 3;
+  width: min(254px, calc(100vw - 16px)); max-height: calc(100dvh - 16px);
+  padding: 5px; border: 1px solid var(--border); border-radius: var(--r-lg);
+  background: var(--raised); box-shadow: var(--shadow-popover);
+  overflow: auto; overscroll-behavior: contain;
+}
+#speed-options { display: grid; gap: 2px; }
+#speed-options button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-height: 49px; padding: 7px 11px; border-radius: var(--r-md);
+  color: var(--text); font-size: .875rem; font-weight: 500; text-align: start;
+}
+#speed-options button[hidden] { display: none; }
+#speed-options small { display: block; margin-top: 2px; color: var(--secondary); font-size: .75rem; line-height: 1.4; font-weight: 400; }
+/* The check stays in the neutral secondary colour: the tier colours are accents for the
+   trigger and the effort track, and they do not clear 3:1 on every menu surface. */
+#speed-options .ui-icon { width: 16px; height: 16px; visibility: hidden; color: var(--secondary); }
+#speed-options [aria-checked="true"] .ui-icon { visibility: visible; }
+#speed-options button:focus-visible, .speed-entry:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (hover: hover) { #speed-options button:hover { background: var(--selected); } }
+/* Codex shows both accelerated tiers in the speed colour. */
+:root[data-visual-style="codex"] :is(#speed-list-open[data-tier="fast"], #speed-list-open[data-tier="ultrafast"], .reasoning-fast:has(:checked)) { color: var(--speed-icon); }
+
+/* ---------- Model trigger badges ---------- */
+#model-trigger-fast:not(.hidden) { display: inline-flex; flex: none; align-items: center; color: var(--secondary); }
+#model-trigger-fast[data-tier="ultrafast"]:not(.hidden) { color: var(--speed-icon); }
+#model-trigger-fast .ui-icon { width: 13px; height: 13px; fill: currentColor; stroke-width: 1; }
+#model-trigger-effort { flex: none; white-space: nowrap; }
+#model-trigger-effort:empty { display: none; }
+
+/* ---------- Approval scope ---------- */
+.approval .actions { align-items: center; }
+.approval .actions button { white-space: nowrap; }
+.approval-scope-select {
+  max-width: 100%; min-width: 0; min-height: 32px; padding: 5px 28px 5px 9px;
+  border: 1px solid var(--control-border); border-radius: var(--r-sm);
+  background-color: var(--control-bg); color: var(--text); font: inherit; font-size: .8125rem;
+}
+.approval-rule { font-size: .8125rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---------- Input modes ---------- */
+@media (pointer: coarse) {
+  .permission-menu button { min-height: 48px; }
+  .reasoning-fast { width: 44px; height: 44px; }
+}
+@media (forced-colors: active) {
+  .permission-menu, #reasoning-speed-list { border: 1px solid CanvasText; box-shadow: none; }
+}
+@media (prefers-contrast: more) {
+  .permission-menu, #reasoning-speed-list { box-shadow: var(--shadow-popover), 0 0 0 1px var(--text); }
+  .permission-menu-heading, .permission-menu small, #speed-options small { color: var(--text); }
+}

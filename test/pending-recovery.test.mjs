@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {PendingMutations,lookupDecision} from '../public/submissions.js';
 import {threadProjectPath} from '../public/projects.js';
+import {threadEngine} from '../public/state.js';
 const app=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
 const INSTANCE='a'.repeat(32),OTHER='b'.repeat(32),NOW=1794400000000;
 async function harness(method,params={},options={}){
@@ -15,8 +16,8 @@ async function harness(method,params={},options={}){
  const state={connected:true,serverInstance:INSTANCE,thread:null,cwd:'/project',loadingThread:false,openGeneration:0,busy:false,turnId:null,terminalTurns:new Set(),dshReadErrors:new Map(),dshOpenDetails:new Set(),settingsPage:'general',ledger:{merge(){},activate(){}},...options.state};
  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',classList:{contains:()=>false,add(){} }});return nodes.get(id);};
  const contexts=new Map();if(options.context)contexts.set(marker.requestId,options.context);
- const deps={threadDisplayTitle, sessionControls:{load:async id=>{calls.permissions.push(id);await options.loadPermission?.(id,state);}},composer:{resolveOptimistic:(...args)=>calls.optimistic.push(args)},state,pendingMutations:ledger,allPendingRecords:()=>ledger.values(),mutationContexts:contexts,pendingReadGeneration:0,pendingReconcileErrors:new Map(),lookupDecision,pendingLedgerSignature:()=>'',pendingReconcilerSignature:'',renderPendingMutations(){},updateControls(){},noteLedgerChanged(){},notice:(...args)=>calls.notices.push(args),runtimePanel:{refresh(){}},refreshAccount:async()=>{},remoteControls(){},$,
-  clearSubmittedDraft:value=>calls.draft.push(value),restoreThreadReasoning:value=>calls.reasoning.push(value),dshTasks:{reset(){}},renderDshConnection(){},syncDshLiveContext(){},renderDshTasks(){},renderRequests(){calls.requestRenders++;},activity(){},
+ const deps={threadDisplayTitle, threadEngine, sessionControls:{load:async id=>{calls.permissions.push(id);await options.loadPermission?.(id,state);}},composer:{resolveOptimistic:(...args)=>calls.optimistic.push(args)},state,pendingMutations:ledger,allPendingRecords:()=>ledger.values(),mutationContexts:contexts,pendingReadGeneration:0,pendingReconcileErrors:new Map(),lookupDecision,pendingLedgerSignature:()=>'',pendingReconcilerSignature:'',renderPendingMutations(){},updateControls(){},noteLedgerChanged(){},notice:(...args)=>calls.notices.push(args),runtimePanel:{refresh(){}},refreshAccount:async()=>{},remoteControls(){},$,
+  clearSubmittedDraft:value=>calls.draft.push(value),restoreThreadReasoning:value=>calls.reasoning.push(value),bindFileEvidence(thread){calls.fileThread=thread.id;},dshTasks:{reset(){}},renderDshConnection(){},syncDshLiveContext(){},renderDshTasks(){},renderRequests(){calls.requestRenders++;},activity(){},
   loadThreads:async()=>{calls.lists++;if(options.loadThreads)await options.loadThreads();},loadItems:async(...args)=>{calls.history.push(args);if(options.loadItems)await options.loadItems();}};
  const start=app.indexOf('function pendingMarkerExists('),end=app.indexOf('function handlePendingReconcileError(',start);assert.ok(start>=0&&end>start);
  const functions=new Function('threadProjectPath',...Object.keys(deps),`${app.slice(start,end)};return {handle:handlePendingReconcileResult,invalidate(){pendingReadGeneration++;}};`)(threadProjectPath,...Object.values(deps));
@@ -27,6 +28,7 @@ test('new thread recovery adopts only the matching unassigned page and never sen
  const h=await harness('thread/start',{cwd:'/project'});const thread={id:'created',cwd:'/project'};
  await h.handle(h.marker,h.response({thread,model:'configured'}));assert.equal(h.state.thread,thread);assert.equal(h.calls.reasoning[0].model,'configured');assert.equal(h.calls.lists,1);assert.equal(h.calls.history.length,0);assert.equal(h.calls.draft.length,0);assert.equal(h.calls.requestRenders,1);assert.equal(h.ledger.values().length,0);
  assert.deepEqual(h.calls.permissions,['created']);
+ assert.equal(h.calls.fileThread,'created');
  for(const options of [{state:{thread:{id:'other'}}},{state:{cwd:'/other'}},{context:{openGeneration:0},state:{openGeneration:1}}]){
   const h=await harness('thread/start',{cwd:'/project'},options);const before=h.state.thread;await h.handle(h.marker,h.response({thread}));assert.equal(h.state.thread,before);assert.equal(h.calls.lists,1);assert.equal(h.calls.reasoning.length,0);assert.equal(h.calls.requestRenders,0);assert.equal(h.ledger.values().length,0);
   assert.deepEqual(h.calls.permissions,[]);

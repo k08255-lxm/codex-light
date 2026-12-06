@@ -131,11 +131,17 @@ export function mountRuntimePanel(container,{read,check,upgrade,configure,queryP
   }else if(kind==='desktop')version.append(el('small','随桌面客户端更新'));
   wrapper.append(identity,version,action);return wrapper;
  }
+ function syncColumns(visible){
+  // The column header describes rows that exist. Without engines it must not stay behind
+  // as an empty table; the class sets display:grid, so the inline value has to hide it.
+  tableHead.hidden=!visible;
+  if(tableHead.style)tableHead.style.display=visible?'':'none';
+ }
  function renderRows(){
   rows.replaceChildren();checkedAt.textContent='';count.textContent='已安装';
   options.hidden=!snapshot?.automatic||typeof configure!=='function';
   preferences.hidden=options.hidden;
-  if(!snapshot)return;
+  if(!snapshot){syncColumns(false);return;}
   const {current,npm,desktop,latest}=snapshot;
   const engines=[];
   const matches=engine=>engine.path&&current.path&&engine.path.toLowerCase()===current.path.toLowerCase();
@@ -145,6 +151,7 @@ export function mountRuntimePanel(container,{read,check,upgrade,configure,queryP
   if(desktop.available)engines.push(engineRow('Codex Desktop','desktop',desktop,usesDesktop,false));
   if(current.path&&!usesNpm&&!usesDesktop)engines.push(engineRow('Codex CLI',current.source,current,true,false));
   count.textContent='已安装 · '+engines.length;
+  syncColumns(engines.length>0);
   rows.append(...engines);
   if(!engines.length)rows.append(el('p',snapshot.startupError||'未检测到可用的 Windows 引擎。','engine-empty'));
   if(latest){checkedAt.textContent='上次检查 '+localTimestamp(latest.checkedAt).slice(11,16);checkedAt.title=localTimestamp(latest.checkedAt);}
@@ -257,7 +264,7 @@ export function mountRuntimePanel(container,{read,check,upgrade,configure,queryP
  }
  function reset({pending:restorePending=false}={}){
   clearAutoTimer();generation++;snapshot=null;busy=false;pending=restorePending||upgradeInFlight;
-  renderRows();state();say(pending?'连接恢复后会自动读取实际 npm 版本。':'已清空运行引擎状态；进入设置后读取本机版本。');
+  renderRows();state();say(pending?'连接恢复后会自动读取实际 npm 版本。':'尚未读取本机运行引擎状态；可点击“检查更新”读取本机版本。');
   scheduleRefresh(0);
  }
  function destroy(){clearAutoTimer();generation++;disposed=true;snapshot=null;busy=false;container.setAttribute('aria-busy','false');container.replaceChildren();}

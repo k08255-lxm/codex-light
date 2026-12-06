@@ -17,7 +17,7 @@ test('native file click bridge requires trusted primary click and stays top-fram
  assert.equal(sent.length,1);
  let attached=false;vm.runInNewContext(script,{window:{top:{}},document:{addEventListener:()=>{attached=true;}}});assert.equal(attached,false);
 });
-test('native bridge has no backend/LAN open endpoint and always prompts',()=>{
+test('native bridge opens local HTML in the browser and confirms executable files',()=>{
  const host=fs.readFileSync(new URL('../desktop/MainWindow.cs',import.meta.url),'utf8');
  assert.match(host,/TrustedSource\(e.Source,origin\)&&LocalPathLinks.TrustedSource\(core.Source,origin\)/);
  const body=host.split('void RevealLocalPath(string json)')[1].split('async Task PickFolderAsync')[0];

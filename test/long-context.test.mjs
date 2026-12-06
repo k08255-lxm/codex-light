@@ -162,15 +162,21 @@ test('short answers keep the plain structure; switching threads releases all ren
 });
 
 test('command output is browsable in full inside the collapsed process', () => {
-  const { host, view } = mount(); const output = body(400000, 'C');
+  const { host, view, copied } = mount(); const output = body(400000, 'C');
   const ledger = new TurnLedger(); ledger.merge({ id: 't', status: 'completed' });
   view.render(buildTurns([{ id: 'u', type: 'userMessage', content: [{ type: 'text', text: 'run' }], _turnId: 't', _complete: true }, { id: 'c', type: 'commandExecution', command: 'build', status: 'completed', exitCode: 0, aggregatedOutput: output, _turnId: 't', _complete: true }], ledger));
-  const step = host.querySelector('details.step'); assert.equal(step.open, false, 'process stays collapsed by default');
-  step.open = true;
+  host.querySelector('.turn-work-summary').click();
+  const group=host.querySelector('.turn-process');
+  assert.equal(group.querySelector('.step'),null);
+  group.firstElementChild.click();
+  const step = group.querySelector('details.step'); assert.equal(step.open, false);
+  step.firstElementChild.click();
   const detail = step.querySelector('div.step-command');
   assert.match(detail.textContent, /\$ build/); assert.match(detail.textContent, /M?C0000000/);
   detail.querySelectorAll('button').find(b => b.textContent === '最新').click();
   assert.match(detail.textContent, /TAIL_END/, 'the end of the output is reachable (it used to be cut at 16000)');
+  detail.querySelectorAll('button').find(b => b.textContent === '复制全文').click();
+  assert.equal(copied.at(-1),output);
 });
 
 test('complete markdown mode shows over-limit content as full plain text instead of a truncated prefix', () => {
@@ -243,7 +249,9 @@ test('streaming then a non-prefix final value replaces the streamed text; user m
   assert.equal(host.querySelector('.message-bubble').textContent, 'Y'.repeat(30));
   // Command output (open step detail).
   const cmd = output => view.render(buildTurns([{ id: 'u', type: 'userMessage', content: [{ type: 'text', text: 'q' }], _turnId: 't', _complete: true }, { id: 'c', type: 'commandExecution', command: 'x', status: 'completed', exitCode: 0, aggregatedOutput: output, _turnId: 't', _complete: true }], ledger));
-  cmd('1'.repeat(50000)); const step = host.querySelector('details.step'); step.open = true;
+  cmd('1'.repeat(50000)); host.querySelector('.turn-work-summary').click();
+  host.querySelector('.turn-process-summary').click();
+  const step = host.querySelector('details.step'); step.firstElementChild.click();
   cmd('2'.repeat(50000));
   const out = step.querySelector('div.step-command').textContent;
   assert.equal(count(out, '1'), 0); assert.ok(count(out, '2') > 0);

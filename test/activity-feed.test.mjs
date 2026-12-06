@@ -43,7 +43,7 @@ test('empty activity rows are static until a real body arrives and a live correc
   const wait={id:'w',type:'collabAgentToolCall',tool:'wait',status:'completed',agentsStates:{},receiverThreadIds:[],_turnId:'live'};
   const render=(r,w=wait)=>view.render(buildTurns([user('ask','live','检查'),r,w],ledger,{activeTurnId:'live'}));
   render(reasoning);
-  const group=host.querySelector('.turn-process');group.open=true;
+  const group=host.querySelector('.turn-process');group.firstElementChild.click();
   const row=id=>host.querySelector('[data-item-id="'+id+'"]');
   for(const id of ['r','w']){
     assert.equal(row(id).tagName,'DIV');assert.equal(row(id).querySelector('summary,button,[tabindex]'),null);
@@ -138,12 +138,13 @@ test('live agent events, attributed results, partial replies and questions fold 
   const items=[user('ask','t','审阅'),event('start','started'),agent('partial','t','进展','partial_answer'),question,
     user('steer','t','继续'),waited,{...waited,id:'poll'},event('end','completed'),agent('final','t','最终结论','final_answer')];
   view.render(buildTurns(items,ledger,{activeTurnId:'t'}));
-  assert.equal(host.querySelectorAll('.agent-reply').length,1);assert.match(host.querySelector('.agent-reply').textContent,/reviewer 的回答.*检查完毕/);
-  const turn=host.querySelector('.turn'),reply=host.querySelector('.agent-reply');assert.ok(turn.children.includes(reply));
+  assert.equal(host.querySelectorAll('.agent-reply').length,0);
+  const turn=host.querySelector('.turn');
+  assert.equal(host.querySelectorAll('.agent-lifecycle-event').length,2);
   ledger.merge({id:'t',status:'completed'});view.render(buildTurns(items,ledger));
   const work=host.querySelector('.turn-work'),body=host.querySelector('.turn-work-body');
   assert.equal(work.open,false);
-  assert.deepEqual(body.children.filter(child=>child.dataset.itemId).map(child=>child===reply?'agent result':child.dataset.itemId),['start','partial','question','steer','agent result','end']);
+  assert.deepEqual(body.children.filter(child=>child.dataset.itemId).map(child=>child.dataset.itemId),['start','partial','question','steer','end']);
   assert.deepEqual(turn.children.filter(child=>child.dataset.itemId).map(child=>child.dataset.itemId),['ask','final']);
   assert.ok(body.contains(host.querySelector('.async-input-card')));
 });
@@ -187,7 +188,7 @@ test('a completed DSH team stays folded and opens when a new child run starts',(
   assert.equal(summary.getAttribute('aria-expanded'),'false');
 });
 
-test('repeated DSH status reads show one reply per task and keep it on the reporting turn', () => {
+test('DSH completion stays a clickable status in the parent on live updates and history replay', () => {
   const {host,view}=mount(),ledger=new TurnLedger();ledger.merge({id:'t',status:'completed'});
   const call=(id,tool,status,answer)=>({id,type:'mcpToolCall',server:'dsh_subagent',tool,status:'completed',_turnId:'t',
     arguments:{agent_id:'child'},result:{structuredContent:{agent_id:'child',name:'helper',status,answer}}});
@@ -197,8 +198,9 @@ test('repeated DSH status reads show one reply per task and keep it on the repor
   const wrong={...end,id:'wrong',arguments:{agent_id:'other'}};
   view.render(buildTurns([user('u','t','检查'),started,end,{...end,id:'polled'},next,wrong,{...end,id:'end2'},agent('a','t','整理完毕','final_answer')],ledger));
   const work=host.querySelector('.turn-work-body');
-  assert.equal(work.querySelectorAll('.agent-reply').length,2);assert.equal(work.querySelectorAll('.agent-lifecycle-event').length,4);
-  assert.deepEqual(work.querySelectorAll('.agent-reply').map(node=>node.dataset.itemId),['reply:["end","child"]','reply:["end2","child"]']);
+  assert.equal(work.querySelectorAll('.agent-reply').length,0);
+  assert.doesNotMatch(work.textContent,/本次任务已检查/);
+  assert.deepEqual(work.querySelectorAll('.agent-lifecycle-event').map(node=>node.dataset.itemId),['start','end','continue','end2']);
 });
 
 test('whole-turn feedback spans waiting, thinking and streaming and stops on terminal states', () => {
@@ -271,11 +273,16 @@ test('reasoning durations use a real start and tick text without opening its ope
   const ledger=new TurnLedger();ledger.merge({id:'t',status:'inProgress'});
   const reasoning={id:'r',type:'reasoning',_turnId:'t',_complete:false};
   const {host,view}=mount();view.render(buildTurns([user('u','t','x'),reasoning],ledger,{activeTurnId:'t'}));
+  const group=q(host,'.turn-process')[0];
+  assert.doesNotMatch(group.firstElementChild.getAttribute('aria-label'),/秒/);
+  group.firstElementChild.click();
   assert.equal(q(host,'.step-target')[0].textContent,'');
+  group.firstElementChild.click();
   view.render(buildTurns([user('u','t','x'),{...reasoning,_startedAtMs:1000}],ledger,{activeTurnId:'t'}));
-  const group=q(host,'.turn-process')[0];view.tick(4000);
-  assert.equal(q(host,'.step-verb')[0].textContent,'思考中');assert.equal(q(host,'.step-target')[0].textContent,'3 秒');
+  view.tick(4000);
   assert.equal(group.open,false);assert.match(group.querySelector('summary').getAttribute('aria-label'),/3 秒/);
+  group.firstElementChild.click();view.tick(4000);
+  assert.equal(q(host,'.step-verb')[0].textContent,'思考中');assert.equal(q(host,'.step-target')[0].textContent,'3 秒');
 });
 
 test('completed turn collapses intermediate work beneath timing above final answer', () => {
@@ -289,7 +296,10 @@ test('completed turn collapses intermediate work beneath timing above final answ
   const answers = q(host, '.agentMessage').filter(node => !node.classList.contains('process-note'));
   assert.equal(answers.length, 2); assert.equal(answers[1].dataset.itemId, 'f1');
   assert.ok(!process.contains(answers[0]), 'final answer is outside the collapsed process');
-  const work=host.querySelector('.turn-work'); assert.equal(work.open,false); assert.ok(work.contains(answers[0]), 'commentary folds into work'); assert.ok(!work.contains(answers[1]), 'final stays visible'); assert.ok(host.querySelector('.turn').children.indexOf(work)<host.querySelector('.turn').children.indexOf(answers[1])); work.open=true; view.render(buildTurns(items,ledger)); assert.equal(work.open,true,'manual expansion survives rendering');
+  const work=host.querySelector('.turn-work'); assert.equal(work.open,false); assert.ok(work.contains(answers[0]), 'commentary folds into work'); assert.ok(!work.contains(answers[1]), 'final stays visible'); assert.ok(host.querySelector('.turn').children.indexOf(work)<host.querySelector('.turn').children.indexOf(answers[1]));
+  work.firstElementChild.click(); view.render(buildTurns(items,ledger)); assert.equal(work.open,true,'manual expansion survives rendering');
+  assert.equal(process.querySelector('.step'),null,'the closed group keeps only its summary');
+  process.firstElementChild.click();
   assert.equal(q(host, '.step').length, 2, 'reasoning + command are steps');
   assert.equal(answers[1].querySelector('strong').textContent, '整理');
 });
@@ -303,6 +313,7 @@ test('running operations stay collapsed while commentary remains visible', () =>
   assert.match(process.querySelector('summary').getAttribute('aria-label'), /^1 项操作 · 运行中/);
   view.tick(1000 * 1000 + 70000);
   assert.match(process.querySelector('summary').getAttribute('aria-label'), /^1 项操作 · 运行中/);
+  process.firstElementChild.click();
   assert.equal(q(host, '.step')[0].querySelector('.step-state').textContent, '进行中');
 });
 
@@ -312,9 +323,12 @@ test('running operation headers stop their feedback on terminal items and termin
   const {host,view} = mount();
   const render = item => view.render(buildTurns([user('u','live','检查'),item],ledger,{activeTurnId:'live'}));
   render(live);
-  const group = host.querySelector('.turn-process'), row = host.querySelector('.step');
-  assert.equal(group.dataset.running,'true'); assert.equal(row.dataset.running,'true');
+  const group = host.querySelector('.turn-process');
+  assert.equal(group.dataset.running,'true');
   assert.equal(group.open,false);
+  group.firstElementChild.click();
+  const row=group.querySelector('.step');
+  assert.equal(row.dataset.running,'true');
   for (const status of ['completed','failed','interrupted']) {
     render({...live,status});
     assert.equal(host.querySelector('.step'),row);
@@ -323,7 +337,7 @@ test('running operation headers stop their feedback on terminal items and termin
   render(live);
   for (const status of ['completed','failed','interrupted']) {
     ledger.merge({id:'live',status}); view.render(buildTurns([user('u','live','检查'),live],ledger));
-    assert.equal(group.dataset.running,'false'); assert.equal(row.dataset.running,'false','stale running item cannot revive terminal turn feedback');
+    assert.equal(group.dataset.running,'false'); assert.equal(group.querySelector('.step').dataset.running,'false','stale running item cannot revive terminal turn feedback');
   }
 });
 
@@ -450,6 +464,7 @@ test('live edits remain inspectable without showing a premature terminal file su
   const turns = buildTurns([user('u', 'r', 'x'), change('c', 'r', 'C:/proj/a.md', '@@ -0,0 +1 @@\n+hi\n', 'inProgress')], ledger, { activeTurnId: 'r', cwd: 'C:/proj' });
   const { host, view } = mount(); view.render(turns);
   assert.equal(q(host,'.files-card').length,0,'running work has no terminal file summary');
+  host.querySelector('.turn-process-summary').click();
   assert.equal(q(host,'.step-verb')[0].textContent,'编辑');
 });
 
@@ -457,12 +472,13 @@ test('collapsed file steps show real added and removed counts in chat and agent 
  const ledger=new TurnLedger();ledger.merge({id:'stats',status:'inProgress'});
  const item=change('file','stats','C:/proj/a.js','@@ -1 +1,2 @@\n-old\n+new\n+second\n');
  const {host,view}=mount();view.render(buildTurns([user('ask','stats','change'),item],ledger,{activeTurnId:'stats',cwd:'C:/proj'}));
+ host.querySelector('.turn-process-summary').click();
  assert.match(q(host,'.step-change-stats')[0].textContent,/\+2-1/);
  const record=renderActivityRecord(host.ownerDocument,item);assert.match(record.querySelector('.step-change-stats').textContent,/\+2-1/);
  item.changes.push({path:'C:/proj/b.js',kind:'add',diff:'created\n'});
  const render=()=>view.render(buildTurns([user('ask','stats','change'),cmd('before','stats'),item,cmd('after','stats')],ledger,{activeTurnId:'stats',cwd:'C:/proj'}));
  render();
- const group=host.querySelector('.turn-process'); group.open=true;
+ const group=host.querySelector('.turn-process'); group.firstElementChild.click();
  const batch=group.querySelector('.file-batch');assert.equal(batch.open,false);
  assert.equal(batch.querySelector('.files-title').textContent,'已编辑 2 个文件');
  assert.equal(batch.querySelector('.files-stats').textContent,'+3-1');
@@ -478,8 +494,10 @@ test('collapsed file steps show real added and removed counts in chat and agent 
  const fileWithoutDiff=q(group,'.file-step')[0];
  assert.equal(fileWithoutDiff.querySelector('summary'),null);assert.match(fileWithoutDiff.querySelector('.step-change-stats').textContent,/行数未知/);
  assert.match(batch.querySelector('.files-stats').textContent,/已知 \+1-0.*1 个文件行数未知/);
- group.open=false;group.open=true;
- assert.equal(batch.open,false);assert.equal(created.open,false);
+ group.firstElementChild.click();group.firstElementChild.click();
+ const reopenedBatch=group.querySelector('.file-batch');
+ assert.equal(reopenedBatch.open,false);reopenedBatch.firstElementChild.click();
+ assert.equal(reopenedBatch.querySelectorAll('.file-step')[1].open,false);
 });
 
 test('streaming and completed agent text render the same safe Markdown with local file controls', () => {
@@ -532,7 +550,10 @@ test('rendering is keyed: re-render keeps nodes and never uses innerHTML', () =>
   const ledger = new TurnLedger(); ledger.merge({ id: 'k', status: 'completed', durationMs: 1 });
   const items = [user('u', 'k', 'x'), cmd('c', 'k'), agent('a', 'k', 'y', 'final_answer')];
   const { host, view } = mount(); view.render(buildTurns(items, ledger));
+  host.querySelector('.turn-work-summary').click();
+  host.querySelector('.turn-process-summary').click();
   const first = q(host, '.turn')[0]; const step = q(host, '.step')[0];
+  assert.ok(step);
   view.render(buildTurns(items, ledger));
   assert.equal(q(host, '.turn')[0], first); assert.equal(q(host, '.step')[0], step);
   view.clear(); assert.equal(host.children.length, 0);

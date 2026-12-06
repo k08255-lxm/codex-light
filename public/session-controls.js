@@ -26,7 +26,7 @@ function supportsTier(model,tier){
  if(Array.isArray(model?.additionalSpeedTiers))return model.additionalSpeedTiers.some(id=>normalizeTier(id)===tier);
  return tier==='fast'&&!Array.isArray(model?.serviceTiers);
 }
-export function createSessionControls({document, defaults, threadId, model=()=>null, onFastChange, notice, permissionStore}) {
+export function createSessionControls({document, defaults, threadId, model=()=>null, onFastChange, notice, permissionStore, engine=()=>'codex'}) {
  const sessions=new Map();
  // A draft with no choice inherits the engine configuration, using automatic
  // review only when no approval settings were specified.
@@ -35,6 +35,9 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
   if(!sessions.has(id))sessions.set(id,{permission:null,observed:null,observations:0,tier:null,scope:null,pending:null,revision:0,read:0,selection:0,stale:false});
   return sessions.get(id);
  }
+ // A DSH conversation takes its model, speed and permissions from the DSH configuration, so these
+ // Codex controls only describe themselves and never contribute a field to a DSH request.
+ const dsh=id=>engine(id)==='dsh';
  const current=()=>session();
  const chip=document.getElementById('permissions-info'), fast=document.getElementById('fast-toggle');
  const speedOpen=document.getElementById('speed-list-open');
@@ -51,6 +54,7 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
   const speed=speedState();
   return speed.override??(speed.tier==='default'?null:speed.tier);
  }
+ let typed='',typedAt=0;
  const menu=document.createElement('div');menu.className='permission-menu hidden';menu.id='permission-menu';menu.setAttribute('role','menu');
  chip.parentElement.append(menu);chip.setAttribute('aria-haspopup','menu');chip.setAttribute('aria-controls',menu.id);chip.setAttribute('aria-expanded','false');
  const choices=permissionChoices;
@@ -68,21 +72,23 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
  }
  function close(focus=false){menu.classList.add('hidden');chip.setAttribute('aria-expanded','false');if(focus)chip.focus();}
  function render(){
-  const value=current(), config=defaults(), unavailable=threadId()&&permissionStore&&(!value.scope||value.stale);
+  const value=current(), config=defaults(), onDsh=dsh(), unavailable=!onDsh&&threadId()&&permissionStore&&(!value.scope||value.stale);
   const followsConfig=value.permission==='custom';
   const displayMode=followsConfig?approvalMode(config?.approvalPolicy,config?.approvalsReviewer??'user',config?.sandbox==='danger-full-access'):value.permission||(threadId()?value.observed:configuredMode(config));
   const choice=choices.find(([id])=>id===displayMode);
-  const label=value.pending?'正在保存':unavailable?'读取批准方式':displayMode==='custom'?'自定义':choice?.[1]||(followsConfig||!threadId()?'跟随配置':'跟随会话');
+  // A DSH conversation keeps the permission preset it was created with; the service reports it read-only.
+  const label=onDsh?(value.permission==='full'?'DSH · 完全访问':value.permission==='request'?'DSH · 请求批准':'DSH 权限'):value.pending?'正在保存':unavailable?'读取批准方式':displayMode==='custom'?'自定义':choice?.[1]||(followsConfig||!threadId()?'跟随配置':'跟随会话');
   chip.querySelector('.label').textContent=label;
-  chipIcon.replaceChildren(icon(document,unavailable?'shield':choice?.[3]||'shield',{size:15}));
-  chip.title=unavailable?'正在确认此对话保存的批准方式':followsConfig?label+' · 继承 config.toml':value.permission?label+' · 下一条消息生效':threadId()?(displayMode?label+' · 此对话的引擎设置':'沿用此对话的引擎设置，尚无可确认的审批记录'):label+' · 新对话默认值';
-  chip.dataset.warning=String(!unavailable&&displayMode==='full');
+  chip.disabled=onDsh;
+  chipIcon.replaceChildren(icon(document,onDsh?'settings':unavailable?'shield':choice?.[3]||'shield',{size:15}));
+  chip.title=onDsh?'DSH 主引擎使用创建会话时的权限预设，不能在此更改；这里的 Codex 批准方式不会发送':unavailable?'正在确认此对话保存的批准方式':followsConfig?label+' · 继承 config.toml':value.permission?label+' · 下一条消息生效':threadId()?(displayMode?label+' · 此对话的引擎设置':'沿用此对话的引擎设置，尚无可确认的审批记录'):label+' · 新对话默认值';
+  chip.dataset.warning=String(!onDsh&&!unavailable&&displayMode==='full');
   const speed=speedState(value,config);
   const track=document.getElementById('reasoning-track');
   if(track)track.dataset.speed=speed.tier;
   fast.checked=speed.tier==='fast';
-  fast.disabled=!speed.fast;
-  fast.parentElement.classList.toggle('hidden',speed.ultrafast);
+  fast.disabled=onDsh||!speed.fast;
+  fast.parentElement.classList.toggle('hidden',onDsh||speed.ultrafast);
   fast.parentElement.title=fast.title=speed.fast?'Fast 模式'+(fast.checked?'已开启':'已关闭')+(value.tier===null?'（继承）':''):'当前模型不支持 Fast 模式';
   if(speedOpen){
    speedOpen.classList.toggle('hidden',!speed.ultrafast);
@@ -105,16 +111,17 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
   const trigger=document.getElementById('model-trigger');
   if(trigger){
    const badge=document.getElementById('model-trigger-fast');
-   badge.classList.toggle('hidden',speed.tier==='default');
+   badge.classList.toggle('hidden',onDsh||speed.tier==='default');
    badge.dataset.tier=speed.tier;
    const name=document.getElementById('model-trigger-name').textContent, speedLabel=speed.tier==='ultrafast'?'超快模式已开启':speed.tier==='fast'?'Fast 模式已开启':'';
-   trigger.setAttribute('aria-label',['模型与思考强度',name,document.getElementById('reasoning-label').textContent,speedLabel].filter(Boolean).join('，'));
-   trigger.title=[document.getElementById('reasoning-model-name').title||name,speedLabel].filter(Boolean).join(' · ');
+   trigger.setAttribute('aria-label',onDsh?'模型与思考强度跟随 DSH 配置':['模型与思考强度',name,document.getElementById('reasoning-label').textContent,speedLabel].filter(Boolean).join('，'));
+   trigger.title=onDsh?'DSH 主引擎使用其自身配置的模型、思考强度与速度':[document.getElementById('reasoning-model-name').title||name,speedLabel].filter(Boolean).join(' · ');
   }
   for(const button of menu.querySelectorAll('button'))button.setAttribute('aria-checked',String(!unavailable&&button.dataset.value===(value.permission||displayMode)));
   if(!menu.classList.contains('hidden'))positionMenu();
  }
  function choose(mode){
+  if(dsh()){notice('DSH 主引擎使用创建会话时的权限预设，不能在此更改。');return;}
   const id=threadId(), value=current();
   const selection=++value.selection;
   if(id&&permissionStore&&(!value.scope||value.stale&&!value.pending)){
@@ -149,7 +156,23 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
  for(const [id,label,description,glyph] of choices){const button=document.createElement('button');button.type='button';button.dataset.value=id;button.setAttribute('role','menuitemradio');const content=document.createElement('span');content.className='permission-choice-copy';const title=document.createElement('span');title.className='permission-choice-title';title.textContent=label;const detail=document.createElement('small');detail.textContent=description;content.append(title,detail);const check=icon(document,'check',{size:18});check.classList.add('permission-choice-check');button.append(icon(document,glyph,{size:20}),content,check);if(id==='full')button.className='permission-danger';button.addEventListener('click',()=>choose(id));menu.append(button);}
  chip.addEventListener('click',()=>{const open=menu.classList.contains('hidden');menu.classList.toggle('hidden',!open);chip.setAttribute('aria-expanded',String(open));if(open){positionMenu();menu.querySelector('[aria-checked="true"]')?.focus();}});
  document.defaultView.addEventListener('resize',()=>close());document.defaultView.visualViewport?.addEventListener('resize',()=>close());
- menu.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();close(true);}if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){event.preventDefault();const buttons=[...menu.querySelectorAll('button')];const index=buttons.indexOf(document.activeElement);buttons[event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length].focus();}});
+ menu.addEventListener('keydown',event=>{
+  if(event.key==='Escape'){event.preventDefault();close(true);return;}
+  const buttons=[...menu.querySelectorAll('button')];
+  if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){
+   event.preventDefault();
+   const index=buttons.indexOf(document.activeElement);
+   buttons[event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length].focus();
+   return;
+  }
+  // Type-ahead matches the shared select component: a short prefix, restarted after a pause.
+  if(event.key.length===1&&event.key!==' '&&!event.ctrlKey&&!event.metaKey&&!event.altKey){
+   const now=Date.now();typed=(now-typedAt<700?typed:'')+event.key.toLocaleLowerCase();typedAt=now;
+   const index=buttons.indexOf(document.activeElement);
+   const match=buttons.slice(index+1).concat(buttons.slice(0,index+1)).find(button=>button.querySelector('.permission-choice-title')?.textContent.toLocaleLowerCase().startsWith(typed));
+   if(match){event.preventDefault();match.focus();}
+  }
+ });
  document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target)&&!chip.contains(event.target))close();});menu.addEventListener('focusout',event=>{if(!menu.contains(event.relatedTarget)&&event.relatedTarget!==chip)close();});
  function chooseTier(tier){
   if(tier!=='default'&&!supportsTier(model(),tier))return;
@@ -162,6 +185,7 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
   button.addEventListener('click',()=>chooseTier(button.dataset.tier));
  }
  function snapshot(id=threadId(),config=defaults()){
+  if(dsh(id))return {permission:null,serviceTier:null};
   const value=id?session(id):session(draftKey);
   if(id&&permissionStore&&!value.scope)throw new Error('正在读取对话批准方式，请稍后再试。');
   const permission=permissionForMode(value.permission,config)??(!id&&defaultAuto(config)?{approvalsReviewer:'auto_review'}:null);
@@ -184,7 +208,18 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
   }
   value.scope=stored.scope;value.permission=stored.mode;
  }
- async function load(id){
+ async function load(id,knownEngine){
+  // A DSH conversation has no Codex approval record to read or reconcile.
+  if((knownEngine??engine(id))==='dsh'){
+   // Read-only: the service reports the preset chosen when the DSH conversation was created.
+   const value=session(id);value.stale=false;
+   if(permissionStore){
+    try{const stored=await permissionStore({threadId:id});if(sessions.get(id)===value&&typeof stored?.scope==='string'&&choices.some(([mode])=>mode===stored.mode))value.permission=stored.mode;}
+    catch{/* An unreadable preset only means the chip keeps its neutral label. */}
+   }
+   if(id===threadId())render();
+   return;
+  }
   if(!permissionStore)return;
   const value=session(id), revision=value.revision, observations=value.observations, read=++value.read;
   value.stale=true;
@@ -202,11 +237,12 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
    throw error;
   }finally{if(latest()){value.stale=false;if(id===threadId())render();}}
  }
- function adopt(id){
+ function adopt(id,createdEngine){
   const draft=sessions.get(draftKey);if(draft)sessions.set(id,{...draft});
   sessions.delete(draftKey);
   // Explicit choices receive their account scope in thread/start. Inherited
   // drafts have no stored override but still need that scope for later sends.
+  if(createdEngine==='dsh'){if(permissionStore)void load(id);render();return;}
   if(!draft?.permission&&permissionStore)void load(id).catch(error=>notice('未能读取对话批准方式：'+error.message,true));
   render();
  }
@@ -227,6 +263,7 @@ export function createSessionControls({document, defaults, threadId, model=()=>n
   await load(id);
  }
  function confirmedSnapshot(id=threadId(),config=defaults()){
+  if(dsh(id))return {permission:null,serviceTier:null};
   if(id&&session(id).pending)throw new Error('正在保存对话批准方式，请稍后再发送。');
   if(id&&session(id).stale)throw new Error('正在同步此对话的批准方式，请稍后再发送。');
   return snapshot(id,config);

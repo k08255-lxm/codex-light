@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDocument } from './mini-dom.mjs';
-import { mountDshConnection, describeConnection, describeCallbackStatus } from '../public/ui/dsh-connection-view.js';
+import { mountDshConnection, describeConnection, describeCallbackStatus, describePermissionScope, describeDefaultConnection, SUBAGENT_PERMISSIONS } from '../public/ui/dsh-connection-view.js';
 
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 0)); };
 const status = (over = {}) => ({ bundled: { available: true, version: '0.8.0-light.1', dependenciesReady: true }, dsh: { installed: true, executablePath: 'C:/Apps/DeepSeek Harness/DeepSeek Harness.exe' }, registration: { state: 'none', serverName: 'dsh_subagent' }, runtime: { state: null }, canConnect: true, error: null, ...over });
@@ -9,12 +9,112 @@ const bundled = runtime => status({ registration: { state: 'bundled', serverName
 const fail = (code, message, outcome = 'notExecuted') => Object.assign(new Error(message), { code, outcome });
 
 function harness(responses, opts = {}) {
-  const document = createDocument(); const host = document.createElement('div'); const calls = []; let changes = 0;
-  const api = async (path, body) => { calls.push([path, structuredClone(body)]); const next = responses.shift(); if (!next) throw new Error('unexpected call ' + path); if (next instanceof Error) throw next; return next; };
+  const document = createDocument(); const host = document.createElement('div'); const calls = [], permissionCalls = [], reviewerCalls = []; let changes = 0;
+  const permissions = [...(opts.permissions || [])];
+  const reviewers = [...(opts.reviewers || [])];
+  const api = async (path, body) => {
+    if (path === '/api/dsh/connection/reviewerStatus' || path === '/api/dsh/connection/saveReviewer') {
+      reviewerCalls.push([path, structuredClone(body)]);
+      const next = reviewers.shift();
+      if (next instanceof Error) throw next;
+      return next ?? {available:false,error:'此环境未开放审批设置'};
+    }
+    // The default permission has its own endpoints; they are answered from their own queue so the
+    // connection flow assertions below keep describing the connection flow only.
+    if (path === '/api/dsh/connection/permissionStatus' || path === '/api/dsh/connection/savePermission') {
+      permissionCalls.push([path, structuredClone(body)]);
+      const next = permissions.shift();
+      if (next instanceof Error) throw next;
+      return next ?? { available: false, error: '当前环境没有可设置的子代理权限。' };
+    }
+    calls.push([path, structuredClone(body)]);
+    const next = responses.shift(); if (!next) throw new Error('unexpected call ' + path); if (next instanceof Error) throw next; return next;
+  };
   const view = mountDshConnection(host, { api, wait: async () => {}, followUps: 2, onChange: () => changes++, ...opts });
   const byText = text => host.querySelectorAll('button').find(b => b.textContent === text);
-  return { host, view, calls, byText, changes: () => changes, paths: () => calls.map(([path]) => path) };
+  return { host, view, calls, permissionCalls: () => permissionCalls, reviewerCalls, byText, changes: () => changes, paths: () => calls.map(([path]) => path) };
 }
+
+const reviewStatus=reviewer=>({available:true,reviewer});
+const reviewerCard=h=>h.host.querySelector('.dsh-default-reviewer');
+const choose=(select,value)=>{select.value=value;select.dispatch('change');};
+
+test('the four approval modes round-trip independently of the running-model and permission settings',async()=>{
+  const catalog=[{provider:'a',model:'same',providerName:'Shared',name:'One'},{provider:'b',model:'same',providerName:'Shared',name:'Two'}];
+  const selections=[{mode:'current-model'},{mode:'guardian'},{mode:'selected-model',provider:'b',model:'same'},{mode:'human'}];
+  const h=harness([status({modelDefaults:{available:true,selection:null,models:catalog}})],{reviewers:[{mode:'human'},...selections].map(reviewStatus)});
+  h.view.activate();await settle();
+  assert.deepEqual(h.reviewerCalls,[['/api/dsh/connection/reviewerStatus',{}]]);
+  assert.deepEqual(reviewerCard(h).querySelector('select').querySelectorAll('option').map(o=>o.value),['human','current-model','guardian','selected-model']);
+  assert.equal(reviewerCard(h).querySelector('select').value,'human');
+  for (const [index,expected] of selections.entries()) {
+    const card=reviewerCard(h),[mode,models]=card.querySelectorAll('select');
+    choose(mode,expected.mode);
+    if(expected.mode==='selected-model'){
+      const groups=models.querySelectorAll('optgroup');assert.deepEqual(groups.map(g=>g.label),['Shared（a）','Shared（b）']);
+      choose(models,groups[1].querySelector('option').value);
+    }
+    assert.equal(h.byText('保存审批方式').disabled,false);card.querySelector('form').dispatch('submit');await settle();
+    assert.deepEqual(h.reviewerCalls[index+1],['/api/dsh/connection/saveReviewer',{reviewer:expected}]);
+    assert.equal(reviewerCard(h).querySelector('select').value,expected.mode);assert.match(reviewerCard(h).textContent,/已保存/);
+    assert.equal(h.byText('保存审批方式').disabled,true);
+  }
+  assert.deepEqual(h.paths(),['/api/dsh/connection/status']);
+  assert.deepEqual(h.permissionCalls(),[['/api/dsh/connection/permissionStatus',{}]]);
+});
+
+test('saved models outside the review catalog are preserved; manual entry validates both labels before saving',async()=>{
+  const old={mode:'selected-model',provider:'custom',model:'model/old'};
+  const next={mode:'selected-model',provider:'next',model:'new/model'};
+  const h=harness([status({modelDefaults:{available:true,models:[],selection:null}})],{reviewers:[reviewStatus(old),reviewStatus(next)]});
+  h.view.activate();await settle();
+  const card=reviewerCard(h),models=card.querySelectorAll('select')[1], [provider,id]=card.querySelectorAll('input');
+  assert.match(models.querySelector('optgroup').textContent,/model\/old.*已保存/);
+  choose(models,'');provider.value='next';provider.dispatch('input');id.value='https://key.invalid';id.dispatch('input');
+  assert.equal(h.byText('保存审批方式').disabled,true);card.querySelector('form').dispatch('submit');
+  assert.equal(h.reviewerCalls.length,1);
+  id.value='new/model';id.dispatch('input');card.querySelector('form').dispatch('submit');await settle();
+  assert.deepEqual(h.reviewerCalls[1],['/api/dsh/connection/saveReviewer',{reviewer:next}]);
+});
+
+test('WSL review setting discards a late read from another environment and saves only to the visible one',async()=>{
+  let release;const pending=new Promise(resolve=>{release=resolve;});
+  const h=harness([{selectionRequired:true},status(),status()],{runtimeTarget:()=> 'wsl',reviewers:[pending,reviewStatus({mode:'current-model'}),reviewStatus({mode:'guardian'})]});
+  const environment=()=>h.host.querySelector('[aria-label="DSH 所在环境"]');
+  h.view.activate();await settle();assert.deepEqual(h.reviewerCalls,[]);
+  choose(environment(),'windows');await settle();choose(environment(),'native-wsl');await settle();
+  release(reviewStatus({mode:'human'}));await settle();
+  assert.deepEqual(h.reviewerCalls,[['/api/dsh/connection/reviewerStatus',{mode:'windows'}],['/api/dsh/connection/reviewerStatus',{mode:'native-wsl'}]]);
+  const card=reviewerCard(h);assert.equal(card.querySelector('select').value,'current-model');
+  choose(card.querySelector('select'),'guardian');card.querySelector('form').dispatch('submit');await settle();
+  assert.deepEqual(h.reviewerCalls[2],['/api/dsh/connection/saveReviewer',{mode:'native-wsl',reviewer:{mode:'guardian'}}]);
+});
+
+test('a reviewer save that finishes after reopening cannot replace the newly read setting',async()=>{
+  let complete;const saving=new Promise(resolve=>{complete=resolve;});
+  const h=harness([status(),status()],{reviewers:[reviewStatus({mode:'human'}),saving,reviewStatus({mode:'current-model'})]});
+  h.view.activate();await settle();
+  const card=reviewerCard(h);choose(card.querySelector('select'),'guardian');card.querySelector('form').dispatch('submit');
+  h.view.deactivate();h.view.activate();await settle();
+  assert.equal(reviewerCard(h).querySelector('select').value,'current-model');
+  complete(reviewStatus({mode:'guardian'}));await settle();
+  assert.equal(reviewerCard(h).querySelector('select').value,'current-model');assert.doesNotMatch(reviewerCard(h).textContent,/已保存，下次审批/);
+  assert.deepEqual(h.reviewerCalls.map(c=>c[0]),['/api/dsh/connection/reviewerStatus','/api/dsh/connection/saveReviewer','/api/dsh/connection/reviewerStatus']);
+});
+
+test('late model catalog populates the reviewer picker while preserving a pending manually entered model',async()=>{
+  let finish;const delayed=new Promise(resolve=>{finish=resolve;});
+  const h=harness([status({modelStatusAvailable:true}),delayed],{reviewers:[reviewStatus({mode:'human'})]});
+  h.view.activate();await settle();
+  const card=reviewerCard(h);choose(card.querySelector('select'),'selected-model');
+  const [provider,model]=card.querySelectorAll('input');
+  provider.value='custom';provider.dispatch('input');model.value='unlisted';model.dispatch('input');
+  finish({available:true,selection:null,models:[{provider:'p',model:'from-catalog',name:'Loaded asynchronously'}]});await settle();
+  const updated=reviewerCard(h),[mode,picker]=updated.querySelectorAll('select');
+  assert.match(picker.textContent,/Loaded asynchronously/);assert.equal(mode.value,'selected-model');
+  assert.deepEqual(updated.querySelectorAll('input').map(i=>i.value),['custom','unlisted']);
+  assert.equal(h.byText('保存审批方式').disabled,false);assert.equal(h.reviewerCalls.length,1);
+});
 
 test('the optional default model editor saves, confirms, clears and stays available without an installed DSH',async()=>{
   const selected={model:'vendor/fast',provider:'custom'};
@@ -308,4 +408,227 @@ test('leaving or changing WSL mode drops late probe results; disabled registrati
  assert.match(h.host.textContent,/已配置 · 已禁用/);
  assert.doesNotMatch(h.host.textContent,/连接测试通过/);
  assert.equal(h.paths().at(-1),'/api/dsh/connection/status');
+});
+
+/* ---------- Subagent default permission ---------- */
+
+test('the default permission states the real scope, the precedence rules and the three levels',async()=>{
+  const h=harness([status({registration:{state:'bundled',serverName:'dsh_subagent'}})],{permissions:[{available:true,permission:'workspace-write',scope:'bundled-only'}]});
+  h.view.activate();await settle();
+  const panel=h.host.querySelector('.dsh-default-permission');
+  assert.ok(panel);
+  assert.deepEqual(h.permissionCalls(),[['/api/dsh/connection/permissionStatus',{}]]);
+  assert.match(panel.textContent,/子代理默认权限/);
+  assert.match(panel.textContent,/此设置仅用于码舱随包桥/);
+  assert.match(panel.textContent,/新建子代理且任务未指定权限时使用/);
+  assert.match(panel.textContent,/单次任务里显式选择的权限优先/);
+  assert.match(panel.textContent,/不会改动任何已有任务/);
+  assert.match(panel.textContent,/无需重启/);
+  assert.match(panel.textContent,/完全访问：无需批准，可访问沙箱外文件和网络/);
+  assert.match(panel.textContent,/只读：只能读取，不能修改工作区/);
+  assert.match(panel.textContent,/工作区可写：可读写工作区内的文件/);
+  assert.match(panel.textContent,/仅本机可管理/);
+  const select=panel.querySelector('select');
+  assert.equal(select.value,'workspace-write');
+  assert.deepEqual(select.querySelectorAll('option').map(option=>option.textContent),['只读','工作区可写','完全访问']);
+  assert.equal(h.byText('保存默认权限').disabled,true);
+  assert.equal(panel.querySelectorAll('input').length,0);
+});
+
+test('an external scope states that the setting applies to that external bridge',async()=>{
+  const h=harness([status({registration:{state:'external',serverName:'dsh_subagent'},runtime:{state:'connected'},canConnect:false})],{permissions:[{available:true,permission:'read-only',scope:'external'}]});
+  h.view.activate();await settle();
+  assert.match(h.host.querySelector('.dsh-default-permission').textContent,/此设置对该外部桥生效/);
+});
+
+test('the registration scope is used when the permission status does not report one',()=>{
+  assert.equal(describePermissionScope({scope:'bundled-only'}),'此设置仅用于码舱随包桥。');
+  assert.equal(describePermissionScope({scope:'external'}),'此设置对该外部桥生效。');
+  assert.equal(describePermissionScope({registration:{state:'bundled',scope:'bundled-only'}}),'此设置仅用于码舱随包桥。');
+  assert.equal(describePermissionScope({registration:{state:'external',scope:'external'}}),'此设置对该外部桥生效。');
+  assert.equal(describePermissionScope({registration:{state:'bundled'}}),'此设置仅用于码舱随包桥。');
+  assert.equal(describePermissionScope({registration:{state:'none'}}),'此设置用于当前 DSH 桥。');
+  assert.equal(describePermissionScope(),'此设置用于当前 DSH 桥。');
+  assert.deepEqual(SUBAGENT_PERMISSIONS.map(level=>level.id),['read-only','workspace-write','danger-full-access']);
+});
+
+test('saving sends only the chosen level and the selected environment, then reports the stored answer',async()=>{
+  const h=harness([status()],{permissions:[{available:true,permission:'workspace-write'},{available:true,permission:'read-only'}]});
+  h.view.activate();await settle();
+  const panel=h.host.querySelector('.dsh-default-permission');
+  const select=panel.querySelector('select');
+  select.value='danger-full-access';select.dispatch('change');
+  assert.equal(h.byText('保存默认权限').disabled,false);
+  panel.querySelector('form').dispatch('submit');await settle();
+  assert.deepEqual(h.permissionCalls()[1],['/api/dsh/connection/savePermission',{permission:'danger-full-access'}]);
+  const saved=h.host.querySelector('.dsh-default-permission');
+  assert.match(saved.textContent,/已保存，下次新建子代理时生效/);
+  assert.equal(saved.querySelector('select').value,'read-only');
+  assert.equal(h.byText('保存默认权限').disabled,true);
+  assert.equal(h.permissionCalls().filter(([path])=>path.endsWith('/savePermission')).length,1);
+});
+
+test('an unavailable status shows the readable reason and offers no control',async()=>{
+  const h=harness([status()],{permissions:[{available:false,error:'当前桥不支持设置默认权限。'}]});
+  h.view.activate();await settle();
+  const panel=h.host.querySelector('.dsh-default-permission');
+  assert.match(panel.textContent,/当前桥不支持设置默认权限/);
+  assert.equal(panel.querySelector('select'),null);
+  assert.equal(h.byText('保存默认权限'),undefined);
+});
+
+test('a failed read never claims a value and a failed save never claims success',async()=>{
+  const failed=harness([status()],{permissions:[new Error('读取失败')]});
+  failed.view.activate();await settle();
+  const readPanel=failed.host.querySelector('.dsh-default-permission');
+  assert.match(readPanel.textContent,/读取失败/);
+  assert.equal(readPanel.querySelector('select'),null);
+  const h=harness([status()],{permissions:[{available:true,permission:'workspace-write'},Object.assign(new Error('写入失败'),{code:'DSH_PERMISSION_WRITE_FAILED'})]});
+  h.view.activate();await settle();
+  const panel=h.host.querySelector('.dsh-default-permission');
+  panel.querySelector('select').value='read-only';panel.querySelector('select').dispatch('change');
+  panel.querySelector('form').dispatch('submit');await settle();
+  const after=h.host.querySelector('.dsh-default-permission');
+  assert.equal(h.permissionCalls().filter(([path])=>path.endsWith('/savePermission')).length,1,'a failed save is never retried');
+  assert.match(after.textContent,/写入失败/);
+  assert.doesNotMatch(after.textContent,/已保存/);
+  assert.equal(after.querySelector('select').value,'workspace-write');
+  assert.equal(h.byText('保存默认权限').disabled,true);
+});
+
+test('an unknown stored level stays visible and cannot be saved until a known level is chosen',async()=>{
+  const h=harness([status()],{permissions:[{available:true,permission:'legacy-mode'}]});
+  h.view.activate();await settle();
+  const panel=h.host.querySelector('.dsh-default-permission');
+  const select=panel.querySelector('select');
+  assert.equal(select.value,'legacy-mode');
+  assert.match(select.querySelectorAll('option').at(-1).textContent,/legacy-mode（当前设置）/);
+  assert.equal(h.byText('保存默认权限').disabled,true);
+  select.value='read-only';select.dispatch('change');
+  assert.equal(h.byText('保存默认权限').disabled,false);
+});
+
+test('switching the environment re-reads the permission for that environment and drops late answers',async()=>{
+  let finishFirst;
+  const h=harness([{selectionRequired:true},status(),status()],{runtimeTarget:()=> 'wsl',permissions:[new Promise(resolve=>{finishFirst=resolve;}),{available:true,permission:'read-only',scope:'external'}]});
+  await h.view.activate();
+  const changeMode=value=>{const picker=h.host.querySelector('[aria-label="DSH 所在环境"]');picker.value=value;picker.dispatch('change');};
+  changeMode('native-wsl');await settle();
+  assert.deepEqual(h.permissionCalls().at(-1),['/api/dsh/connection/permissionStatus',{mode:'native-wsl'}]);
+  changeMode('windows');await settle();
+  assert.deepEqual(h.permissionCalls().at(-1),['/api/dsh/connection/permissionStatus',{mode:'windows'}]);
+  assert.equal(h.host.querySelector('.dsh-default-permission').querySelector('select').value,'read-only');
+  finishFirst({available:true,permission:'danger-full-access'});await settle();
+  const panel=h.host.querySelector('.dsh-default-permission');
+  assert.equal(panel.querySelector('select').value,'read-only');
+  assert.match(panel.textContent,/此设置对该外部桥生效/);
+});
+
+test('a permission save in flight keeps the recheck and the connect action disabled',async()=>{
+  let finish;
+  const h=harness([status()],{permissions:[{available:true,permission:'workspace-write'},new Promise(resolve=>{finish=resolve;})]});
+  h.view.activate();await settle();
+  const panel=h.host.querySelector('.dsh-default-permission');
+  panel.querySelector('select').value='read-only';panel.querySelector('select').dispatch('change');
+  panel.querySelector('form').dispatch('submit');await settle();
+  assert.equal(h.host.querySelector('[aria-label="重新检查连接"]').disabled,true);
+  assert.equal(h.byText('连接 DSH').disabled,true);
+  finish({available:true,permission:'read-only'});await settle();
+  assert.equal(h.host.querySelector('[aria-label="重新检查连接"]').disabled,false);
+  assert.equal(h.byText('连接 DSH').disabled,false);
+});
+
+test('the permission save never shares state with the default model editor',async()=>{
+  const models=[{model:'vendor/fast',provider:'custom',name:'Fast',providerName:'Shared'}];
+  const h=harness([status({modelDefaults:{available:true,selection:null,models}})],{permissions:[{available:true,permission:'workspace-write'},{available:true,permission:'read-only'}]});
+  h.view.activate();await settle();
+  const modelValue=h.host.querySelector('.dsh-default-model').querySelector('select').value;
+  const modelDisabled=h.byText('保存默认模型').disabled;
+  const panel=h.host.querySelector('.dsh-default-permission');
+  panel.querySelector('select').value='read-only';panel.querySelector('select').dispatch('change');
+  panel.querySelector('form').dispatch('submit');await settle();
+  assert.equal(h.paths().includes('/api/dsh/connection/saveModel'),false);
+  assert.equal(h.host.querySelectorAll('.dsh-default-model').length,1);
+  assert.equal(h.host.querySelectorAll('.dsh-default-permission').length,1);
+  assert.equal(h.host.querySelector('.dsh-default-model').querySelector('select').value,modelValue);
+  assert.equal(h.byText('保存默认模型').disabled,modelDisabled);
+});
+
+test('the permission setting adds no dependency, no dialog and no extra element type',async()=>{
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../public/ui/dsh-connection-view.js', import.meta.url), 'utf8');
+  assert.deepEqual([...source.matchAll(/^import .*$/gm)].map(match=>match[0]),["import { el } from './format.js';","import { icon, refreshButton } from '../icons.js';"]);
+  assert.doesNotMatch(source,/\bconfirm\(|alert\(|showModal|<dialog/);
+  const h=harness([status()],{permissions:[{available:true,permission:'read-only'}]});
+  h.view.activate();await settle();
+  assert.equal(h.host.querySelectorAll('dialog').length,0);
+  assert.equal(h.host.querySelectorAll('input').length,0);
+});
+
+test('reopening the section re-reads the stored permission instead of keeping the local answer',async()=>{
+  const h=harness([status(),status()],{permissions:[{available:true,permission:'workspace-write'},{available:true,permission:'read-only'},{available:true,permission:'danger-full-access'}]});
+  h.view.activate();await settle();
+  const panel=h.host.querySelector('.dsh-default-permission');
+  panel.querySelector('select').value='read-only';panel.querySelector('select').dispatch('change');
+  panel.querySelector('form').dispatch('submit');await settle();
+  assert.equal(h.host.querySelector('.dsh-default-permission').querySelector('select').value,'read-only');
+  h.view.deactivate();await h.view.activate();await settle();
+  assert.deepEqual(h.permissionCalls().at(-1),['/api/dsh/connection/permissionStatus',{}]);
+  assert.equal(h.host.querySelector('.dsh-default-permission').querySelector('select').value,'danger-full-access');
+});
+
+test('the permission select points at its own rules text',async()=>{
+  const h=harness([status()],{permissions:[{available:true,permission:'read-only'}]});
+  h.view.activate();await settle();
+  const panel=h.host.querySelector('.dsh-default-permission');
+  const described=panel.querySelector('select').getAttribute('aria-describedby');
+  assert.equal(described,'dsh-permission-rules');
+  assert.match(panel.querySelector('#'+described).textContent,/单次任务里显式选择的权限优先/);
+});
+
+test('a blocked default connection shows the backend message and a normal one adds no placeholder',async()=>{
+  for(const [state,message] of [
+    ['activeTasks','旧桥仍有任务在运行，任务结束后会自动迁移。'],
+    ['sourceBusy','旧桥正在写入，稍后会重新检查。'],
+    ['sourceChanged','迁移期间原配置或历史发生变化，稍后会重新检查。'],
+    ['migrationUnavailable','暂时无法核实旧桥历史，稍后会重新检查。'],
+    ['historyConflict','检测到独立的桥接历史，已保留两个数据库及原注册。'],
+    ['settingsConflict','两套桥接设置存在冲突，已保留原注册。'],
+    ['unsupportedHistory','旧桥数据库格式无法自动迁移，已保留原注册。'],
+    ['unavailable','内置 DSH 桥暂未就绪，稍后会重新检查。'],
+    ['overridden','写入后未能确认新注册生效，稍后会重新读取 Codex 配置。'],
+  ]){
+    const h=harness([status({defaultConnection:{state,message}})]);
+    h.view.activate();await settle();
+    const note=h.host.querySelector('.dshconn-default-note');
+    assert.ok(note,state+' must be shown');
+    assert.equal(note.textContent,message,'the backend message is shown verbatim');
+    assert.equal(note.parentElement.className,'dshcfg-activation','the note stays inside the single status region');
+  }
+  for(const state of ['pending','bundled','reloadPending','disabled','external','readOnly','missingHost']){
+    const h=harness([status({defaultConnection:{state,message:'不应显示的说明。'}})]);
+    h.view.activate();await settle();
+    assert.equal(h.host.querySelector('.dshconn-default-note'),null,state+' must not reserve space');
+    assert.doesNotMatch(h.host.textContent,/不应显示的说明/);
+  }
+  const absent=harness([status()]);
+  absent.view.activate();await settle();
+  assert.equal(absent.host.querySelector('.dshconn-default-note'),null);
+});
+
+test('the default connection note also appears before an environment is chosen',async()=>{
+  const h=harness([{selectionRequired:true,canConnect:false,defaultConnection:{state:'activeTasks',message:'旧桥仍有任务在运行，任务结束后会自动迁移。'}}]);
+  h.view.activate();await settle();
+  assert.equal(h.host.querySelector('.dshconn-default-note').textContent,'旧桥仍有任务在运行，任务结束后会自动迁移。');
+});
+
+test('an unknown, malformed or empty default connection never invents a message',()=>{
+  assert.equal(describeDefaultConnection(null),'');
+  assert.equal(describeDefaultConnection({}),'');
+  assert.equal(describeDefaultConnection({defaultConnection:null}),'');
+  assert.equal(describeDefaultConnection({defaultConnection:'activeTasks'}),'');
+  assert.equal(describeDefaultConnection({defaultConnection:{state:'futureState',message:'未来状态'}}),'');
+  assert.equal(describeDefaultConnection({defaultConnection:{state:'activeTasks'}}),'');
+  assert.equal(describeDefaultConnection({defaultConnection:{state:'activeTasks',message:'   '}}),'');
+  assert.equal(describeDefaultConnection({defaultConnection:{state:'activeTasks',message:'旧桥仍有任务在运行。',mode:'native-wsl'}}),'旧桥仍有任务在运行。');
 });

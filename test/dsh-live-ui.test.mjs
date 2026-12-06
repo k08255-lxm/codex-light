@@ -88,6 +88,27 @@ test('a DSH event appended below keeps the open detail nodes and returns focus t
   assert.equal(h.document.activeElement.dataset.agentId,'agent-2');assert.equal(h.view.isAgentDetailOpen(),false);
 });
 
+test('follow-ups retain their own assignment and render one final answer per DSH turn',()=>{
+ const text='同一份总结',events=[];
+ for(const turn of [1,2]){
+  const base=turn*10;
+  events.push({seq:base,taskTurn:turn,type:'task/start',taskStatus:'running'},
+   {seq:base+1,taskTurn:turn,type:'user/message',text:'再核实一遍'},
+   {seq:base+2,taskTurn:turn,type:'assistant/message',text},
+   {seq:base+3,taskTurn:turn,type:'assistant/final',message_event_id:String(base+2),text,taskStatus:'completed'});
+ }
+ const h=harness({tasks:[task({status:'completed',answer:text})],snapshot:liveSnapshot({selectedAgentId:'agent-1',selected:{events,final_text:text}}),state:{connected:false}});
+ h.view.openAgent('agent-1','dsh');
+ const sections=h.$('dsh-tasks').querySelectorAll('.agent-run');
+ assert.equal(sections.length,2);
+ for(const [i,section] of sections.entries()){
+  assert.equal(section.dataset.taskTurn,String(i+1));
+  assert.ok(visibleText(section).includes('再核实一遍'));
+  assert.equal(visibleText(section).split(text).length-1,1);
+  assert.ok(visibleText(section).includes('子代理最终答复'));
+ }
+});
+
 test('a failed status read is shown as a read error without creating tasks or using a model', async () => {
   const h = harness({ tasks: [task()], api: async () => { throw new Error('offline'); } });
   await h.view.readDshTask('agent-1', 'status');

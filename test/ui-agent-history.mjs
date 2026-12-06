@@ -13,7 +13,7 @@ try{
  const errors=[];page.on('pageerror',error=>errors.push(error.message));
  await page.goto(app.url);
  await page.evaluate(async()=>{
-  const [{createAgentInspector},{DshLiveMonitor}]=await Promise.all([import('/ui/agent-inspector.js'),import('/dsh-live.js')]);
+  const [{createAgentInspector},{DshLiveMonitor},{mergeDshEvents}]=await Promise.all([import('/ui/agent-inspector.js'),import('/dsh-live.js'),import('/dsh.js')]);
   const el=(tag,cls,text)=>{const node=document.createElement(tag);node.className=cls||'';if(text)node.textContent=text;return node;};
   const container=el('aside','inspector-body');container.id='fixture-scroller';
   Object.assign(container.style,{position:'fixed',top:'24px',left:'24px',width:'620px',height:'500px',overflow:'auto',background:'white',zIndex:'5000'});
@@ -35,7 +35,11 @@ try{
    inspection.render();inspection.open(id,'native');
   };
   const calls=[];window.fixtureHistoryCalls=calls;
-  const tasks={values:()=>[{threadId:'parent',agentId:'delegated',name:'DSH example',status:'completed'}]};
+  const detailReads=[];
+  const tasks={values:()=>[{threadId:'parent',agentId:'delegated',name:'DSH example',status:'completed'}],
+   // The bridge verified this edit from the subagent's own successful result; arguments alone never count.
+   editChangesByCall:()=>new Map([['edit-1',[{path:'public/example.css',kind:{type:'update'},diffFormat:'fragment',lineStats:{added:1,removed:1},
+     diff:'已应用的编辑片段（无完整文件行号）\n'+Array.from({length:120},(_,n)=>' context line '+n).join('\n')+'\n-margin: 0\n+margin: 4px'}]]])};
   const dsh=new DshLiveMonitor({historyPaging:true,onChange:()=>inspection?.render(),api:async(route,input)=>{
    if(input.kind==='status')return {result:{agent_id:'delegated',status:'completed'}};
    if(input.kind==='history'){
@@ -67,11 +71,14 @@ try{
    const start=params.cursor?Number(params.cursor):0;
    return {data:[...source].reverse().slice(start,start+params.limit),nextCursor:start+params.limit<source.length?String(start+params.limit):null};
   },readDshTask:async()=>{},readToolDetail:async(parent,agent,event,results)=>{
-    if(event===96&&results.includes(97))return {name:'edit',arguments:{file_path:'public/example.css',old_string:'margin: 0',new_string:'margin: 4px'},status:'completed',output:'Edit applied',resultId:97};
+    detailReads.push({parent,agent,event,results});
+    if(event===96)return {name:'edit',arguments:{file_path:'public/example.css',old_string:'margin: 0',new_string:'margin: 4px'},status:'completed',output:'Edit applied',resultId:results[0]};
     if(parent!=='parent'||agent!=='delegated'||event!==91||results.join(',')!=='94')throw Error('unexpected detail query');
     return {name:'read',arguments:{file_path:'src/example.js',offset:12},status:'completed',output:'Loaded from the DSH tool result',resultId:94};
   },el});
   window.fixtureHistory=inspection;
+  window.pushDshEvent=(...events)=>{const agent=dsh.agents.get('delegated');agent.events=mergeDshEvents(agent.events,events,{limit:Infinity});inspection.render();};
+  window.fixtureDetailReads=()=>detailReads;
   dsh.setContext({threadId:'parent',serverInstance:'fixture',connected:true,visible:true});
   inspection.render();
  });
@@ -84,7 +91,8 @@ try{
  await panel.getByText('Two-task previous output',{exact:true}).waitFor();
  const group=panel.locator('.agent-operation-summary').first();
  if(await group.evaluate(n=>n.parentElement.open))await group.click();
- assert.equal(await group.getAttribute('aria-label'),'1 项操作');
+ assert.equal(await group.getAttribute('aria-label'),'1 项操作，已运行 old task command');
+ assert.equal(await group.locator('.agent-operation-latest').getAttribute('data-caption'),'已运行 old task command');
  const native=await group.evaluate(summary=>{
   const [before,after]=summary.closest('.agent-run').querySelectorAll('.agent-markdown p');
   getSelection().setBaseAndExtent(before.firstChild,0,after.firstChild,after.firstChild.length);
@@ -126,11 +134,32 @@ try{
  assert.equal(await operations.count(),3);
  assert.match(await operations.nth(0).textContent(),/已读取.*src\/example\.js/);
  assert.match(await operations.nth(1).textContent(),/git status.*失败/);
+ // The bridge-verified change record is what makes an edit a file row with counts.
+ assert.match(await operations.nth(2).textContent(),/已编辑.*example\.css/);
+ assert.match(await operations.nth(2).locator('.step-change-stats').textContent(),/\+1-1/);
+ assert.equal(await operations.nth(1).locator('.step-change-stats').count(),0,'a failed call counts no file');
+ // First expansion shows what the row already knows before the detail read resolves.
  await operations.nth(0).locator('summary').click();
+ assert.match(await operations.nth(0).textContent(),/src\/example\.js/);
  await operations.nth(0).getByText('Loaded from the DSH tool result',{exact:true}).waitFor();
  assert.match(await operations.nth(0).textContent(),/offset.*12/s);
+ assert.doesNotMatch(await operations.nth(0).textContent(),/正在读取工具详情/);
  await operations.nth(2).locator('summary').click();
- await operations.nth(2).getByText(/修改前[\s\S]*margin: 0[\s\S]*修改后[\s\S]*margin: 4px/).last().waitFor();
+ await operations.nth(2).locator('.diff-view').waitFor();
+ assert.match(await operations.nth(2).locator('.diff-view').textContent(),/-margin: 0/);
+ assert.match(await operations.nth(2).locator('.diff-view').textContent(),/\+margin: 4px/);
+ // A later result for the same edit and a new operation arrive while both records are expanded.
+ await operations.nth(0).locator('summary').focus();
+ const kept=await operations.nth(2).locator('.diff-view').evaluate(node=>{node.scrollTop=80;return node.scrollTop;});
+ await page.evaluate(()=>window.pushDshEvent({event_id:174,seq:174,taskTurn:2,type:'tool/result',summary:{callId:'edit-1',status:'completed'}},{event_id:172,seq:172,taskTurn:3,type:'tool/call',summary:{name:'pwsh',command:'npm test',callId:'later'}},{event_id:173,seq:173,taskTurn:3,type:'tool/result',summary:{callId:'later',status:'completed'}}));
+ assert.ok(await operations.nth(0).evaluate(n=>n.open));
+ assert.ok(await operations.nth(2).evaluate(n=>n.open));
+ assert.match(await operations.nth(0).textContent(),/Loaded from the DSH tool result/);
+ assert.match(await operations.nth(2).textContent(),/-margin: 0/);
+ assert.equal(await operations.nth(2).locator('.diff-view').evaluate(node=>node.scrollTop),kept,'the diff keeps its reading position');
+ assert.equal(await operations.nth(0).evaluate(node=>document.activeElement===node.querySelector('summary')),true);
+ assert.equal(await operations.count(),4);
+ assert.equal(await page.evaluate(()=>window.fixtureDetailReads().filter(read=>read.event===91).length),1,'a read call is not fetched twice');
  await page.evaluate(()=>window.fixtureHistory.render());
  assert.ok(await operations.nth(0).evaluate(n=>n.open));
  assert.ok(await operations.nth(2).evaluate(n=>n.open));

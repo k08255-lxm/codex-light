@@ -30,9 +30,12 @@ select optgroup option { font-weight:400; }
     min-inline-size:min(max(8rem,anchor-size(width)),calc(100vw - 16px));
     max-inline-size:min(max(24rem,anchor-size(width)),calc(100vw - 16px));
     max-block-size:min(44vh,22rem); overflow:auto; overscroll-behavior:contain;
+    /* Keep the first and last row clear of the rounded edge when a long list scrolls. */
+    scroll-padding-block:4px;
     border:1px solid var(--border-strong); border-radius:var(--r-lg); box-shadow:var(--shadow-popover);
     background:var(--raised); color:var(--text); scrollbar-color:var(--scrollbar) transparent;
   }
+  select:not(:disabled):open { border-color:var(--focus); }
   select:where(:not([multiple]):is(:not([size]),[size="0"],[size="1"])) option {
     min-block-size:var(--select-option-height,32px); padding:6px 10px; gap:8px; border-radius:var(--r-sm);
     color:var(--text); background:transparent; font:inherit; white-space:normal; overflow-wrap:anywhere;
@@ -56,6 +59,8 @@ select optgroup option { font-weight:400; }
   background-image:linear-gradient(45deg,transparent 50%,var(--secondary) 50%),linear-gradient(135deg,var(--secondary) 50%,transparent 50%);
   background-position:calc(100% - 13px) 52%,calc(100% - 9px) 52%; background-size:4px 4px; background-repeat:no-repeat;
 }
+/* The open state reads the same in both paths. */
+:root[data-select-fallback] select:not(:disabled)[aria-expanded="true"] { border-color:var(--focus); }
 .app-select-list {
   position:fixed; z-index:2147483600; box-sizing:border-box; padding:4px;
   width:max-content;
@@ -63,11 +68,12 @@ select optgroup option { font-weight:400; }
   max-width:min(max(24rem,var(--select-anchor-width)),var(--select-viewport-width));
   border:1px solid var(--border-strong); border-radius:var(--r-lg); box-shadow:var(--shadow-popover);
   color:var(--text); background:var(--raised); overflow:auto; overscroll-behavior:contain;
+  scroll-padding-block:4px; touch-action:manipulation;
   font-size:.875rem; line-height:1.5; scrollbar-color:var(--scrollbar) transparent;
 }
 .app-select-list [role="option"] {
   display:flex; align-items:center; gap:8px; min-height:32px; padding:6px 10px;
-  border-radius:var(--r-sm); cursor:pointer; overflow-wrap:anywhere;
+  border-radius:var(--r-sm); cursor:pointer; overflow-wrap:anywhere; touch-action:manipulation;
 }
 .app-select-list [aria-selected="true"] { background:var(--selected); }
 .app-select-list [aria-selected="true"]::after {

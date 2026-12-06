@@ -4,6 +4,10 @@ import {ConversationChildUsage} from '../src/conversation-child-usage.mjs';
 import {Manager} from '../components/dsh-bridge/src/manager.mjs';
 import {readAgentUsage} from '../components/dsh-bridge/src/usage.mjs';
 import {priceDshUsage} from '../src/dsh-usage.mjs';
+import {ConversationMeter} from '../src/conversation-meter.mjs';
+import {mkdtemp,rm} from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
 
 const child=(id,parent)=>({id,parentThreadId:parent,path:'/rollouts/'+id});
 const count=amount=>({total:{inputTokens:amount-1,cachedInputTokens:0,cacheWriteInputTokens:0,outputTokens:1,reasoningOutputTokens:0,totalTokens:amount},usd:amount/100,coveredTokens:amount,tokenPartial:false,partial:false});
@@ -97,4 +101,42 @@ test('a cursor loop marks discovery incomplete while known children and their br
   assert.equal(result.discoveryPartial,true);assert.equal(result.measuredPartial,false);
   assert.equal(result.total.totalTokens,16);assert.equal(result.measuredCount,2);
   assert.deepEqual(result.breakdowns.map(r=>r.inputTokens),[7,null]);
+});
+
+test('subsequent discovery stops on the prior page head and follows new pages and new children',async()=>{
+ let now=0;
+ const rows=Array.from({length:160},(_,i)=>({turnId:'turn',item:{id:'row'+i,type:'agentMessage'}}));
+ const calls=[];
+ const tracker=new ConversationChildUsage({now:()=>now,readUsage:async()=>count(5),rpc:{async call(method,p){
+  if(method==='thread/list')return {data:[]};
+  if(method==='thread/read')return {thread:child(p.threadId,'root')};
+  if(p.threadId!=='root')return {data:[]};
+  calls.push(p.cursor??'0');const i=Number(p.cursor??0);
+  return {data:rows.slice(i,i+64),nextCursor:i+64<rows.length?String(i+64):null};
+ }}});
+ await tracker.read('root');assert.equal(calls.length,3);calls.length=0;
+ now+=31000;await tracker.read('root');assert.equal(calls.length,1);calls.length=0;
+ rows.unshift(...Array.from({length:70},(_,i)=>({turnId:'next',item:i===66?{...native('fresh'),id:'spawn'}:{type:'agentMessage',id:'new'+i}})));
+ now+=31000;const result=await tracker.read('root');
+ assert.equal(calls.length,2);assert.equal(result.count,1);assert.equal(result.total.totalTokens,5);
+});
+
+test('strict database ownership includes external-only children and coalesces simultaneous reads; receipts grow without replay',async t=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'meter-dsh-')),manager=new Manager({database:path.join(dir,'state.sqlite')}),meter=new ConversationMeter();
+ t.after(async()=>{await meter.clear();manager.db.close();await rm(dir,{recursive:true,force:true});});
+ const add=id=>manager.event(id,'assistant/message',{seq:1,usage:{inputTokens:5,cacheReadTokens:2,outputTokens:1,totalTokens:8}});
+ for(const [id,parent] of [['external','root'],['compact','root'],['foreign','another']]){manager.save({id,parent_thread_id:parent,cwd:'shared'});add(id);}
+ let loads=0;
+ const tracker=new ConversationChildUsage({rpc:{async call(m){return {data:m==='thread/items/list'?[{item:dsh('compact')}]:[]};}},
+  readDshOwner:()=>assert.fail('local owner was available'),dshSource:async parents=>{
+   loads++;const values=await meter.request('dsh',{dir,parents}),agents=new Map(values.map(r=>[r.id,r]));
+   return {agents,read:(p,id)=>priceDshUsage(agents.get(id)?.receipt,{get:()=>null})};
+  }});
+ const [first,concurrent]=await Promise.all([tracker.read('root'),tracker.read('root')]);
+ assert.equal(loads,1);assert.deepEqual(first,concurrent);assert.equal(first.count,2);assert.equal(first.total.totalTokens,16);
+ add('compact');assert.equal((await tracker.read('root')).total.totalTokens,16);
+ manager.event('compact','turn/start',{});add('compact');
+ const after=await tracker.read('root');assert.equal(after.total.totalTokens,24);assert.equal(after.measuredCount,2);
+ manager.save({id:'external',parent_thread_id:'another',cwd:'shared'});
+ const moved=await tracker.read('root');assert.equal(moved.count,1);assert.equal(moved.total.totalTokens,16);
 });

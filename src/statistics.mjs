@@ -228,6 +228,7 @@ export class StatisticsService {
  }
  accountGroup(row){
   const account=row.account,route=row.provider;
+  if(row.source==='dsh')return {id:'dsh:'+(route||'unknown'),label:'DSH · '+(route||'供应商未知')};
   // A native thread can keep the ID of an old saved API after a switch.
   // Only a captured route proves a CodeCang profile actually served this turn.
   const profileRoute=managedApiId(route);
@@ -673,12 +674,13 @@ export class StatisticsService {
    if(row)yield row;
   }
  }
- turnUsage(input){
+ turnUsage(input,source){
   if(!input||Object.keys(input).sort().join(',')!=='threadId,turnIds'||!id(input.threadId)||!Array.isArray(input.turnIds)||input.turnIds.length>100||input.turnIds.some(value=>!id(value)))throw error('回合用量查询参数无效');
   const references=new Map(),turns=[];
-  const parents=[...this.usageRows(input.threadId,new Set(input.turnIds))];
-  const all=new Map(this.requests);
-  for(const r of this.localRequests)if(!all.has(requestKey(r)))all.set(requestKey(r),r);
+  const wanted=new Set(input.turnIds);
+  const parents=source?source.turns.filter(row=>row.threadId===input.threadId&&wanted.has(row.turnId)):[...this.usageRows(input.threadId,wanted)];
+  const all=source?new Map(source.requests.map(r=>[requestKey(r),r])):new Map(this.requests);
+  if(!source)for(const r of this.localRequests)if(!all.has(requestKey(r)))all.set(requestKey(r),r);
   const costs=this.turnCosts(parents,all.values(),references);
   for(const row of parents){
    turns.push({turnId:row.turnId,model:row.model,provider:row.provider,tokens:{...row.tokens},tokensComplete:row.tokensComplete,estimatedCost:costs.get(row.id)??cost(row,this.pricing,references),context:this.rows.get(keyFor(input.threadId,row.turnId))?.context??null});
@@ -719,7 +721,7 @@ export class StatisticsService {
   const parentsByKey=new Map(parents.map(row=>[groupKey(row),row])),byTurn=new Map(),out=[];
   for(const receipt of receipts){
    const key=groupKey(receipt),parent=parentsByKey.get(key);
-   const row={...this.pricedRequest(receipt,parent),id:requestKey(receipt),kind:'request',outputTokensComplete:true,performance:{},status:'metered'};
+   const row={...this.pricedRequest(receipt,parent),id:requestKey(receipt),kind:'request',outputTokensComplete:true,performance:receipt.performance??{},status:'metered'};
    out.push(row);
    let used=byTurn.get(key);if(!used){used={tokens:Object.fromEntries(TOKEN_KEYS.map(k=>[k,0]))};byTurn.set(key,used);}
    for(const field of TOKEN_KEYS)used.tokens[field]=plus(used.tokens[field],receipt.tokens[field]);
@@ -772,22 +774,23 @@ export class StatisticsService {
   }
   return {windows,asOf:at,reason:windows.length?null:'尚无当前重置周期的额度数据。'};
  }
- query(input={}){
-  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['scope','from','to','bucket','model','provider','account','cursor','limit','detailLevel'].includes(key))||input.detailLevel!==undefined&&!['request','turn'].includes(input.detailLevel))throw error('统计查询参数无效');
-  const {scope='light',bucket='day',limit=30}=input;if(!['light','local'].includes(scope)||!['hour','day'].includes(bucket)||!Number.isInteger(limit)||limit<1||limit>100)throw error('统计范围或分页参数无效');
+ query(input={},dshUsage=null){
+  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['scope','appType','from','to','bucket','model','provider','account','cursor','limit','detailLevel'].includes(key))||input.detailLevel!==undefined&&!['request','turn'].includes(input.detailLevel))throw error('统计查询参数无效');
+  const {scope='light',appType='all',bucket='day',limit=30}=input;if(!['all','codex','dsh'].includes(appType)||!['light','local'].includes(scope)||!['hour','day'].includes(bucket)||!Number.isInteger(limit)||limit<1||limit>100)throw error('统计范围或分页参数无效');
   for(const field of ['model','provider','account'])if(input[field]!==undefined&&!id(input[field]))throw error('统计筛选参数无效');
   const from=input.from===undefined?null:iso(input.from),to=input.to===undefined?null:iso(input.to);if((input.from!==undefined&&!from)||(input.to!==undefined&&!to)||(from&&to&&from>=to))throw error('统计日期范围无效');
-  const signature=createHash('sha256').update(JSON.stringify({scope,bucket,from,to,model:input.model||null,provider:input.provider||null,account:input.account||null,limit,detailLevel:input.detailLevel})).digest('hex');let snapshot,offset=0;
+  const signature=createHash('sha256').update(JSON.stringify({scope,appType,bucket,from,to,model:input.model||null,provider:input.provider||null,account:input.account||null,limit,detailLevel:input.detailLevel})).digest('hex');let snapshot,offset=0;
   if(input.cursor!==undefined){
    if(typeof input.cursor!=='string'||input.cursor.length>300)throw error('统计分页游标无效');let cursor;try{cursor=JSON.parse(Buffer.from(input.cursor,'base64url').toString());}catch{throw error('统计分页游标无效');}
    if(!cursor||typeof cursor!=='object'||Array.isArray(cursor)||Object.keys(cursor).sort().join(',')!=='id,offset'||typeof cursor.id!=='string')throw error('统计分页游标无效');
    snapshot=this.snapshots.get(cursor.id);if(!snapshot||snapshot.signature!==signature||!Number.isSafeInteger(cursor.offset)||cursor.offset<0||cursor.offset>snapshot.rows.length||this.now()-snapshot.created>300000)throw error('统计分页已过期，请刷新统计');offset=cursor.offset;
   }else{
    const references=new Map();
-   const parents=scope==='light'?[...this.rows.values()]:this.localRows;
-   const receipts=scope==='light'?this.requests.values():this.localRequests;
+   const ownRows=scope==='light'?this.rows.values():this.localRows;
+   const parents=[...(appType==='dsh'?[]:ownRows),...(appType==='codex'?[]:dshUsage?.turns??[])];
+   const receipts=[...(appType==='dsh'?[]:scope==='light'?this.requests.values():this.localRequests),...(appType==='codex'?[]:dshUsage?.requests??[])];
    const records=input.detailLevel?this.requestDetails(parents,receipts):parents;
-   const costs=input.detailLevel==='request'?new Map():this.turnCosts(parents,scope==='light'?this.requests.values():this.localRequests,references);
+   const costs=input.detailLevel==='request'?new Map():this.turnCosts(parents,receipts,references);
    const candidates=records.filter(row=>(!from||row.timestamp&&row.timestamp>=from)&&(!to||row.timestamp&&row.timestamp<to)&&(!input.model||row.model===input.model)&&(!input.provider||row.provider===input.provider));
    const options=new Map(),labelCounts=new Map(),rows=[];
    for(const row of candidates){
@@ -808,8 +811,8 @@ export class StatisticsService {
   const details=input.detailLevel==='turn'?rows.filter(row=>row.kind==='turn'):rows.filter(row=>!row.metricsOnly);
   const totals=aggregate(rows);
   if(input.detailLevel)totals.requestCount=rows.filter(row=>row.kind==='request').length;
-  return {scope,currentAccount:this.currentAccount,accountOptions:snapshot.accountOptions,accounts:[...accounts.values()].map(({rows,...entry})=>({...entry,...aggregate(rows)})),generatedAt:new Date(this.now()).toISOString(),totals,trend:[...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([start,items])=>({start,...aggregate(items)})),models:group('model'),providers:group('provider'),details:{data:details.slice(offset,offset+limit),total:details.length,nextCursor:offset+limit<details.length?Buffer.from(JSON.stringify({id:snapshot.id,offset:offset+limit})).toString('base64url'):null},
-   coverage:{source:scope==='light'?'light-events':'local-codex-jsonl',partial:(scope==='light'?this.truncated:this.localCoverage.partial)||rows.some(row=>!row.tokensComplete),knownModelRows:rows.filter(row=>row.model!==null).length,unknownModelRows:rows.filter(row=>row.model===null).length,excludedOverlappingThreads:scope==='local'?this.localCoverage.excludedOverlappingThreads:0,excludedAmbiguousSessions:scope==='local'?this.localCoverage.excludedAmbiguousSessions:0,tokenRows:Object.fromEntries(TOKEN_KEYS.map(key=>[key,rows.filter(row=>row.tokens[key]!==null).length])),completeTokenRows:rows.filter(row=>row.tokensComplete).length,cacheHitRows:rows.filter(row=>row.tokens.inputTokens!==null&&row.tokens.cachedInputTokens!==null&&row.tokens.cachedInputTokens<=row.tokens.inputTokens).length,observedTurns:rows.filter(row=>row.kind==='turn').length,usageObservations:rows.filter(row=>row.kind==='usage-observation').length,retainedLimit:this.limit,persistenceWarning:this.persistenceWarning,notes},pricing:snapshot.pricing,dsh:{available:false,reason:'公开任务事件尚无已核实的用量和生成性能口径；不读取私有供应商账户或猜测费用。'}};
+  return {scope,appType,currentAccount:this.currentAccount,accountOptions:snapshot.accountOptions,accounts:[...accounts.values()].map(({rows,...entry})=>({...entry,...aggregate(rows)})),generatedAt:new Date(this.now()).toISOString(),totals,trend:[...buckets].sort(([a],[b])=>a.localeCompare(b)).map(([start,items])=>({start,...aggregate(items)})),models:group('model'),providers:group('provider'),details:{data:details.slice(offset,offset+limit),total:details.length,nextCursor:offset+limit<details.length?Buffer.from(JSON.stringify({id:snapshot.id,offset:offset+limit})).toString('base64url'):null},
+   coverage:{source:scope==='light'?'light-events':'local-codex-jsonl',partial:(scope==='light'?this.truncated:this.localCoverage.partial)||rows.some(row=>!row.tokensComplete),knownModelRows:rows.filter(row=>row.model!==null).length,unknownModelRows:rows.filter(row=>row.model===null).length,excludedOverlappingThreads:scope==='local'?this.localCoverage.excludedOverlappingThreads:0,excludedAmbiguousSessions:scope==='local'?this.localCoverage.excludedAmbiguousSessions:0,tokenRows:Object.fromEntries(TOKEN_KEYS.map(key=>[key,rows.filter(row=>row.tokens[key]!==null).length])),completeTokenRows:rows.filter(row=>row.tokensComplete).length,cacheHitRows:rows.filter(row=>row.tokens.inputTokens!==null&&row.tokens.cachedInputTokens!==null&&row.tokens.cachedInputTokens<=row.tokens.inputTokens).length,observedTurns:rows.filter(row=>row.kind==='turn').length,usageObservations:rows.filter(row=>row.kind==='usage-observation').length,retainedLimit:this.limit,persistenceWarning:this.persistenceWarning,notes},pricing:snapshot.pricing,dsh:rows.some(row=>row.source==='dsh')?{available:true}:{available:false,reason:'当前筛选范围内没有可归属的 DSH 用量回执。'}};
  }
  setAccount(raw){this.currentAccount=publicAccountIdentity(raw);}
  async close(){for(const [key] of this.active){const row=this.rows.get(key);if(row?.status==='inProgress')row.status='unknown';}this.active.clear();await this.flush();}

@@ -3,11 +3,13 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolvePreset } from './preset-compat.mjs';
+import {createParentMailbox} from './parent-mailbox.mjs';
 const requireDsh = createRequire(process.env.DSH_CLI);
 const pkg = name => import(pathToFileURL(requireDsh.resolve(name)).href);
 const { HarnessSdkJsonRpcServer, inject: sdkInject } = await pkg('@deepseek-ai/dsh-sdk-jsonrpc-server');
 const { JsonRpcLineTransport } = await pkg('@deepseek-ai/dsh-sdk-protocol');
 const { createUserMessage } = await pkg('@deepseek-ai/dsh-llm');
+const { defineTool } = await pkg('@deepseek-ai/dsh-tools');
 const { Context } = await pkg('@deepseek-ai/cordis');
 export const name = 'codex-subagent-rpc';
 export const inject = ['agents', 'sessions', 'permissionPresets', 'sdkAppStartup', 'loader', 'workspaceRegistry', 'agentPresets', 'sessionQuery', 'sessionProjections', 'sessionTitle'];
@@ -48,6 +50,7 @@ export function apply(ctx) {
     await workspace.attachSession(parent);
   };
   const transport = new JsonRpcLineTransport(process.stdin, process.stdout);
+  const mailbox=createParentMailbox((method,params)=>transport.notify(method,params));
   class Bridge extends HarnessSdkJsonRpcServer {
     shutdown() {
       return this.bridgeShutdown ??= this.closeOwnedSessions();
@@ -75,6 +78,26 @@ export function apply(ctx) {
         if (agent.session.header.cwd !== this.cwd) throw new Error('Stored session cwd differs from requested cwd');
         if ((agent.session.header.agentPreset ?? null) !== (this.preset ?? null)) throw new Error('Stored session preset differs from requested preset');
         if (this.preset) await ctx.agentPresets.mount(agentCtx, this.preset);
+        if(!this.parent && this.rootThreadId===String(agent.session.id))agentCtx.tools.register(defineTool({
+          name:'delegate_codex',description:'Delegate a task to a Codex worker in this conversation’s workspace and wait for its final answer. Use child_id to continue a previous worker.',
+          parameters:{task:{type:'string',required:true,description:'Task and relevant context for the Codex worker.'},child_id:{type:'string',description:'A Codex child returned earlier in this conversation.'}},
+          output:{schema:{type:'object',additionalProperties:false,properties:{child_id:{type:'string',required:true},status:{type:'string',required:true},answer:{type:'string',required:true}}},
+            render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},
+          execute(args,exec){
+            if(exec.agent!==agent)throw Error('仅当前 DSH 主对话可调用此工具');
+            return transport.request('codecang/delegate',{sessionId:String(agent.session.id),task:args.task,...(args.child_id&&{childId:args.child_id})},exec.signal);
+          },
+        }));
+        if(this.parentMessaging)agentCtx.tools.register(defineTool({
+          name:'send_parent_message',description:'Send an explicit question or message to the owning Codex parent and wait for its reply. Use only when parent input is needed. Ordinary progress belongs in your conversation.',
+          parameters:{message:{type:'string',required:true,description:'The message for the parent, up to 8000 characters.'}},
+          output:{schema:{type:'object',additionalProperties:false,properties:{message_id:{type:'string',required:true},reply:{type:'string',required:true}}},
+            render:(_args,result)=>[{type:'text',text:result.reply}]},
+          execute(args,exec){
+            if(exec.agent!==agent)throw Error('消息必须来自当前子代理');
+            return mailbox.send(String(agent.session.id),args.message,exec.signal);
+          },
+        }));
       };
       let handle;
       if (this.resumeRequested || resume) {
@@ -137,8 +160,11 @@ export function apply(ctx) {
       bridge.permission = params.permission ?? 'workspace-write';
       bridge.title = params.title;
       bridge.parent = params.parent;
+      bridge.rootThreadId=typeof params.rootThreadId==='string'&&!params.parent?params.rootThreadId:null;
       bridge.parentTitle = params.parentTitle;
+      bridge.parentMessaging=params.parentMessaging===true;
     }
+    if(method==='session/parent-reply')return mailbox.reply(params);
     if (method === 'parent/seed') {
       // Adoption needs the mount point to exist before it rewrites headers
       // that name it; seeding is otherwise a side effect of the first child.
@@ -154,7 +180,25 @@ export function apply(ctx) {
       const cwd = usesWorkingDirectory ? await ctx.workingDirectory.ensure(agent) : agent.session.header.cwd;
       if (cwd !== bridge.cwd) throw new Error('Active session cwd differs from requested cwd');
       const workspace = await ctx.workspaceRegistry.resolveByPath(cwd);
-      return {cwd, preset: agent.session.header.agentPreset ?? null, permission: ctx.permissionPresets.current(agent.session), title: ctx.sessionTitle.get(agent.session)?.title ?? null, workspace_id: workspace.id, session_ids: [...workspace.sessionIds]};
+      return {session_id:String(agent.session.id), status:agent.status, cwd, preset: agent.session.header.agentPreset ?? null, permission: ctx.permissionPresets.current(agent.session), title: ctx.sessionTitle.get(agent.session)?.title ?? null, workspace_id: workspace.id, session_ids: [...workspace.sessionIds]};
+    }
+    if (method === 'session/steer') {
+      const agent=bridge.sessions.get(params.sessionId)?.handle.agent;
+      if(!agent || agent.status==='idle')throw new Error('DSH turn is no longer running');
+      const blocks=params.contentBlocks;
+      if(!Array.isArray(blocks)||!blocks.length||blocks.some(b=>b?.type!=='text'&&b?.type!=='image'))throw new Error('DSH 立即发送的输入无效。');
+      let content=blocks;
+      const images=blocks.filter(b=>b.type==='image');
+      if(images.length){
+        const attachments=ctx.get('attachments'),{admitEncodedImages}=await pkg('@deepseek-ai/dsh-attachment');
+        if(!attachments||typeof admitEncodedImages!=='function')throw new Error('当前 DSH 无法为立即发送保存图片。');
+        const refs=await admitEncodedImages(attachments,images.map(b=>({data:b.data,mediaType:b.mimeType})));
+        let next=0;content=blocks.map(b=>b.type==='image'?{type:'image',attachment:refs[next++]}:b);
+        if(agent.status==='idle')throw new Error('DSH 回合已结束，图片未发送。');
+      }
+      const message=createUserMessage({content,source:{kind:'user'}});
+      agent.steer(message);
+      return {messageId:message.id};
     }
     if (method === 'session/cancel') {
       const rec = bridge.sessions.get(params.sessionId);

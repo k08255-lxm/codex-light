@@ -1,5 +1,5 @@
 import {nativeAgents,agentLifecycle,agentAvatar,agentDisplayMetadata,agentGroupThreshold,agentGroupKey,agentGroupLabels} from './agents.js';
-import {dshStatusLabel} from '../dsh.js';
+import {dshStatusLabel,dshTodoPlan} from '../dsh.js';
 import {renderMarkdown} from '../markdown.js';
 import {browserCompletionTitle,renderBrowserCompletion} from './browser-activity.js';
 import {boundedText,ItemStore} from '../store.js';
@@ -11,7 +11,7 @@ import {captureHistoryAnchor,restoreHistoryAnchor,mountHistoryAutoLoad} from './
 
 // One list, one detail view, one scrolling parent. Reads happen only on opening or refreshing.
 export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,readDshTask,readToolDetail,el,onAnswerAsync,questionIgnores,artifactFactory,onLocalLink}){
- const cache=new Map();let selected=null,scope=null,scopeServer=null,listScroll=0,olderRequest=null;
+ const cache=new Map();let selected=null,scope=null,scopeServer=null,listScroll=0,olderRequest=null,requestedRun=null;
  const partKeys=new WeakMap();
  const asyncInputs=new Map(), inputByNode=new WeakMap();
  const readQueue=[];
@@ -19,6 +19,39 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
  const visible=()=>document.visibilityState!=='hidden'&&!host.closest('.hidden');
  const expandedTools=new Set();
  const toolDetails=new Map();
+ const recordDetails=new Map();
+ // What the reader left behind in each subagent detail: reading position and focus. Expansion is
+ // already remembered per record key, so reopening an agent restores the same view at once.
+ const viewStates=new Map();
+ // Leaving through the toolbar moves focus before the state is saved, so the last item the reader
+ // actually worked in is tracked as it happens.
+ let lastFocusItem=null;
+ host.addEventListener('focusin',event=>{
+  const id=event.target?.closest?.('[data-item-id]')?.dataset.itemId;
+  if(id)lastFocusItem=id;
+ });
+ function focusedItemId(){
+  const focused=document.activeElement;
+  return focused&&host.contains(focused)?focused.closest?.('[data-item-id]')?.dataset.itemId||null:null;
+ }
+ function saveViewState(id){
+  if(!id||!isDetailOpen())return;
+  viewStates.set(id,{scrollTop:scroller.scrollTop||0,focusItemId:lastFocusItem||focusedItemId()});
+  if(viewStates.size>64)viewStates.delete(viewStates.keys().next().value);
+ }
+ function restoreViewState(id){
+  const saved=viewStates.get(id);
+  if(!saved)return false;
+  // The cached detail is the same content the reader left, so the stored offset is exact; a later
+  // refresh keeps it through the ordinary history anchor.
+  scroller.scrollTop=saved.scrollTop;
+  if(saved.focusItemId){
+   const target=[...host.querySelectorAll('[data-item-id]')].find(row=>row.dataset.itemId===saved.focusItemId);
+   target?.querySelector('summary,button')?.focus({preventScroll:true});
+   lastFocusItem=saved.focusItemId;
+  }
+  return true;
+ }
  const groupOpenChoices=new Map();
  const scroller=host.closest('.inspector-body')||host.parentElement;
  const earlier=el('button','btn ghost small agent-history-older','加载更早的任务');earlier.type='button';
@@ -32,12 +65,14 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    dshLive.snapshot().selected?.has_older===true),load:loadOlder});
  function renderParts(parent,draw){
   const previous=new Map([...parent.children].map(node=>[partKeys.get(node)?.key,node]));
-  const next=[];let restoreFocus;
+  const next=[];let restoreFocus;const pendingScroll=[];
   const part=(key,make,version=null)=>{
-   const old=previous.get(key),node=old&&partKeys.get(old).version===version?old:make();
+   const old=previous.get(key),kept=old&&partKeys.get(old).version===version,offsets=old&&!kept?scrollOffsets(old):null;
+   const node=kept?old:make();
    if(old!==node&&old?.classList.contains('agent-tool-record')&&old.firstElementChild===document.activeElement){
     restoreFocus=node.tagName==='DETAILS'?node.firstElementChild:parent.closest('details')?.firstElementChild;
    }
+   if(offsets)pendingScroll.push([node,offsets]);
    partKeys.set(node,{key,version});next.push(node);return node;
   };
   draw(part);
@@ -49,8 +84,13 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    node.remove();
   }
   next.forEach((node,index)=>{if(parent.children[index]!==node)parent.insertBefore(node,parent.children[index]||null);});
+  for(const [node,offsets] of pendingScroll)restoreScroll(node,offsets);
   restoreFocus?.focus({preventScroll:true});
  }
+ // A replaced record keeps the reading position of the panes a reader scrolled inside.
+ const SCROLL_PANES='.step-detail,.diff-view,pre,.step-output,.step-output-head';
+ function scrollOffsets(node){return [...node.querySelectorAll(SCROLL_PANES)].map(pane=>[pane.scrollTop||0,pane.scrollLeft||0]);}
+ function restoreScroll(node,offsets){const panes=[...node.querySelectorAll(SCROLL_PANES)];offsets.forEach(([top,left],index)=>{const pane=panes[index];if(pane){pane.scrollTop=top;pane.scrollLeft=left;}});}
  const name=row=>row.native?(row.path?.split('/').filter(Boolean).at(-1)||row.id.slice(0,12)):(row.name||row.agentId);
  const identity=row=>row.native?`native:${row.id}`:`dsh:${row.agentId}`;
  function metadata(row){const value=agentDisplayMetadata(row);const node=el('span','agent-model-meta',value.parts.join(' · '));node.title=value.title;return node;}
@@ -69,23 +109,45 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   text.dataset.start=String(start);text.dataset.end=String(end);text.dataset.running=String(running);updateDuration(text);return text;
  }
  function updateDuration(node){const start=Number(node.dataset.start),running=node.dataset.running==='true',end=running?Date.now():Number(node.dataset.end);const total=Math.max(0,Math.floor((end-start)/1000)),hours=Math.floor(total/3600),minutes=Math.floor(total%3600/60),seconds=total%60;node.textContent=`${running?'运行':'用时'} ${hours?hours+'h':''}${minutes||hours?minutes+'m':''}${seconds}s`;}
+ // Verified change records arrive on their own schedule; the open detail follows them.
+ let evidenceKey='';
+ function evidenceSignature(agentId){
+  if(typeof dshTasks?.editChangesByCall!=='function')return '';
+  let key='';
+  for(const [callId,rows] of dshTasks.editChangesByCall(agentId))key+=`${callId}:${rows.length}:${rows.map(row=>`${row.path}|${row.lineStats?.added??''}/${row.lineStats?.removed??''}|${row.diff?.length??0}`).join(',')};`;
+  return key;
+ }
  const clockTimer=setInterval(()=>{
   if(!visible())return;
   for(const node of host.querySelectorAll('.agent-runtime[data-running="true"]'))updateDuration(node);
+  if(selected?.startsWith('dsh:')){
+   const key=evidenceSignature(selected.slice(4));
+   if(key!==evidenceKey){const first=evidenceKey==='';evidenceKey=key;if(!first)render();}
+  }
   if(Date.now()>=nextRefresh)hydrate();
  },1000);
  clockTimer?.unref?.();
  function markdown(text,cwd,threadId=state.thread?.id){const body=el('div','agent-markdown');const directory=cwd||(threadId===state.thread?.id?state.thread?.cwd||state.cwd:'');body.append(renderMarkdown(document,boundedText(text,65536),{cwd:directory,complete:true,...(onLocalLink?{onLocalLink:(ref,node)=>onLocalLink(ref,node,threadId)}:{})}));return body;}
  function toolRecord(item,key,artifacts){
-  const id=`${scope}:${key}`,owner=scope,record=renderActivityRecord(document,item,{artifacts,loadDetail:item.detailQuery&&readToolDetail?async()=>{
-   const {agentId,eventId,resultIds}=item.detailQuery;
-   const cacheKey=JSON.stringify([owner,agentId,eventId]);
-   const data=toolDetails.get(cacheKey)??await readToolDetail(owner,agentId,eventId,resultIds);
-   if(data.resultId&&owner===scope){toolDetails.set(cacheKey,data);if(toolDetails.size>64)toolDetails.delete(toolDetails.keys().next().value);}
-   const detail=eventRecord({type:'tool/call'},data,data);
-   if(!data.resultId)detail.detailNote='尚未取得与这次调用对应的结果。';
-   else if(!data.output)detail.detailNote='工具未返回文本输出。';
+  const id=`${scope}:${key}`,owner=scope,query=item.detailQuery;
+  const cacheKey=query?JSON.stringify([owner,query.agentId,query.eventId,query.resultIds]):null;
+  const resolve=data=>{
+   const detail=eventRecord({type:'tool/call'},data,data,{recorded:item.recordedChanges});
+   detail.detailQuery=query;
+   if(!data.resultId)detail.detailNote=detail.detailNote||'尚未取得与这次调用对应的结果。';
+   else if(!data.output)detail.detailNote=detail.detailNote||'工具未返回文本输出。';
    return detail;
+  };
+  const cached=cacheKey?toolDetails.get(cacheKey):null;
+  // A detail read for an earlier result of the same call stays on screen while a newer one is read.
+  const known=cached||recordDetails.get(id)||null;
+  const record=renderActivityRecord(document,item,{artifacts,detail:known?resolve(known):null,loadDetail:query&&readToolDetail&&!cached?async()=>{
+   const data=await readToolDetail(owner,query.agentId,query.eventId,query.resultIds);
+   if(owner===scope){
+    if(cacheKey){toolDetails.set(cacheKey,data);if(toolDetails.size>96)toolDetails.delete(toolDetails.keys().next().value);}
+    recordDetails.set(id,data);if(recordDetails.size>96)recordDetails.delete(recordDetails.keys().next().value);
+   }
+   return resolve(data);
   }:null});
   if(record.tagName!=='DETAILS'){expandedTools.delete(id);return record;}
   record.open=expandedTools.has(id);
@@ -94,26 +156,110 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   return record;
  }
  function object(value){if(value&&typeof value==='object'&&!Array.isArray(value))return value;if(typeof value==='string'&&value.length<=65536){try{const parsed=JSON.parse(value);return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:null;}catch{}}return null;}
- function eventRecord(event,call,receipt){
-  const args=object(call.arguments)||object(call.args)||object(call.input)||{};
-  const command=call.command||args.command||args.cmd;
-  const name=String(call.name||call.tool||'').toLowerCase();
+ // Tool names the DSH runtime actually records. Anything unknown stays a plain tool row.
+ const TOOL_NAMES={
+  read:/^(?:read|read_file|view|view_file|open_file|cat)$/i,
+  search:/^(?:grep|search|ripgrep|find_in_files|codebase_search)$/i,
+  list:/^(?:glob|list_files|list_dir|ls|find|find_files)$/i,
+  edit:/^(?:edit|edit_file|multi_edit|multiedit|apply_patch|str_replace|str_replace_editor|patch|patch_file)$/i,
+  write:/^(?:write|write_file|create_file|create|overwrite_file)$/i,
+  remove:/^(?:delete_file|remove_file|rm)$/i,
+  web:/^(?:web_search|search_web|fetch|url_fetch|web_fetch)$/i,
+ };
+ const ARGUMENT_TARGETS=['command','cmd','file_path','path','pattern','query','url','glob','include','description','prompt','text'];
+ const PLAN_TOOLS=/^(?:todo_write|todowrite|write_todos|update_plan|plan|todo)$/i;
+ const TASK_EVENT=/^(?:bridge\/prompt|user\/message|user\/task|task\/assignment|prompt)$/i;
+ const FINAL_EVENT=/(?:^|\/)assistant\/(?:final|final_answer)$/i;
+ const SPEECH_EVENT=/(?:^|\/)assistant\//i;
+ const MARKER_EVENT=/^(?:step\/start|step\/end|turn\/start|turn\/end|step|turn|session\/start|session\/end)$/i;
+ const SETUP_EVENT=/^(?:permission\/preset|sandbox\/mode|approval\/policy|session\.status|session\/status|workspace\/mode)$/i;
+ const APPROVAL_EVENT=/^approval\//i;
+ const SETUP_LABEL={'permission/preset':'权限预设','sandbox/mode':'沙箱模式','approval/policy':'审批策略','session.status':'会话状态','session/status':'会话状态','workspace/mode':'工作区模式'};
+ const firstLine=value=>typeof value==='string'?value.slice(0,400).split(/\r?\n/).find(line=>line.trim())?.trim()||'':'';
+ const callIdOf=(call,event)=>call?.callId||call?.call_id||event?.callId||'';
+  // The projection carries the real outcome and reviewer; an unknown value is shown as it is.
+  const APPROVAL_OUTCOME=new Map([['allowed-once','已允许一次'],['rejected','已拒绝'],['cancelled','已取消'],['canceled','已取消'],['undetermined','未得出结论']]);
+  const APPROVAL_REVIEWER=new Map([['user','由你决定'],['guardian','Codex 审批模型'],['current-model','当前 DSH 模型'],['selected-model','指定模型']]);
+ function callArguments(call){
+  for(const key of ['arguments','args','input','params'])if(call?.[key]!==undefined){const parsed=object(call[key]);if(parsed)return parsed;}
+  return {};
+ }
+ function argumentTarget(args){
+  for(const key of ARGUMENT_TARGETS){
+   const value=args?.[key];
+   if(typeof value==='string'&&value.trim())return firstLine(value);
+   if(typeof value==='number'&&Number.isFinite(value))return String(value);
+  }
+  return '';
+ }
+ function note(text,title){
+  const node=el('p','muted agent-dsh-note',text);
+  if(title)node.title=title;
+  return node;
+ }
+ // Who is speaking stays visible in the transcript itself, not only in a tooltip.
+ function roleLabel(text,role){
+  const label=el('div','agent-role-label',text);
+  label.dataset.role=role||'';
+  return label;
+ }
+ function eventRecord(event,call,receipt,extra={}){
+  const args=callArguments(call);
+  const name=String(call.name||call.tool||args.name||'').toLowerCase();
   const status=receipt?.status||call.status||(event.type==='tool/call'?'recorded':/error|fail/i.test(event.type)?'failed':/start|running/i.test(event.type)?'inProgress':'completed');
   const changes=event.changes||call.changes||args.changes;
-  if(Array.isArray(changes))return {type:'fileChange',status,changes};
-  const path=call.path||args.file_path||args.path,pattern=call.pattern||args.pattern;
-  if(['edit','write','edit_file','write_file'].includes(name))return {type:'dynamicToolCall',status,
-   fileTool:{path,write:name.startsWith('write'),before:args.old_string,after:args.new_string,content:args.content},result:receipt?.output||event.text||''};
+  if(Array.isArray(changes)&&changes.length)return {type:'fileChange',status,changes};
+  // A todo plan reuses the native plan presentation. Each call keeps its own plan, so two agents
+  // that happen to share a call id never see each other's list.
+  if(PLAN_TOOLS.test(name)){
+   const plan=dshTodoPlan(call.todoPlan??event.todoPlan??args.todoPlan);
+   const result=receipt?.output||event.text||'';
+   // A write that failed never became the plan, so it is never presented as an update.
+   if(/^(?:failed|error|declined|rejected)$/i.test(String(status)))return {type:'plan',status:'failed',text:'',content:[],result,detailNote:'这次计划写入没有成功，因此不显示计划状态。'};
+   if(!plan)return {type:'plan',status,text:'',content:[],result,detailNote:'这次调用没有随事件返回计划摘要，展开后读取完整计划。'};
+   return {type:'plan',status,text:`已完成 ${plan.completed}/${plan.total}`,content:plan.steps,todoPlan:plan,result,
+    ...(plan.truncated?{detailNote:'计划步骤较多，这里的摘要已截断；展开后读取完整计划。'}:{})};
+  }
+  const command=call.command||args.command||args.cmd;
+  const path=call.path||args.file_path||args.path;
+  if(name==='read_image')return {type:'imageView',status,path:path||'',error:status==='failed'?receipt?.output||call.output:undefined};
+  const pattern=call.pattern||args.pattern||args.query||args.glob;
+  if(TOOL_NAMES.edit.test(name)||TOOL_NAMES.write.test(name)||TOOL_NAMES.remove.test(name)){
+   // Only records the bridge verified from this call's own result may count as file changes.
+   // Arguments alone never prove what was applied (a replace_all may have matched several times),
+   // and a failed call changed nothing, so neither produces a file row or a line count.
+   if(extra.recorded?.length)return {type:'fileChange',status,changes:extra.recorded};
+   if(path)return {type:'dynamicToolCall',status,tool:name,target:path.split(/[\\/]/).at(-1)||path,arguments:call.arguments??args,result:receipt?.output||event.text||'',
+    detailNote:'这次调用还没有已核实的修改记录，因此不显示差异与增删行数。'};
+  }
   let actions=call.commandActions;
-  if(name==='read')actions=[{type:'read',path:path||'文件'}];
-  if(name==='grep')actions=[{type:'search',query:pattern||path||'文件内容'}];
-  if(name==='glob')actions=[{type:'listFiles',path:pattern||path||'文件列表'}];
-  if(typeof command==='string'||actions||['pwsh','bash','powershell'].includes(name))return {type:'commandExecution',status,command,commandLabel:name==='pwsh'?'PowerShell':name,detailArgs:call.arguments,aggregatedOutput:receipt?.output||event.text||call.output||'',exitCode:receipt?.exitCode??call.exit_code??call.exitCode,durationMs:call.durationMs,commandActions:actions};
+  if(TOOL_NAMES.read.test(name)&&path)actions=[{type:'read',path}];
+  if(TOOL_NAMES.search.test(name)&&(pattern||path))actions=[{type:'search',query:pattern||path}];
+  if(TOOL_NAMES.list.test(name)&&(pattern||path))actions=[{type:'listFiles',path:pattern||path}];
+  if(typeof command==='string'||actions)return {type:'commandExecution',status,command,commandLabel:name==='pwsh'?'PowerShell':name,
+   detailArgs:Object.keys(args).length?args:undefined,aggregatedOutput:receipt?.output||event.text||call.output||'',exitCode:receipt?.exitCode??call.exit_code??call.exitCode,durationMs:call.durationMs,commandActions:actions};
+  if(TOOL_NAMES.web.test(name)&&(pattern||args.url))return {type:'webSearch',status,query:pattern||args.url,action:receipt?.output||event.text||''};
   if(event.type==='tool/result')return {type:'functionCallOutput',status,output:event.text||event.summary||call.output||'',toolResult:true};
-  return {type:'dynamicToolCall',status,tool:String(call.name||call.tool||event.type||'工具'),arguments:call.arguments||call.args||call.input||event.details,result:receipt?.output||event.text||event.summary||''};
+  const target=argumentTarget(args);
+  return {type:'dynamicToolCall',status,tool:String(call.name||call.tool||event.type||'工具'),target:target||undefined,arguments:call.arguments??call.args??call.input??event.details,
+   result:receipt?.output||event.text||event.summary||'',...(target?{}:{detailNote:'这次调用的参数没有随事件返回，展开可读取完整调用详情。'})};
  }
  function heading(row){const head=el('div','agent-row-head'),title=el('strong','agent-row-name',name(row)),life=lifecycle(row);title.title=row.path||row.name||row.id||row.agentId;const status=el('span','agent-state',life.label);status.dataset.tone=life.tone;head.append(title,status,duration(row));return head;}
- function entry(row){const button=el('button','agent-row');button.type='button';button.dataset.agentId=row.id||row.agentId;button.append(agentAvatar(document,row.id||row.agentId));const content=el('span','agent-row-copy');content.append(heading(row),metadata(row));const latest=row.native?row.message||row.prompt:row.progress||row.last_event||row.mcpProgress||row.partial_text||row.answer;if(latest){const line=el('span','agent-row-progress',String(latest).split(/\r?\n/).filter(Boolean).at(-1));line.title=boundedText(latest,1000);content.append(line);}button.append(content,icon(document,'right',{size:14}));button.addEventListener('click',()=>open(row.id||row.agentId,row.native?'native':'dsh'));return button;}
+ // The list row shows the newest real thing the subagent did, not a bare event type.
+ function rowPreview(row){
+  const events=row.liveEvents||[];
+  for(let index=events.length-1;index>=0;index--){
+   const event=events[index],type=String(event.type||'');
+   if(TASK_EVENT.test(type)||SPEECH_EVENT.test(type)){if(event.text)return event.text;}
+   if(/tool|command|function|file.?change/i.test(type)){
+    const data=object(event.details)||object(event.summary)||{};
+    const target=typeof data.command==='string'&&data.command?firstLine(data.command):argumentTarget(callArguments(data));
+    if(target)return target;
+   }
+  }
+  return row.progress||row.last_event||row.mcpProgress||row.partial_text||row.answer;
+ }
+ function entry(row){const button=el('button','agent-row');button.type='button';button.dataset.agentId=row.id||row.agentId;button.append(agentAvatar(document,row.id||row.agentId));const content=el('span','agent-row-copy');content.append(heading(row),metadata(row));const latest=row.native?row.message||row.prompt:rowPreview(row);if(latest){const line=el('span','agent-row-progress',String(latest).split(/\r?\n/).filter(Boolean).at(-1));line.title=boundedText(latest,1000);content.append(line);}button.append(content,icon(document,'right',{size:14}));button.addEventListener('click',()=>open(row.id||row.agentId,row.native?'native':'dsh'));return button;}
  function listGroup(row){
   const flags=row.native?cache.get(`${scope}:${row.id}`)?.thread?.status?.activeFlags:null;
   if(Array.isArray(flags)&&flags.some(flag=>flag==='waitingOnApproval'||flag==='waitingOnUserInput'))return 'waiting';
@@ -255,7 +401,8 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    group.dataset.running=String(active);
    const summary=group.children[0];
    const title=`${batch.length} 项操作${active?' · 运行中':''}`;
-   updateOperationSummary(summary,title,active?describeItem(batch.at(-1)).verb:'');
+   const latest=describeItem(batch.at(-1));
+   updateOperationSummary(summary,title,`${latest.verb}${latest.target?' '+latest.target:''}`);
    renderParts(group.children[1],emit=>{
     function record(emit,item){
      const itemKey=`${key}:item:${item.id}`;
@@ -276,6 +423,7 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    if(history?.echoes.has(item.id))continue;
    const itemKey=`${key}:item:${item.id}`;
    if(item.type==='contextCompaction'){flush(false);part(itemKey,()=>renderCompactionRecord(document,item),JSON.stringify(item));continue;}
+   if(item.type==='dshNote'){flush(false);part(itemKey,()=>{const node=note(item.text,item.title);node.dataset.itemId=itemKey;return node;},JSON.stringify(item));continue;}
    if(!['agentMessage','userMessage'].includes(item.type)){operations.push(item);continue;}
    flush(false);
    const browserTitle=browserCompletionTitle(item);
@@ -284,7 +432,13 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
     continue;
    }
    const text=item.type==='agentMessage'?asyncInputBodyText(item,item.text):(item.content||[]).filter(part=>part.type==='text').map(part=>part.text).join('\n');
-   if(text)part(itemKey,()=>{const content=markdown(text,cwd,threadId||state.thread?.id);if(item.type==='userMessage')content.classList.add('agent-user-input');content.dataset.itemId=itemKey;return content;},JSON.stringify([item.type,cwd,text]));
+   if(text)part(itemKey,()=>{
+    const content=markdown(text,cwd,threadId||state.thread?.id);
+    if(item.type==='userMessage')content.classList.add('agent-user-input');
+    content.dataset.itemId=itemKey;
+    if(item.roleLabel)content.insertBefore(roleLabel(item.roleLabel,item.role),content.firstChild);
+    return content;
+   },JSON.stringify([item.type,cwd,text,item.roleLabel||'']));
    if(asyncInputDefinition(item)){
     const inputKey=JSON.stringify([threadId,item.id]);let input=asyncInputs.get(inputKey);
     const options={threadId,onAnswerAsync,questionIgnores,confirmedAnswers:history?.answered.get(item.id)};
@@ -326,6 +480,9 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
     appendSequence(emit,visible,`${row.id}:${turn.id}`,saved.thread.cwd,turn.status==='inProgress',row.id,saved.artifacts,history);
    });
   }
+  if(row.state==='completed'&&row.message&&!turns.some(turn=>turn.items?.some(item=>item.type==='agentMessage'&&item.text===row.message))){
+   part('native-report',()=>markdown(row.message,saved.thread.cwd,row.id),JSON.stringify([saved.thread.cwd,row.message]));
+  }
  }
  function renderDshDetail(row,part){
   const snapshot=dshLive.snapshot();
@@ -360,60 +517,174 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
     queries.set(index,{agentId:row.agentId,eventId,resultIds:match?[match.eventId]:candidates.get(key)||[]});
    }
   }
-  const toItem=(event,index)=>{
-   const id=String(event.event_id||event.seq||index);
-   if(event.type==='user/message')return {id,type:'userMessage',content:[{type:'text',text:event.text||''}]};
-   if(event.type.startsWith('assistant/'))return {id,type:'agentMessage',text:event.text||''};
-   if(/tool|command|function|file.?change/i.test(event.type)||event.details||object(event.text)||object(event.summary))return {...eventRecord(event,details[index],receipts.get(index)),id,detailQuery:queries.get(index)};
-   return {id,type:'agentMessage',text:event.text||event.summary||''};
-  };
-  const items=events.map(toItem);
+  // Records the bridge verified from this agent's own successful tool results.
+  const recorded=typeof dshTasks?.editChangesByCall==='function'?dshTasks.editChangesByCall(row.agentId):new Map();
+  const turnOf=event=>Number.isSafeInteger(event.taskTurn)&&event.taskTurn>0?event.taskTurn:null;
+  const taskStatus=new Map(),taskStarted=new Map();
+  for(const event of events){
+   const turn=turnOf(event);
+   if(event.taskStatus)taskStatus.set(turn,event.taskStatus);
+   if(event.type==='task/start'&&event.time)taskStarted.set(turn,event.time);
+  }
+  const setup=[],items=[],taskTexts=new Set();
+  const finalized=new Set(events.filter(event=>FINAL_EVENT.test(event.type)&&event.message_event_id).map(event=>String(event.message_event_id)));
+  events.forEach((event,index)=>{
+   const id=String(event.event_id||event.seq||index),type=String(event.type||''),data=details[index],turn=turnOf(event);
+   // A result already paired with its call is shown through that call's row.
+   if(consumed.has(index))return;
+   // Step and turn markers carry no reader value; session configuration is summarized once.
+   if(MARKER_EVENT.test(type))return;
+   if(SETUP_EVENT.test(type)){
+    const value=data.preset??data.mode??data.policy??data.status??data.value;
+    setup.push(`${SETUP_LABEL[type.toLowerCase()]||type}${value===undefined||value===null||value===''?'':'：'+String(value)}`);
+    return;
+   }
+   if(APPROVAL_EVENT.test(type)){
+    const tool=firstLine(String(data.toolName||data.tool||data.name||''));
+     const target=data.command||data.path||data.pattern||argumentTarget(callArguments(data));
+     const subject=(target ? firstLine(String(target)) : '') || tool;
+     const outcome=typeof data.outcome==='string'?data.outcome.trim():'';
+     const reviewer=typeof data.reviewer==='string'?data.reviewer.trim():'';
+     // One line per event: what was asked, then the real result. Nothing is generalised to "approved".
+     let approvalText;
+     if(/asked|request/i.test(type)) approvalText=`已请求审批${subject?' · '+subject:''}`;
+     else{
+      const result=outcome==='unavailable'||reviewer==='unavailable'?'无可用审批端':APPROVAL_OUTCOME.get(outcome)||(outcome?`结果 ${outcome}`:'结果未记录');
+      const by=APPROVAL_REVIEWER.get(reviewer);
+      approvalText=`审批${subject?'：'+subject:''} · ${result}${by?'（'+by+'）':''}`;
+     }
+    items.push({id,type:'dshNote',taskTurn:turn,text:approvalText,title:type});
+    return;
+   }
+   if(TASK_EVENT.test(type)){
+    const text=event.text||'';
+    if(!text)return;
+    // The same assignment repeated inside one turn is one message; a follow-up turn keeps its own.
+    if(items.some(other=>other.type==='userMessage'&&other.taskTurn===turn&&other.text===text))return;
+    taskTexts.add(text);
+    items.push({id,type:'userMessage',role:'parent',roleLabel:items.some(other=>other.role==='parent')?'主代理追加任务':'主代理交代',taskTurn:turn,content:[{type:'text',text}]});
+    return;
+   }
+   if(FINAL_EVENT.test(type)||SPEECH_EVENT.test(type)){
+    const text=event.text||'';
+    if(!text||finalized.has(id))return;
+    const final=FINAL_EVENT.test(type);
+    const item={id,type:'agentMessage',final,role:event.scope==='descendant'?'descendant':'subagent',roleLabel:final?'子代理最终答复':event.scope==='descendant'?'子代理（嵌套）发言':'子代理发言',taskTurn:turn,text};
+    // Older bridges replay the last assistant message at turn/end without its source ID.
+    if(final&&!event.message_event_id){
+     const previous=items.findLast(other=>other.role===item.role&&other.taskTurn===turn);
+     if(previous?.text===text&&!previous.final){Object.assign(previous,item);return;}
+    }
+    // A context page or a status read can report the same utterance again under another event id.
+    if(items.some(other=>other.type==='agentMessage'&&other.role===item.role&&other.taskTurn===turn&&other.text===text&&other.final===final))return;
+    items.push(item);
+    return;
+   }
+   if(/tool|command|function|file.?change/i.test(type)||event.details||event.changes||object(event.text)||object(event.summary)){
+    const callId=callIdOf(data,event);
+    items.push({...eventRecord(event,data,receipts.get(index),{recorded:recorded.get(callId)}),id,taskTurn:turn,detailQuery:queries.get(index),recordedChanges:recorded.get(callId)});
+    return;
+   }
+   const text=event.text||event.summary||'';
+   if(text)items.push({id,type:'agentMessage',role:'subagent',roleLabel:'子代理发言',taskTurn:turn,text});
+  });
   const prompt=row.prompt||row.task;
-  if(prompt&&!events.some(event=>event.type==='user/message'))part('prompt',()=>{const node=markdown(prompt,row.cwd);node.classList.add('agent-user-input');return node;},JSON.stringify([row.cwd,prompt]));
+  if(prompt&&!taskTexts.has(prompt)){
+   taskTexts.add(prompt);
+   part('prompt',()=>{const node=markdown(prompt,row.cwd);node.classList.add('agent-user-input');node.insertBefore(roleLabel('主代理交代','parent'),node.firstChild);return node;},JSON.stringify([row.cwd,prompt]));
+  }else if(!taskTexts.size)part('dsh-no-task',()=>note('未记录主代理交代的任务原文（当前事件源未提供）。'));
+  if(setup.length)part('dsh-setup',()=>note('会话设置：'+setup.join(' · ')),setup.join('|'));
   const groups=[];
-  for(const [index,event]of events.entries()){
-   if(consumed.has(index))continue;
-   const task=Number.isSafeInteger(event.taskTurn)&&event.taskTurn>0?event.taskTurn:null;
+  for(const item of items){
+   const task=Number.isSafeInteger(item.taskTurn)&&item.taskTurn>0?item.taskTurn:null;
    let group=groups.at(-1);
    if(!group||group.task!==task){
     const previous=groups.at(-1);
-    group={task,id:task&&!groups.some(value=>value.task===task)?`turn:${task}`:!previous?'unattributed':`event:${items[index].id}`,items:[],status:''};groups.push(group);
+    group={task,id:task&&!groups.some(value=>value.task===task)?`turn:${task}`:!previous?'unattributed':`item:${item.id}`,items:[]};groups.push(group);
    }
-   group.items.push(items[index]);
-   if(event.type==='task/start')group.startedAt=event.time;
-   if(event.taskStatus)group.status=event.taskStatus;
+   group.items.push(item);
   }
   for(const [index,group]of groups.entries()){
+   const status=taskStatus.get(group.task)||'',started=taskStarted.get(group.task);
    const section=part(`task:${group.id}`,()=>{const node=el('section','agent-run');node.dataset.taskTurn=String(group.task??'unknown');node.dataset.turnId=`dsh:${row.agentId}:${group.id}`;return node;});
    renderParts(section,emit=>{
-    emit('heading',()=>taskHeading(group.task?`任务 ${group.task}`:'任务记录',group.status&&dshStatusLabel({status:group.status}),group.startedAt),JSON.stringify([group.status,group.startedAt]));
+    emit('heading',()=>taskHeading(group.task?`任务 ${group.task}`:'任务记录',status&&dshStatusLabel({status}),started),JSON.stringify([status,started]));
     appendSequence(emit,group.items,`${row.agentId}:run:${group.id}`,row.cwd,index===groups.length-1&&lifecycle(row).tone==='run');
    });
   }
-  if(finalText&&!items.some(item=>item.type==='agentMessage'&&item.text===finalText))part('result',()=>markdown(finalText,row.cwd),JSON.stringify([row.cwd,finalText]));
+  const spoken=items.some(item=>item.type==='agentMessage');
+  if(finalText&&!items.some(item=>item.type==='agentMessage'&&item.text===finalText))part('result',()=>{const node=markdown(finalText,row.cwd);node.insertBefore(roleLabel('子代理最终答复','subagent'),node.firstChild);return node;},JSON.stringify([row.cwd,finalText]));
   let progress='';
   if(lifecycle(row).tone==='run'){
    const stream=live?.partial_text??row.partial_text??'';
    // DSH accumulates public text across steps in the current task. Only show its uncommitted tail.
    const lastEvent=events.at(-1);
-   const spoken=events.filter(event=>event.scope!=='descendant'&&event.taskTurn===lastEvent?.taskTurn&&event.type==='assistant/message'&&event.text);
-   const last=spoken.at(-1)?.text;
+   const said=events.filter(event=>event.scope!=='descendant'&&event.taskTurn===lastEvent?.taskTurn&&event.type==='assistant/message'&&event.text);
+   const last=said.at(-1)?.text;
    const offset=last?stream.lastIndexOf(last):-1;
    progress=offset<0?stream:stream.slice(offset+last.length);
   }
   if(!progress&&!events.length&&!finalText)progress=live?.progress||row.progress||'';
-  if(progress&&progress!==finalText)part('progress',()=>markdown(progress,row.cwd),JSON.stringify([row.cwd,progress]));
+  if(progress&&progress!==finalText)part('progress',()=>{const node=markdown(progress,row.cwd);node.insertBefore(roleLabel('子代理发言（进行中）','subagent'),node.firstChild);return node;},JSON.stringify([row.cwd,progress]));
+  if(!spoken&&!finalText&&!progress&&events.length)part('dsh-no-speech',()=>note('尚未记录子代理的公开发言；当前记录只有工具调用。'));
   const errors=new Set([row.error,row.callError,live?.event_error,live?.status_error,state.dshReadErrors.get(`${scope}:${row.agentId}`)].filter(Boolean));
   for(const error of errors)part(`error:${error}`,()=>el('p','inline-error',boundedText(error,2000)));
   const incomplete=live?.has_more||live?.syncing_history;
   if(incomplete)part('incomplete',()=>el('p','muted','正在同步任务事件'));
-  if(!events.length&&!prompt&&!finalText&&!progress&&!errors.size&&!incomplete)part('empty',()=>el('p','muted','尚无内容'));
+  // A detail with nothing read yet says so while it reads, instead of flashing an empty state.
+  const reading=!!(live?.event_loading||live?.status_loading||cache.get(`${scope}:dsh:${row.agentId}`)?.loading||cache.get(`${scope}:dsh:${row.agentId}`)?.queued);
+  if(!events.length&&!prompt&&!finalText&&!progress&&!errors.size&&!incomplete)part('empty',()=>el('p','muted',reading?'正在读取…':'尚无内容'),reading?'reading':'empty');
+ }
+ // A background refresh must not destroy what the reader selected: a replaced or refocused node
+ // would silently empty the selection and break copying.
+ function selectionPoint(node,offset){
+  const element=node?.nodeType===1?node:node?.parentElement;
+  const owner=element?.closest?.('[data-item-id]')||host;
+  if(!owner||!host.contains(owner))return null;
+  const path=[];
+  for(let current=node;current&&current!==owner;current=current.parentNode){
+   const parent=current.parentNode;if(!parent)return null;
+   path.unshift([...parent.childNodes].indexOf(current));
+  }
+  return {itemId:owner.dataset?.itemId||null,path,offset,nodeType:node.nodeType,nodeName:node.nodeName};
+ }
+ function selectionSnapshot(){
+  const selection=document.getSelection?.();
+  if(!selection||!selection.rangeCount||selection.isCollapsed)return null;
+  const range=selection.getRangeAt(0);
+  const start=selectionPoint(range.startContainer,range.startOffset),end=selectionPoint(range.endContainer,range.endOffset);
+  // Only a selection inside keyed records is restored; anything else is left alone.
+  return start&&end&&start.itemId&&end.itemId?{start,end}:null;
+ }
+ function restoreSelection(snapshot){
+  if(!snapshot)return;
+  const selection=document.getSelection?.();
+  if(!selection)return;
+  if(selection.rangeCount&&!selection.isCollapsed)return;
+  const resolve=({itemId,path,offset,nodeType,nodeName})=>{
+   const owner=itemId?[...host.querySelectorAll('[data-item-id]')].find(row=>row.dataset.itemId===itemId):host;
+   if(!owner)return null;
+   let node=owner;
+   for(const index of path){node=node?.childNodes?.[index];if(!node)return null;}
+   // A rebuilt node with a different shape is never selected by accident.
+   if(node.nodeType!==nodeType||node.nodeName!==nodeName)return null;
+   const limit=typeof node.length==='number'?node.length:node.childNodes?.length??0;
+   return {node,offset:Math.max(0,Math.min(offset,limit))};
+  };
+  const start=resolve(snapshot.start),end=resolve(snapshot.end);
+  if(!start||!end)return;
+  try{
+   const range=document.createRange();
+   range.setStart(start.node,start.offset);range.setEnd(end.node,end.offset);
+   selection.removeAllRanges();selection.addRange(range);
+  }catch{}
  }
  function render({older=false}={}){
+  const selection=selectionSnapshot();
   const thread=state.thread?.id||null;
   if(scope!==thread||scopeServer!==state.serverInstance){
-   scope=thread;scopeServer=state.serverInstance;selected=null;listScroll=0;readGeneration++;nextRefresh=0;historyLoader.reset();
-   readQueue.length=0;for(const saved of cache.values()){saved.artifacts?.clear();saved.imageStore?.clear();}cache.clear();expandedTools.clear();toolDetails.clear();groupOpenChoices.clear();
+   scope=thread;scopeServer=state.serverInstance;selected=null;requestedRun=null;listScroll=0;readGeneration++;nextRefresh=0;historyLoader.reset();
+   readQueue.length=0;for(const saved of cache.values()){saved.artifacts?.clear();saved.imageStore?.clear();}cache.clear();expandedTools.clear();toolDetails.clear();recordDetails.clear();viewStates.clear();lastFocusItem=null;groupOpenChoices.clear();evidenceKey='';
   }
   const list=rows(),row=list.find(value=>identity(value)===selected);
   const previousView=host.firstElementChild;
@@ -457,17 +728,33 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
    });
   });
   if(anchor)restoreHistoryAnchor(scroller,anchor);else if(follow)scroller.scrollTop=scroller.scrollHeight;
-  if(row)historyLoader.fill();
+  if(requestedRun && row && identity(row)===requestedRun.owner){
+   const section=host.querySelector(`[data-task-turn="${requestedRun.turn}"]`);
+   if(section){
+    requestedRun=null;
+    scroller.scrollTop+=section.getBoundingClientRect().top-scroller.getBoundingClientRect().top;
+   }else{
+    const live=dshLive.snapshot().selected;
+    const cursor=live?.events?.[0]?.event_id;
+    if(live?.has_older && cursor!=null && requestedRun.cursor!==cursor){
+     requestedRun.cursor=cursor;
+     // Let the history loader finish the current page before asking for its predecessor.
+     setTimeout(()=>{if(requestedRun?.owner===selected)void historyLoader.request();},0);
+    }
+   }
+  }else if(row)historyLoader.fill();
   if(focusedItem&&!host.contains(focused)){
    const replacement=[...host.querySelectorAll('[data-item-id]')].find(node=>node.dataset.itemId===focusedItem);
    replacement?.querySelector('summary,button')?.focus({preventScroll:true});
   }
+  // Focus restoration above can collapse a selection, so the reader's range is put back last.
+  if(row)restoreSelection(selection);
   hydrate();
  }
  function isDetailOpen(){return !!selected&&scope===(state.thread?.id||null);}
  function back(){
   if(!isDetailOpen())return false;
-  const previous=selected;selected=null;historyLoader.reset();
+  const previous=selected;saveViewState(previous);lastFocusItem=null;selected=null;requestedRun=null;historyLoader.reset();
   const row=rows().find(value=>identity(value)===previous);
   if(row&&!groupOpenChoices.has(listGroup(row)))groupOpenChoices.set(listGroup(row),true);
   if(previous.startsWith('dsh:'))dshLive.selectAgent(null);
@@ -476,14 +763,19 @@ export function createAgentInspector({document,state,host,dshTasks,dshLive,rpc,r
   const group=target?.closest('.agent-list-group');
   (group&&!group.open?group.firstElementChild:target)?.focus({preventScroll:true});return true;
  }
- function open(id,kind){
+ function open(id,kind,taskTurn){
   if(scope!==(state.thread?.id||null))render();
   const row=rows().find(value=>(value.native?value.id:value.agentId)===id&&(!kind||(value.native?'native':'dsh')===kind));
   if(!row)return false;
   const previous=selected;if(!previous)listScroll=scroller.scrollTop;
-  selected=identity(row);if(previous!==selected)historyLoader.reset();
+  if(previous&&previous!==identity(row))saveViewState(previous);
+  selected=identity(row);if(previous!==selected){historyLoader.reset();evidenceKey='';lastFocusItem=null;}
+  const jump=!row.native && Number.isSafeInteger(taskTurn) && taskTurn>0;
+  requestedRun=jump?{owner:selected,turn:taskTurn}:null;
   if(!row.native)dshLive.selectAgent(row.agentId);else if(previous?.startsWith('dsh:'))dshLive.selectAgent(null);
-  render();queueRead(row);scroller.scrollTop=scroller.scrollHeight;host.querySelector('button')?.focus({preventScroll:true});
+  // Everything already read for this agent is drawn first; the queued read only refreshes it.
+  render();queueRead(row);
+  if(!jump&&!restoreViewState(selected)){scroller.scrollTop=scroller.scrollHeight;host.querySelector('button')?.focus({preventScroll:true});}
   return true;
  }
  function refresh(){for(const row of rows())queueRead(row,true);}

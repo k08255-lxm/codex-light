@@ -1,0 +1,115 @@
+/* DSH 供应商分页（设置 → 供应商 → DSH）。
+   颜色、圆角、阴影全部走主题角色令牌，codex / claude / dsh 三套外观与亮暗模式各自保持原有个性；
+   供应商行、按钮、徽标复用 providers-view.css 的既有类，这里只补本页独有的分页条、选择框与模型行。 */
+
+.dshp [hidden] { display: none; }
+
+/* 分页条：与供应商编辑弹窗内的 .provider-tabs 同一形态，尺寸略大以承担页面级切换。 */
+.dshp-tabs {
+  display: flex; gap: 4px; width: fit-content; max-width: 100%;
+  margin: 0 0 16px; padding: 2px;
+  border: 1px solid var(--border); border-radius: var(--r-md);
+}
+.dshp-tabs button {
+  min-height: 32px; padding: 5px 14px;
+  border: 0; border-radius: var(--r-sm);
+  background: transparent; color: var(--secondary); font-size: .8125rem;
+}
+.dshp-tabs button[aria-selected="true"] { background: var(--selected); color: var(--text); font-weight: 600; }
+
+.dshp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 8px; }
+.dshp-head .section-title { margin: 0; font-size: .95rem; }
+
+/* 当前配置：真实来源名称、必要路径、可否编辑、是否当前使用。 */
+.dshp-target { display: grid; gap: 10px; padding: 12px 14px; }
+.dshp-facts { display: grid; gap: 6px; margin: 0; font-size: .8125rem; }
+.dshp-fact { display: grid; grid-template-columns: 4.5em minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.dshp-fact dt { color: var(--tertiary); }
+.dshp-fact dd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; margin: 0; color: var(--text); }
+.dshp-source-name { font-weight: 600; overflow-wrap: anywhere; }
+.dshp-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.dshp-path { min-width: 0; color: var(--secondary); font-size: .75rem; overflow-wrap: anywhere; }
+.dshp-note { margin: 0; }
+
+/* 重写的选择框：按钮 + 定位列表框。焦点始终留在按钮上（aria-activedescendant），
+   因此在弹窗顶层与页面上行为一致，键盘与触屏都可用。 */
+.dshp-picker { display: grid; gap: 6px; min-width: 0; }
+.dshp-picker-label { color: var(--secondary); font-size: .8125rem; font-weight: 550; }
+.dshp-picker-btn {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px;
+  border: 1px solid var(--control-border, var(--border-strong)); border-radius: var(--r-sm);
+  background: var(--control-bg); color: var(--text); font-size: .875rem; text-align: start;
+}
+.dshp-picker-btn:disabled { opacity: .55; cursor: not-allowed; }
+.dshp-picker-btn[aria-expanded="true"] { border-color: var(--focus); }
+.dshp-picker-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dshp-picker-badges { display: inline-flex; flex: none; gap: 4px; }
+.dshp-picker-chevron { flex: none; color: var(--secondary); }
+.dshp-picker-btn[aria-expanded="true"] .dshp-picker-chevron { transform: rotate(180deg); }
+@media (hover: hover) and (pointer: fine) {
+  .dshp-picker-btn:not(:disabled):hover { border-color: var(--secondary); background: var(--control-bg); }
+}
+.dshp-picker-list {
+  position: fixed; z-index: 2147483600; box-sizing: border-box; padding: 4px;
+  width: max-content;
+  min-width: min(max(12rem, var(--dshp-anchor-width)), var(--dshp-viewport-width));
+  max-width: min(max(28rem, var(--dshp-anchor-width)), var(--dshp-viewport-width));
+  max-height: 360px; overflow: auto; overscroll-behavior: contain;
+  /* Same open-state details as the shared select list: clear rows at the rounded edge, no double-tap delay. */
+  scroll-padding-block: 4px; touch-action: manipulation;
+  border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-popover);
+  background: var(--raised); color: var(--text);
+  font-size: .875rem; line-height: 1.5; scrollbar-color: var(--scrollbar) transparent;
+}
+.dshp-picker-option {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px;
+  min-height: 36px; padding: 6px 10px; border-radius: var(--r-sm); cursor: pointer; overflow-wrap: anywhere;
+  touch-action: manipulation;
+}
+.dshp-picker-option-main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.dshp-picker-option-label { font-weight: 550; }
+.dshp-picker-option-desc { grid-column: 1 / -1; color: var(--secondary); font-size: .75rem; overflow-wrap: anywhere; }
+.dshp-picker-option > .ui-icon { color: var(--accent); }
+.dshp-picker-option[aria-selected="true"] { background: var(--selected); }
+.dshp-picker-option[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
+.dshp-picker-list[data-keyboard] .dshp-picker-option[data-active] { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (hover: hover) { .dshp-picker-option:not([aria-disabled="true"]):hover { background: var(--selected); } }
+@media (pointer: coarse) { .dshp-picker-option { min-height: 44px; } }
+
+/* 编辑弹窗：沿用 .provider-dialog 的形态与间距，只补充本页的宽度、写入目标与模型行。 */
+.dshp-dialog { width: min(560px, calc(100vw - 24px)); }
+.dshp-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.dshp-form { display: flex; flex-direction: column; min-height: 0; }
+.dshp-dialog .dshp-picker { margin-bottom: 14px; }
+.dshp-dialog .provider-dialog-actions { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.dshp-write-to { display: flex; flex-wrap: wrap; gap: 2px 6px; margin: 0 0 14px; }
+.dshp-models-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 16px 0 4px; }
+.dshp-models-title { margin: 0; font-size: .875rem; font-weight: 600; }
+.dshp-models { display: grid; gap: 6px; margin: 8px 0 0; }
+.dshp-model-row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.dshp-model-row input { width: 100%; min-width: 0; }
+.dshp-model-actions { display: flex; gap: 2px; }
+
+@media (max-width: 600px) {
+  .dshp-tabs { width: 100%; }
+  .dshp-tabs button { flex: 1 1 0; min-height: 40px; }
+  .dshp-picker-btn { min-height: 44px; font-size: 1rem; }
+  .dshp-picker-option { min-height: 44px; }
+  .dshp-fact { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .dshp-model-row { grid-template-columns: minmax(0, 1fr); }
+  .dshp-model-actions { justify-content: flex-end; }
+  .dshp-dialog { padding: 18px; }
+  /* 16px 起步的输入字号避免手机浏览器在聚焦时放大页面。 */
+  .dshp-dialog input, .dshp-model-row input { font-size: 16px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-motion="true"]) .dshp-picker-chevron { transition: transform 120ms ease; }
+  :root:not([data-reduced-motion="true"]) .dshp-picker-list { animation: dshp-appear 100ms ease-out; }
+}
+@keyframes dshp-appear { from { opacity: .35; } to { opacity: 1; } }
+
+@media (forced-colors: active) {
+  .dshp-picker-btn, .dshp-picker-list { border: 1px solid ButtonText; }
+  .dshp-picker-option[aria-selected="true"] { outline: 1px solid Highlight; }
+}

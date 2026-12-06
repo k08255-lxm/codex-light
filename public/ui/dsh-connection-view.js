@@ -85,18 +85,83 @@ export function describeConnectionTest(test) {
   return {title:test.outcome==='failed'?'连接测试未通过':'连接测试未能确认',detail:reasons[test.reason]||reasons.unavailable};
 }
 
+// Subagent default permission. The three levels keep the Codex sandbox names the backend
+// reports; an unknown stored value stays visible instead of being silently mapped.
+export const SUBAGENT_PERMISSIONS = Object.freeze([
+  { id: 'read-only', label: '只读', detail: '只能读取，不能修改工作区。' },
+  { id: 'workspace-write', label: '工作区可写', detail: '可读写工作区内的文件。' },
+  { id: 'danger-full-access', label: '完全访问', detail: '无需批准，可访问沙箱外文件和网络。' },
+]);
+
+// Who decides a subagent approval request. The four modes are exactly the ones the backend stores.
+export const SUBAGENT_REVIEWERS = Object.freeze([
+  { id: 'human', label: '每次询问我（默认）', detail: '每次审批都等你决定。' },
+  { id: 'current-model', label: '当前 DSH 模型', detail: '由正在运行该任务的 DSH 模型评估。' },
+  { id: 'guardian', label: 'Codex 配置的审批模型', detail: '由 Codex 配置的审批模型评估。' },
+  { id: 'selected-model', label: '指定模型', detail: '由下方选择的 DSH 模型评估。' },
+]);
+
+/** Which bridge the setting actually affects. Pure for tests. */
+export function describePermissionScope({ scope = null, registration = null } = {}) {
+  const actual = typeof scope === 'string' && scope ? scope : typeof registration?.scope === 'string' && registration.scope ? registration.scope : null;
+  if (actual === 'bundled-only') return '此设置仅用于码舱随包桥。';
+  if (actual === 'external') return '此设置对该外部桥生效。';
+  if (registration?.state === 'external') return '此设置对该外部桥生效。';
+  if (registration?.state === 'bundled') return '此设置仅用于码舱随包桥。';
+  return '此设置用于当前 DSH 桥。';
+}
+
+// Automatic default-connection states that mean the bridge is waiting on old work, held back by
+// a history or settings conflict, or could not be verified. A connected, disabled, external or
+// normally starting bridge already reads correctly in the card and adds nothing here.
+const BLOCKED_DEFAULT_CONNECTION = new Set(['activeTasks', 'sourceBusy', 'sourceChanged', 'migrationUnavailable', 'historyConflict', 'settingsConflict', 'unsupportedHistory', 'unavailable', 'overridden']);
+
+/** The backend's own explanation for a blocked default connection. Pure for tests. */
+export function describeDefaultConnection(status) {
+  const info = status?.defaultConnection;
+  if (!info || typeof info !== 'object' || !BLOCKED_DEFAULT_CONNECTION.has(info.state)) return '';
+  return typeof info.message === 'string' && info.message.trim() ? info.message : '';
+}
+
 export function mountDshConnection(host, { api, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), followUps = 5, followUpMs = 2000, onChange = () => {}, onModelSaved = () => {}, runtimeTarget = () => 'native' }) {
   const document = host.ownerDocument;
   let status = null, result = null, busy = false, connecting = false, generation = 0, pathDraft = '', message = { text: '', error: false };
   let savingModel = false, active = false, catalogGeneration = 0, catalogRefreshPending = false;
   let mode = null, context = runtimeTarget(), factsOpen = false, testing = false, testResult = null;
+  // The default permission has its own state, request and feedback; it never shares the model save.
+  let permission = { loading: false, available: false, value: null, scope: null, error: '', feedback: '', feedbackError: false };
+  let savingPermission = false, permissionGeneration = 0, permissionControls = null;
+  // The approval reviewer has its own state, request and feedback as well.
+  let reviewer = { loading: false, attempted: false, available: false, value: { mode: 'human' }, error: '', feedback: '', feedbackError: false };
+  let savingReviewer = false, reviewerGeneration = 0, reviewerControls = null;
   const root = el(document, 'section', 'dshcfg dshconn');
   host.replaceChildren(root);
 
-  async function load(mine, reloadCatalog = false) {
-    busy = true; render();
-    try { const next = await api('/api/dsh/connection/status', mode ? { mode } : {}); if (mine !== generation) return; if(next.modelStatusAvailable&&!next.modelDefaults&&status?.modelDefaults) next.modelDefaults=status.modelDefaults; status = next; if(next.modelStatusAvailable&&(!next.modelDefaults||reloadCatalog)) void refreshModels(reloadCatalog); }
-    catch (error) { if (mine !== generation) return; status = null; message = { text: `无法读取连接状态：${error.message}`, error: true }; }
+  function resetPermission(loading) {
+    permissionGeneration++;
+    permission = { loading, available: false, value: null, scope: null, error: '', feedback: '', feedbackError: false };
+  }
+  function resetReviewer(loading) {
+    reviewerGeneration++;
+    reviewer = { loading, attempted: false, available: false, value: { mode: 'human' }, error: '', feedback: '', feedbackError: false };
+  }
+  const readFailure = text => /^HTTP 404$/.test(text) ? '当前后端尚未提供子代理默认权限设置。' : text || '暂时无法读取子代理默认权限。';
+  const reviewerReadFailure = text => /^HTTP 404$/.test(text) ? '当前后端尚未提供审批方式设置。' : text || '暂时无法读取审批方式。';
+  /** An unknown or incomplete answer is never guessed: it falls back to asking the person. */
+  function normalizeReviewer(raw) {
+    const mode = SUBAGENT_REVIEWERS.some(row => row.id === raw?.mode) ? raw.mode : 'human';
+    if (mode !== 'selected-model') return { mode };
+    const provider = typeof raw?.provider === 'string' ? raw.provider.trim() : '';
+    const model = typeof raw?.model === 'string' ? raw.model.trim() : '';
+    return provider && model ? { mode, provider, model } : { mode: 'human' };
+  }
+
+  async function load(mine, reloadCatalog = false, withPermission = true) {
+    busy = true;
+    if (withPermission) { resetPermission(true); resetReviewer(true); }
+    render();
+    try { const next = await api('/api/dsh/connection/status', mode ? { mode } : {}); if (mine !== generation) return; if(next.modelStatusAvailable&&!next.modelDefaults&&status?.modelDefaults) next.modelDefaults=status.modelDefaults; status = next; if(next.modelStatusAvailable&&(!next.modelDefaults||reloadCatalog)) void refreshModels(reloadCatalog); if (withPermission) { if (next.selectionRequired) { resetPermission(false); resetReviewer(false); } else { void loadPermission(); void loadReviewer(); } } }
+    catch (error) { if (mine !== generation) return; status = null; message = { text: `无法读取连接状态：${error.message}`, error: true }; if (withPermission) { resetPermission(false); resetReviewer(false); } }
     finally { if (mine === generation) { busy = false; render(); } }
   }
   async function checkConnection(reloadCatalog = false) {
@@ -121,18 +186,21 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     if (savingModel) { catalogRefreshPending = true; return; }
     target.modelDefaults = { ...target.modelDefaults, ...catalog };
     const editor=root.querySelector('.dsh-default-model');
-    if(editor) editor.replaceWith(modelSettings()); else render();
+    if(editor) {
+      editor.replaceWith(modelSettings());
+      reviewerControls?.refreshCatalog();
+    } else render();
   }
   // After a registration, follow the real runtime status for a bounded time; never infer it.
   async function follow(mine) {
     for (let round = 0; round < followUps; round++) {
       if (mine !== generation || SETTLED.has(status?.runtime?.state) || status?.registration?.state !== 'bundled') return;
       await wait(followUpMs); if (mine !== generation) return;
-      await load(mine);
+      await load(mine, false, false);
     }
   }
   async function connect() {
-    if (connecting || busy || testing || savingModel || !describeConnection(status).action) return;
+    if (connecting || busy || testing || savingModel || savingPermission || savingReviewer || !describeConnection(status).action) return;
     const executablePath = pathDraft.trim();
     const mine = ++generation; connecting = true; busy = true; result = null; message = { text: '正在注册…', error: false }; render();
     let planned = false;
@@ -180,9 +248,9 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     const heading=el(document,'h2','section-title card-title');
     heading.append(icon(document,'plug'),document.createTextNode('DSH MCP 连接'));
     titles.append(heading);
-    const reload = refreshButton(document,'重新检查连接'); reload.disabled = busy || testing || connecting || savingModel;
+    const reload = refreshButton(document,'重新检查连接'); reload.disabled = busy || testing || connecting || savingModel || savingPermission || savingReviewer;
     reload.addEventListener('click', () => {
-      if (savingModel || busy || testing || connecting) return;
+      if (savingModel || savingPermission || savingReviewer || busy || testing || connecting) return;
       message = {text:'',error:false};
       void checkConnection(true);
     });
@@ -191,10 +259,10 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
   }
   function modePicker() {
     const field = el(document, 'label', 'field', 'DSH 所在环境');
-    const picker = el(document, 'select');picker.setAttribute('aria-label', 'DSH 所在环境');picker.disabled = connecting || savingModel;
+    const picker = el(document, 'select');picker.setAttribute('aria-label', 'DSH 所在环境');picker.disabled = connecting || savingModel || savingPermission || savingReviewer;
     for(const [value,label] of [['','请选择'],['native-wsl','WSL 原生 DSH'],['windows','Windows DSH']]){const option=el(document,'option','',label);option.value=value;picker.append(option);}
     picker.value=mode||'';
-    picker.addEventListener('change',()=>{if(connecting||savingModel){picker.value=mode||'';return;}mode=picker.value||null;status=null;result=null;pathDraft='';message={text:'',error:false};void checkConnection();});
+    picker.addEventListener('change',()=>{if(connecting||savingModel||savingPermission||savingReviewer){picker.value=mode||'';return;}mode=picker.value||null;status=null;result=null;pathDraft='';message={text:'',error:false};resetPermission(true);resetReviewer(true);void checkConnection();});
     field.append(picker);
     return field;
   }
@@ -241,7 +309,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
       row.append(icon(document, 'file', { size: 16 }), input);
     }
     const button = el(document, 'button', 'btn primary', connecting ? '正在连接…' : '连接 DSH'); button.type = 'button';
-    button.disabled = busy || connecting || (view.action === 'connectWithPath' && !pathDraft.trim());
+    button.disabled = busy || connecting || savingPermission || (view.action === 'connectWithPath' && !pathDraft.trim());
     button.addEventListener('click', connect);
     row.append(button); panel.append(row);
     return panel;
@@ -356,6 +424,264 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     reset.addEventListener('click', () => save(null));
     row.append(submit, reset); form.append(row); panel.append(form,feedback); fillOptions(); return panel;
   }
+  // The permission read is its own request: a late answer from a previous environment or from
+  // before a save never overwrites the current state.
+  async function loadPermission() {
+    const mine = ++permissionGeneration;
+    permission = { ...permission, loading: true, available: false, error: '', feedback: '', feedbackError: false };
+    renderPermission();
+    let next = null, failure = '';
+    try { next = await api('/api/dsh/connection/permissionStatus', mode ? { mode } : {}); }
+    catch (error) { failure = error?.message || ''; }
+    if (mine !== permissionGeneration || !active) return;
+    permission = {
+      loading: false,
+      available: next?.available === true,
+      value: typeof next?.permission === 'string' ? next.permission : null,
+      scope: typeof next?.scope === 'string' ? next.scope : null,
+      error: next?.available === true ? '' : (typeof next?.error === 'string' && next.error) || readFailure(failure),
+      feedback: '', feedbackError: false,
+    };
+    renderPermission();
+  }
+  async function savePermission(value) {
+    if (busy || savingPermission || savingReviewer || !SUBAGENT_PERMISSIONS.some(level => level.id === value)) return;
+    savingPermission = true;
+    permissionControls?.update();
+    renderConnection();
+    const currentMode = mode, mine = permissionGeneration;
+    try {
+      const next = await api('/api/dsh/connection/savePermission', { ...(currentMode ? { mode: currentMode } : {}), permission: value });
+      if (next?.available !== true || typeof next?.permission !== 'string') throw new Error(typeof next?.error === 'string' ? next.error : '未取得保存结果。');
+      if (!active || mine !== permissionGeneration || mode !== currentMode) return;
+      permission = { ...permission, loading: false, available: true, value: next.permission, scope: typeof next.scope === 'string' ? next.scope : permission.scope, error: '', feedback: '已保存，下次新建子代理时生效。', feedbackError: false };
+    } catch (error) {
+      if (!active || mine !== permissionGeneration || mode !== currentMode) return;
+      permission = { ...permission, feedback: error?.message || '保存失败。', feedbackError: true };
+    } finally {
+      savingPermission = false;
+      if (active) { renderConnection(); renderPermission(); }
+    }
+  }
+  function permissionSettings() {
+    permissionControls = null;
+    const panel = el(document, 'section', 'settings-card dsh-default-permission');
+    // The wide layout places the connection and model cards side by side; this card takes the row below them.
+    panel.style.gridColumn = '1 / -1';
+    const heading = el(document, 'h2', 'section-title card-title');
+    heading.append(icon(document, 'shield'), document.createTextNode('子代理默认权限'));
+    panel.append(heading);
+    if (permission.loading) {
+      const note = el(document, 'p', 'fine loading-label', '正在读取默认权限…');
+      note.setAttribute('role', 'status');
+      panel.append(note);
+      return panel;
+    }
+    if (!permission.available) {
+      panel.append(el(document, 'p', 'inline-error', permission.error || '暂时无法读取默认权限。'));
+      return panel;
+    }
+    panel.append(el(document, 'p', 'fine', describePermissionScope({ scope: permission.scope, registration: status?.registration })));
+    const rules = el(document, 'p', 'fine', '新建子代理且任务未指定权限时使用；单次任务里显式选择的权限优先。保存后不会改动任何已有任务，已有任务无需重启。');
+    rules.id = 'dsh-permission-rules';
+    panel.append(rules);
+    const levels = el(document, 'p', 'fine');
+    for (const [index, level] of SUBAGENT_PERMISSIONS.entries()) {
+      if (index) levels.append(document.createTextNode(' '));
+      levels.append(el(document, 'strong', '', level.label + '：'), document.createTextNode(level.detail));
+    }
+    panel.append(levels, el(document, 'p', 'fine', '仅本机可管理。'));
+    const form = el(document, 'form', 'dsh-default-fields');
+    const field = el(document, 'label', 'field', '默认权限');
+    const select = el(document, 'select');
+    select.setAttribute('aria-describedby', 'dsh-permission-rules');
+    field.append(select); form.append(field);
+    const known = new Set(SUBAGENT_PERMISSIONS.map(level => level.id));
+    for (const level of SUBAGENT_PERMISSIONS) { const option = el(document, 'option', '', level.label); option.value = level.id; select.append(option); }
+    const current = permission.value;
+    if (!current || !known.has(current)) {
+      // An unknown or unset stored value stays visible; saving requires an explicit known level.
+      const other = el(document, 'option', '', current ? `${current}（当前设置）` : '未设置');
+      other.value = current || ''; other.disabled = true;
+      select.append(other);
+    }
+    select.value = current || '';
+    const row = el(document, 'div', 'actions');
+    const submit = el(document, 'button', 'btn primary', '保存默认权限'); submit.type = 'submit';
+    function update() {
+      submit.disabled = busy || savingPermission || !known.has(select.value) || select.value === permission.value;
+      select.disabled = busy || savingPermission;
+    }
+    row.append(submit); form.append(row);
+    const feedback = el(document, 'p', permission.feedbackError ? 'inline-error' : 'fine', permission.feedback);
+    feedback.setAttribute('role', 'status');
+    feedback.hidden = !permission.feedback;
+    panel.append(form, feedback);
+    select.addEventListener('change', update);
+    form.addEventListener('submit', event => { event.preventDefault(); if (known.has(select.value) && select.value !== permission.value) void savePermission(select.value); });
+    permissionControls = { update };
+    update();
+    return panel;
+  }
+  function renderPermission() {
+    permissionControls = null;
+    const current = root.querySelector('.dsh-default-permission');
+    if (current) current.replaceWith(permissionSettings()); else render();
+  }
+  // The approval reviewer read is its own request: a late answer from a previous environment or from
+  // before a save never overwrites the current state.
+  async function loadReviewer() {
+    const mine = ++reviewerGeneration;
+    reviewer = { ...reviewer, loading: true, attempted: true, available: false, error: '', feedback: '', feedbackError: false };
+    renderReviewer();
+    let next = null, failure = '';
+    try { next = await api('/api/dsh/connection/reviewerStatus', mode ? { mode } : {}); }
+    catch (error) { failure = error?.message || ''; }
+    if (mine !== reviewerGeneration || !active) return;
+    const available = next?.available === true;
+    reviewer = {
+      loading: false, attempted: true, available,
+      // Anything that cannot be confirmed stays on the safe answer: ask the person.
+      value: available ? normalizeReviewer(next.reviewer) : { mode: 'human' },
+      error: available ? '' : (typeof next?.error === 'string' && next.error) || reviewerReadFailure(failure),
+      feedback: '', feedbackError: false,
+    };
+    renderReviewer();
+  }
+  async function saveReviewer(value) {
+    if (busy || savingReviewer || savingPermission || !SUBAGENT_REVIEWERS.some(row => row.id === value?.mode)) return;
+    savingReviewer = true;
+    reviewerControls?.update();
+    renderConnection();
+    const currentMode = mode, mine = reviewerGeneration;
+    try {
+      const next = await api('/api/dsh/connection/saveReviewer', { ...(currentMode ? { mode: currentMode } : {}), reviewer: value });
+      if (next?.available !== true || !next?.reviewer) throw new Error(typeof next?.error === 'string' ? next.error : '未取得保存结果。');
+      if (!active || mine !== reviewerGeneration || mode !== currentMode) return;
+      reviewer = { ...reviewer, loading: false, attempted: true, available: true, value: normalizeReviewer(next.reviewer), error: '', feedback: '已保存，下次审批时生效。', feedbackError: false };
+    } catch (error) {
+      if (!active || mine !== reviewerGeneration || mode !== currentMode) return;
+      reviewer = { ...reviewer, feedback: error?.message || '保存失败。', feedbackError: true };
+    } finally {
+      savingReviewer = false;
+      if (active) { renderConnection(); renderReviewer(); }
+    }
+  }
+  function reviewerSettings() {
+    reviewerControls = null;
+    const panel = el(document, 'section', 'settings-card dsh-default-reviewer');
+    // Same row rule as the default permission card above it.
+    panel.style.gridColumn = '1 / -1';
+    const heading = el(document, 'h2', 'section-title card-title');
+    heading.append(icon(document, 'review'), document.createTextNode('审批方式'));
+    panel.append(heading);
+    if (reviewer.loading) {
+      const note = el(document, 'p', 'fine loading-label', '正在读取审批方式…');
+      note.setAttribute('role', 'status');
+      panel.append(note);
+      return panel;
+    }
+    if (!reviewer.available) {
+      panel.append(el(document, 'p', 'inline-error', (reviewer.error || '暂时无法读取审批方式。') + '审批按每次询问我处理。'));
+      return panel;
+    }
+    const rules = el(document, 'p', 'fine', '子代理的审批请求由谁决定；单次任务里显式指定的审批方式优先。保存后不会改动已有任务。');
+    rules.id = 'dsh-reviewer-rules';
+    panel.append(rules);
+    const modes = el(document, 'p', 'fine');
+    for (const [index, row] of SUBAGENT_REVIEWERS.entries()) {
+      if (index) modes.append(document.createTextNode(' '));
+      modes.append(el(document, 'strong', '', row.label + '：'), document.createTextNode(row.detail));
+    }
+    panel.append(modes, el(document, 'p', 'fine', '仅本机可管理。'));
+    const form = el(document, 'form', 'dsh-default-fields');
+    const field = el(document, 'label', 'field', '审批方式');
+    const select = el(document, 'select');
+    select.setAttribute('aria-describedby', 'dsh-reviewer-rules');
+    for (const row of SUBAGENT_REVIEWERS) { const option = el(document, 'option', '', row.label); option.value = row.id; select.append(option); }
+    select.value = reviewer.value.mode;
+    field.append(select); form.append(field);
+    // 指定模型 reuses this page's real DSH model catalog; a model outside it is typed in.
+    const savedKey = reviewer.value.mode === 'selected-model' ? modelKey(reviewer.value) : '';
+    const modelField = el(document, 'label', 'field', '指定模型');
+    const catalog = el(document, 'select');
+    const known = new Map();
+    function populateCatalog(selectedKey) {
+      const selected = known.get(selectedKey);
+      known.clear();
+      for (const row of status?.modelDefaults?.models || []) known.set(modelKey(row), row);
+      if (savedKey && !known.has(savedKey)) known.set(savedKey, { ...reviewer.value, name: `${reviewer.value.model} · ${reviewer.value.provider}（已保存）` });
+      if (selected && !known.has(selectedKey)) known.set(selectedKey, selected);
+      const groups = new Map(), labelCounts = new Map();
+      for (const [key, choice] of known) {
+        let group = groups.get(choice.provider);
+        if (!group) { const label = choice.providerName || choice.provider; group = { label, entries: [] }; groups.set(choice.provider, group); labelCounts.set(label, (labelCounts.get(label) || 0) + 1); }
+        group.entries.push([key, choice]);
+      }
+      const customOption = el(document, 'option', '', '自定义（手动填写）'); customOption.value = '';
+      catalog.replaceChildren(customOption);
+      for (const [provider, { label, entries }] of groups) {
+        const group = el(document, 'optgroup');
+        group.label = labelCounts.get(label) > 1 ? `${label}（${provider}）` : label;
+        for (const [key, choice] of entries) { const option = el(document, 'option', '', choice.name); option.value = key; option.title = `${choice.model} · ${provider}`; group.append(option); }
+        catalog.append(group);
+      }
+      catalog.value = selectedKey;
+    }
+    populateCatalog(savedKey);
+    modelField.append(catalog);
+    const customField = el(document, 'div', 'dsh-reviewer-custom');
+    const providerField = el(document, 'label', 'field', '提供商 ID');
+    const providerInput = el(document, 'input'); providerInput.autocomplete = 'off'; providerInput.spellcheck = false;
+    providerField.append(providerInput);
+    const modelIdField = el(document, 'label', 'field', '模型 ID');
+    const modelIdInput = el(document, 'input'); modelIdInput.autocomplete = 'off'; modelIdInput.spellcheck = false;
+    modelIdField.append(modelIdInput);
+    customField.append(providerField, modelIdField);
+    const hint = el(document, 'p', 'fine'); hint.setAttribute('role', 'status'); hint.hidden = true;
+    form.append(modelField, customField, hint);
+    const row = el(document, 'div', 'actions');
+    const submit = el(document, 'button', 'btn primary', '保存审批方式'); submit.type = 'submit';
+    row.append(submit); form.append(row);
+    const feedback = el(document, 'p', reviewer.feedbackError ? 'inline-error' : 'fine', reviewer.feedback);
+    feedback.setAttribute('role', 'status');
+    feedback.hidden = !reviewer.feedback;
+    panel.append(form, feedback);
+    function currentValue() {
+      const mode = select.value;
+      if (mode !== 'selected-model') return { mode };
+      if (catalog.value) { const choice = known.get(catalog.value); return choice ? { mode, provider: choice.provider, model: choice.model } : null; }
+      const provider = providerInput.value.trim(), model = modelIdInput.value.trim();
+      if (!/^[\w][\w.-]{0,99}$/.test(provider) || !/^[\w][\w.+:/-]{0,254}$/.test(model) || model.includes('://')) return null;
+      return { mode, provider, model };
+    }
+    function update() {
+      const value = currentValue();
+      const same = !!value && JSON.stringify(value) === JSON.stringify(reviewer.value);
+      submit.disabled = busy || savingReviewer || !value || same;
+      select.disabled = busy || savingReviewer;
+      catalog.disabled = busy || savingReviewer;
+      providerInput.disabled = modelIdInput.disabled = busy || savingReviewer;
+      modelField.hidden = select.value !== 'selected-model';
+      customField.hidden = select.value !== 'selected-model' || catalog.value !== '';
+      const invalid = select.value === 'selected-model' && !value ? '请选择模型，或填写有效的提供商 ID 和模型 ID。' : '';
+      if (hint.textContent !== invalid) hint.textContent = invalid;
+      hint.hidden = !invalid;
+    }
+    select.addEventListener('change', update);
+    catalog.addEventListener('change', update);
+    providerInput.addEventListener('input', update);
+    modelIdInput.addEventListener('input', update);
+    form.addEventListener('submit', event => { event.preventDefault(); const value = currentValue(); if (value && JSON.stringify(value) !== JSON.stringify(reviewer.value)) void saveReviewer(value); });
+    reviewerControls = { update, refreshCatalog() { populateCatalog(catalog.value); update(); } };
+    update();
+    return panel;
+  }
+  function renderReviewer() {
+    reviewerControls = null;
+    const current = root.querySelector('.dsh-default-reviewer');
+    if (current) current.replaceWith(reviewerSettings()); else render();
+  }
   function connectionCard() {
     const connection=el(document,'section','settings-card dsh-connection-card');
     connection.append(header());
@@ -368,7 +694,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
       }
       appendMessage(connection);return connection;
     }
-    if(status.selectionRequired){connection.append(el(document,'p','fine',describeConnection(status).detail));appendMessage(connection);return connection;}
+    if(status.selectionRequired){connection.append(el(document,'p','fine',describeConnection(status).detail));appendDefaultNote(connection);appendMessage(connection);return connection;}
     const view = describeConnection(status, result);
     const checked=testResult&&describeConnectionTest(testResult);
     const box = el(document, 'div', 'dshcfg-activation'); box.dataset.tone = checked?({passed:'ok',failed:'fail',inconclusive:'warn'}[testResult.outcome]):view.tone; box.setAttribute('role', 'status');
@@ -386,6 +712,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     if(meta.childElementCount)box.append(meta);
     if(checked?.detail||view.detail)box.append(el(document,'p','',checked?.detail||view.detail));
     if(view.next && (!checked || status.runtime?.state==='connected' && view.tone==='warn'))box.append(el(document,'p','dshconn-next',view.next));
+    appendDefaultNote(box);
     const details=el(document,'details','dshconn-details');
     details.open=factsOpen;
     details.addEventListener('toggle',()=>{if(details.isConnected)factsOpen=details.open;});
@@ -400,9 +727,14 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
   function render() {
     root.replaceChildren(connectionCard());
     if (status?.modelDefaults || status?.modelStatusAvailable) root.append(modelSettings());
+    // No environment is chosen yet, so there is nothing this setting could apply to.
+    if (!status?.selectionRequired && (status || permission.loading || permission.available || reviewer.loading || reviewer.attempted)) { root.append(permissionSettings()); root.append(reviewerSettings()); }
   }
   function renderConnection() { root.firstElementChild.replaceWith(connectionCard()); }
   function appendMessage(connection) { if (!message.text) return; const p = el(document, 'p', message.error ? 'inline-error' : 'fine', message.text); p.setAttribute('role', 'status'); connection.append(p); }
+  // Only a blocked default connection produces an element, so a connected or normally starting
+  // bridge never reserves space.
+  function appendDefaultNote(parent) { const note = describeDefaultConnection(status); if (note) parent.append(el(document, 'p', 'dshconn-default-note', note)); }
   render();
   return {
     activate() {
@@ -415,7 +747,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     },
     refreshModels,
     // Leaving the page stops follow-ups; an in-flight connect still finishes server-side and is re-read on return.
-    deactivate() { active = false; testing=false; testResult=null; generation++; catalogGeneration++; catalogRefreshPending = false; busy = connecting; },
+    deactivate() { active = false; testing=false; testResult=null; generation++; catalogGeneration++; catalogRefreshPending = false; permissionGeneration++; permissionControls = null; reviewerGeneration++; reviewerControls = null; busy = connecting; },
     snapshot: () => ({ status, result, busy, connecting }),
   };
 }

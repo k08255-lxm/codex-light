@@ -7,6 +7,9 @@ METHODS.add('turn/settings/update');
 METHODS.add('sideChat/start');METHODS.add('sideChat/send');
 METHODS.add('app-update/download');METHODS.add('app-update/install');
 const ATTACHMENT_METHODS = new Set(['turn/start', 'turn/steer']);
+// The main engine is chosen once, when the conversation is created. Later calls route by threadId.
+const ENGINE_METHODS = new Set(['thread/start']);
+const ENGINES = new Set(['codex', 'dsh']);
 const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const stableVersion = value => typeof value === 'string' && value.length <= 256 && STABLE_VERSION.test(value);
 const INSTANCE = /^[a-f0-9]{32}$/i;
@@ -18,17 +21,19 @@ function metadata(record) {
     ...(record.method?.startsWith('app-update/') && stableVersion(record.appVersion) ? {appVersion:record.appVersion} : {}),
     status: record.status === 'pending' ? 'pending' : record.status === 'inFlight' ? 'inFlight' : 'unknown' };
 }
-export function makeMutation(serverInstance, method, params, { now = Date.now(), uuid = globalThis.crypto.randomUUID(), attachmentIds = [], fileAttachmentIds = [], confirmedFileAttachmentIds = [], confirmed = false, permissionMode } = {}) {
+export function makeMutation(serverInstance, method, params, { now = Date.now(), uuid = globalThis.crypto.randomUUID(), attachmentIds = [], fileAttachmentIds = [], confirmedFileAttachmentIds = [], confirmed = false, permissionMode, engine } = {}) {
   if (!INSTANCE.test(serverInstance || '')) throw new Error('尚未获取本地服务实例，不能安全发送请求。');
   if (!METHODS.has(method)) throw new Error('该操作不属于支持的任务变更。');
   if (!Number.isSafeInteger(now) || now < 0 || !UUID.test(uuid)) throw new Error('无法生成有效的请求标识。');
+  if (engine !== undefined && (!ENGINES.has(engine) || !ENGINE_METHODS.has(method))) throw new Error('引擎参数无效。');
   if (!Array.isArray(attachmentIds) || attachmentIds.length > 5 || new Set(attachmentIds).size !== attachmentIds.length || attachmentIds.some(id => !UUID.test(id)) || (attachmentIds.length && !ATTACHMENT_METHODS.has(method))) throw new Error('附件请求标识无效。');
   for (const ids of [fileAttachmentIds, confirmedFileAttachmentIds]) if (!Array.isArray(ids) || ids.length > 5 || new Set(ids).size !== ids.length || ids.some(id => !UUID.test(id)) || (ids.length && !ATTACHMENT_METHODS.has(method))) throw new Error('文件附件请求标识无效。');
   if (attachmentIds.length + fileAttachmentIds.length > 5 || confirmedFileAttachmentIds.some(id => !fileAttachmentIds.includes(id))) throw new Error('附件总数或风险确认无效。');
   const clone = JSON.parse(JSON.stringify(params));
   if(method.startsWith('app-update/')&&!stableVersion(clone?.version))throw new Error('应用更新版本无效。');
   const requestId = `${serverInstance}:${now}:${uuid}`;
-  return { envelope: { requestId, method, params: clone, ...(permissionMode ? {permissionMode} : {}), ...(confirmed === true ? {confirmed:true} : {}), ...(attachmentIds.length ? {attachmentIds: [...attachmentIds]} : {}), ...(fileAttachmentIds.length ? {fileAttachmentIds:[...fileAttachmentIds]} : {}), ...(confirmedFileAttachmentIds.length ? {confirmedFileAttachmentIds:[...confirmedFileAttachmentIds]} : {}) }, marker: { requestId, method, serverInstance, createdAt: now,
+  // Codex is the unspecified original path, so only an explicit DSH engine travels with the request.
+  return { envelope: { requestId, method, params: clone, ...(engine === 'dsh' ? {engine} : {}), ...(permissionMode ? {permissionMode} : {}), ...(confirmed === true ? {confirmed:true} : {}), ...(attachmentIds.length ? {attachmentIds: [...attachmentIds]} : {}), ...(fileAttachmentIds.length ? {fileAttachmentIds:[...fileAttachmentIds]} : {}), ...(confirmedFileAttachmentIds.length ? {confirmedFileAttachmentIds:[...confirmedFileAttachmentIds]} : {}) }, marker: { requestId, method, serverInstance, createdAt: now,
     threadId: typeof clone.threadId === 'string' ? clone.threadId : null,
     turnId: typeof clone.turnId === 'string' ? clone.turnId : null, ...(method.startsWith('app-update/')?{appVersion:clone.version}:{}), status: 'inFlight' } };
 }
@@ -62,10 +67,10 @@ export class PendingMutations {
     catch { this.storageError = '无法保存待确认请求记录。为避免重复任务，已暂停新的发送。'; throw new Error(this.storageError); }
     this.records = next; this.storageError = null;
   }
-  begin(serverInstance, method, params, {attachmentIds = [], fileAttachmentIds = [], confirmedFileAttachmentIds = [], confirmed = false, permissionMode} = {}) {
+  begin(serverInstance, method, params, {attachmentIds = [], fileAttachmentIds = [], confirmedFileAttachmentIds = [], confirmed = false, permissionMode, engine} = {}) {
     if (this.storageError) throw new Error(this.storageError);
     if (this.records.size >= 20) throw new Error('待确认请求过多，请先确认已有请求。');
-    const operation = makeMutation(serverInstance, method, params, { now: this.now(), uuid: this.uuid(), attachmentIds, fileAttachmentIds, confirmedFileAttachmentIds, confirmed, permissionMode });
+    const operation = makeMutation(serverInstance, method, params, { now: this.now(), uuid: this.uuid(), attachmentIds, fileAttachmentIds, confirmedFileAttachmentIds, confirmed, permissionMode, engine });
     if (this.records.has(operation.marker.requestId)) throw new Error('请求标识重复，未发送。');
     const next = new Map(this.records); next.set(operation.marker.requestId, operation.marker); this.commit(next);
     this.envelopes.set(operation.marker.requestId, operation.envelope); return structuredClone(operation.envelope);
@@ -248,8 +253,8 @@ export class PendingReconciler {
   }
 }
 // One visible explanation for every disabled Send state. No retries or mutation.
-export function sendAvailability({connected,serverInstance,sending,loadingThread,busy,uploadingImages,pending,cwd,projectless,hasContent}){
- if(!connected)return{disabled:true,reason:'尚未连接 Codex，消息没有发送。',action:'reconnect'};
+export function sendAvailability({connected,serverInstance,sending,loadingThread,busy,uploadingImages,pending,cwd,projectless,hasContent,offlineReason=''}){
+ if(!connected)return{disabled:true,reason:offlineReason||'尚未连接 Codex，消息没有发送。',action:'reconnect'};
  if(!serverInstance)return{disabled:true,reason:'正在核对本地服务身份，消息没有发送。',action:'reconnect'};
  if(sending)return{disabled:true,reason:'正在发送…',quiet:true};
  if(loadingThread)return{disabled:true,reason:'正在打开对话',quiet:true};

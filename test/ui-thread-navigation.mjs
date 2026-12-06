@@ -86,13 +86,13 @@ try {
   await check('model-only work shows continuous running feedback', async () => {
     await page.locator('.turn-working[data-running="true"]').waitFor({ timeout: 2000 });
     for(const selector of ['.turn-working','.project-group-thread.running .thread-name']){
-      const styles=await page.locator(selector).first().evaluate(node=>[getComputedStyle(node).animationName,getComputedStyle(node).backgroundClip]);
-      assert.deepEqual(styles,['working-shimmer','text']);
+      const style=await page.locator(selector).first().evaluate(node=>getComputedStyle(node).animationName);
+      assert.equal(style,'none');
     }
     assert.equal(await page.locator('.project-group-thread.running').first().evaluate(node=>getComputedStyle(node,'::before').content),'none');
     for(const theme of ['light','dark']){
       await page.evaluate(value=>document.documentElement.dataset.theme=value,theme);
-      assert.equal(await page.locator('.turn-working').evaluate(node=>getComputedStyle(node).backgroundClip),'text');
+      assert.notEqual(await page.locator('.turn-working').evaluate(node=>getComputedStyle(node).webkitTextFillColor),'rgba(0, 0, 0, 0)');
     }
     await page.emulateMedia({forcedColors:'active'});
     assert.equal(await page.locator('.turn-working').evaluate(node=>getComputedStyle(node).animationName),'none');

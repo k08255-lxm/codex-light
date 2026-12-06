@@ -10,15 +10,17 @@ export class Runtime extends EventEmitter {
     this.pending = new Map();
     this.seq = 0;
     this.stderr = '';
-    const launch = runtimeLaunch(config, agent, {...process.env, ...providerEnvironment(), ...config.env});
+    const launch = config.transportLaunch ?? runtimeLaunch(config, agent, {...process.env, ...providerEnvironment(config.providerConfigDir), ...config.env});
     this.child = spawn(launch.command, launch.args, {
-      cwd: agent.cwd, env: launch.env, stdio: ['pipe','pipe','pipe'], windowsHide: true,
+      cwd: launch.cwd??agent.cwd, env: launch.env, stdio: ['pipe','pipe','pipe'], windowsHide: true,
     });
     this.child.stderr.on('data', d => {this.stderr = (this.stderr + d).slice(-8000);});
     createInterface({input:this.child.stdout}).on('line', line => {
       let msg;
       try {msg = JSON.parse(line);} catch {this.emit('diagnostic', 'Invalid SDK JSON: ' + line.slice(0,200)); return;}
-      if (msg.id !== undefined) {
+      if (msg.id !== undefined && typeof msg.method === 'string') {
+        if (!this.emit('request', msg)) this.reply(msg.id, null, {code:-32601,message:'Unsupported SDK host request'});
+      } else if (msg.id !== undefined) {
         const p = this.pending.get(msg.id);
         if (!p) return;
         this.pending.delete(msg.id); clearTimeout(p.timer);
@@ -26,17 +28,22 @@ export class Runtime extends EventEmitter {
       } else this.emit('notification', msg.method, msg.params);
     });
     this.child.on('error', e => this.fail(e));
-    this.child.on('exit', (code, signal) => {
+    // close also fires on a failed spawn, where Node never emits exit.
+    this.child.on('close', (code, signal) => {
       this.exited = true;
       const error = new Error(`DSH exited (${code ?? signal}): ${this.stderr}`);
       this.fail(error); this.emit('exit', error);
     });
     this.child.stdin.on('error', e => this.fail(e));
-    this.exitPromise = new Promise(resolve => this.child.once('exit', resolve));
+    this.exitPromise = new Promise(resolve => this.child.once('close', resolve));
   }
   fail(error) {
     for (const p of this.pending.values()) {clearTimeout(p.timer); p.reject(error);}
     this.pending.clear();
+  }
+  reply(id,result,error) {
+    if(this.exited || this.child.stdin.destroyed)return;
+    this.child.stdin.write(JSON.stringify(error?{jsonrpc:'2.0',id,error}:{jsonrpc:'2.0',id,result})+'\n');
   }
   request(method, params, timeout = 30000) {
     if (this.exited) return Promise.reject(new Error('DSH runtime has exited'));

@@ -17,12 +17,13 @@ function dshChild(parent,item,live) {
 // A thread's own context meter and its descendants' independent requests have
 // different meanings. This index carries lineage and exposes additive usage only.
 export class ConversationChildUsage {
-  constructor({rpc,readUsage,readDshOwner,readDshUsage,onChanged=()=>{},now=Date.now}) {
-    Object.assign(this,{rpc,readUsage,readDshOwner,readDshUsage,onChanged,now});
+  constructor({rpc,readUsage,readDshOwner,readDshUsage,dshSource,onChanged=()=>{},now=Date.now}) {
+    Object.assign(this,{rpc,readUsage,readDshOwner,readDshUsage,dshSource,onChanged,now});
     this.reset();
   }
   reset() {
     this.parents=new Map();this.dsh=new Map();this.descriptions=new Map();this.scans=new Map();
+    this.historyHeads=new Map();this.reads=new Map();
   }
   notifyAncestors(child) {
     const seen=new Set([child]);
@@ -34,7 +35,7 @@ export class ConversationChildUsage {
     const previous=this.parents.get(child);
     if(!validId(parent)||!validId(child)||parent===child||previous===parent||previous&&!fromMetadata)return false;
     this.parents.set(child,parent);
-    if(this.parents.size>4096)this.parents.delete(this.parents.keys().next().value);
+    if(this.parents.size>4096){const [id,owner]=this.parents.entries().next().value;this.parents.delete(id);this.historyHeads.delete(owner);}
     return true;
   }
   remember(thread) {
@@ -50,7 +51,7 @@ export class ConversationChildUsage {
   addDsh(parent,child) {
     if(this.dsh.has(child))return false;
     this.dsh.set(child,parent);
-    if(this.dsh.size>4096)this.dsh.delete(this.dsh.keys().next().value);
+    if(this.dsh.size>4096){const [id,owner]=this.dsh.entries().next().value;this.dsh.delete(id);this.historyHeads.delete(owner);}
     return true;
   }
   observe({method,params={}}) {
@@ -81,7 +82,7 @@ export class ConversationChildUsage {
     }
     return children;
   }
-  async discover(root,scans) {
+  async discover(root,scans,loadDsh) {
     const current=()=>this.scans===scans;
     const issues=new Set();
     // Explicit parent metadata also protects against older engines silently
@@ -105,32 +106,33 @@ export class ConversationChildUsage {
     // MCP children do not appear in the native index. Persisted spawn items
     // also recover native lineage on older engines. A copied item in a user
     // fork needs independent evidence of the original owner.
-    const queue=[],visited=new Set();
+    const queue=[],visited=new Set(),owners=new Map(),heads=new Map();
     const enqueue=parent=>{
       if(visited.has(parent))return;
-      visited.add(parent);queue.push({parent,cursor:null,seenCursors:new Set()});
+      visited.add(parent);queue.push({parent,cursor:null,seenCursors:new Set(),head:{previous:this.historyHeads.get(parent)}});
     };
     enqueue(root);
     for(const child of this.descendants(root))enqueue(child);
     // Round-robin cursors let small child threads finish alongside a long parent.
     for(let index=0;index<queue.length&&current();index++){
-      const {parent,cursor,seenCursors}=queue[index];
+      const {parent,cursor,seenCursors,head}=queue[index];
       try{
         const result=await this.rpc.call('thread/items/list',{threadId:parent,sortDirection:'desc',limit:64,...(cursor&&{cursor})});
         if(!current())return '';
         if(!Array.isArray(result?.data)){issues.add('引擎未返回任务记录。');continue;}
-        for(const {item} of result.data){
+        let reached=false;
+        for(const {item,turnId} of result.data){
+          const anchor=validId(item?.id)?JSON.stringify([turnId??null,item.id]):null;
+          head.first??=anchor;
+          if(anchor&&head.previous===anchor)reached=true;
+          if((item?.tool==='dsh_start'||item?.type==='collabAgentToolCall'&&item.tool==='spawnAgent')&&
+             ['inProgress','running'].includes(item.status))head.unfinished=true;
           const dsh=dshChild(parent,item,false);
           if(dsh)this.addDsh(parent,dsh);
           else if(item?.tool==='dsh_start'&&!dshToolResultParentThreadId(item.result)){
             const dispatch=dshLifecycleEvent(item);
             if(dispatch?.kind==='started'&&validId(dispatch.id)&&!this.dsh.has(dispatch.id)){
-              try{
-                const owner=await this.readDshOwner?.(parent,dispatch.id);
-                if(!current())return '';
-                if(owner===parent)this.addDsh(parent,dispatch.id);
-                else if(!owner)issues.add('DSH 未提供这项任务所属的对话。');
-              }catch{issues.add('读取 DSH 任务归属失败。');}
+              owners.set(JSON.stringify([parent,dispatch.id]),{parent,id:dispatch.id});
             }
           }
           for(const child of spawned(parent,item)){
@@ -147,38 +149,81 @@ export class ConversationChildUsage {
             else if(!this.parents.has(child))issues.add('引擎未提供子代理所属的对话。');
           }
         }
-        if(result.nextCursor){
+        if(result.nextCursor&&!reached){
           if(seenCursors.has(result.nextCursor)){issues.add('任务历史返回了重复的分页位置。');continue;}
           seenCursors.add(result.nextCursor);
-          queue.push({parent,cursor:result.nextCursor,seenCursors});
+          queue.push({parent,cursor:result.nextCursor,seenCursors,head});
+        }else if(!head.unfinished&&head.first){
+          // Descending history is append-only. Revisit the whole overlapping page
+          // to catch updated spawn results. A missing anchor falls back to all pages.
+          heads.set(parent,head.first);
         }
       }catch{issues.add('读取任务历史失败。');}
+    }
+    let local;
+    if(owners.size&&loadDsh){
+      try{local=await loadDsh();}catch{/* The bridge can still verify ownership. */}
+    }
+    for(const {parent,id} of owners.values()){
+      if(!current())return '';
+      try{
+        const owner=local?.agents.get(id)?.parent??await this.readDshOwner?.(parent,id);
+        if(!current())return '';
+        if(owner===parent)this.addDsh(parent,id);
+        else if(!owner)issues.add('DSH 未提供这项任务所属的对话。');
+      }catch{issues.add('读取 DSH 任务归属失败。');}
+    }
+    if(current()&&!issues.size)for(const [parent,first] of heads){
+      this.historyHeads.delete(parent);this.historyHeads.set(parent,first);
+      if(this.historyHeads.size>4096)this.historyHeads.delete(this.historyHeads.keys().next().value);
     }
     return [...issues].join('');
   }
   async read(root) {
     if(!validId(root))throw new TypeError('对话标识无效');
+    if(this.reads.has(root))return this.reads.get(root);
+    const pending=this.measure(root);
+    this.reads.set(root,pending);
+    try{return await pending;}finally{if(this.reads.get(root)===pending)this.reads.delete(root);}
+  }
+  async measure(root){
     const scans=this.scans;
+    let dshRequest,requestedParents;
+    const loadDsh=this.dshSource&&(()=>{
+      const parents=[root,...this.descendants(root)].sort(),key=JSON.stringify(parents);
+      if(key!==requestedParents){requestedParents=key;dshRequest=this.dshSource(parents);}
+      return dshRequest;
+    });
     let scan=scans.get(root);
     if(!scan||this.now()-scan.at>=30000){
-      scan={at:Infinity,promise:this.discover(root,scans).finally(()=>{scan.at=this.now();})};
+      scan={at:Infinity,promise:this.discover(root,scans,loadDsh).finally(()=>{scan.at=this.now();})};
       scans.set(root,scan);
       if(scans.size>64)scans.delete(scans.keys().next().value);
     }
-    const discoveryReason=await scan.promise,discoveryPartial=Boolean(discoveryReason);
-    let tokenPartial=discoveryPartial,measuredPartial=false;
+    let discoveryReason=await scan.promise;
     const assertCurrent=()=>{if(scans!==this.scans)throw new Error('计量所属的引擎已切换');};
     assertCurrent();
     const all=this.descendants(root),children=[...all];
-    const dshAgents=[...this.dsh].filter(([,parent])=>parent===root||all.has(parent));
-    const sources=[...children.map(id=>({id})),...dshAgents.map(([id,parent])=>({id,parent}))];
+    const dshAgents=new Map([...this.dsh].filter(([,parent])=>parent===root||all.has(parent)));
+    let readDsh=this.readDshUsage;
+    if(loadDsh){
+      try{
+        const source=await loadDsh();
+        readDsh=source?.read;
+        for(const [id,{parent}] of source?.agents??[])if(validId(id)&&(parent===root||all.has(parent)))dshAgents.set(id,parent);
+      }catch{discoveryReason+='读取 DSH 任务目录失败。';readDsh=null;}
+      assertCurrent();
+    }
+    const sources=[...children.map(id=>({id})),...[...dshAgents].map(([id,parent])=>({id,parent}))];
+    const discoveryPartial=Boolean(discoveryReason);
+    let tokenPartial=discoveryPartial,measuredPartial=false;
     let missingDsh=0;
     let total=null,usd=null,coveredTokens=0,measuredCount=0,costPartial=false;
     const breakdowns=[],reasons=new Set();
     for(let i=0;i<sources.length;i+=3){
       const group=sources.slice(i,i+3);
       const batch=await Promise.allSettled(group.map(async({id,parent})=>{
-        if(parent)return this.readDshUsage?.(parent,id);
+        if(parent)return readDsh?.(parent,id);
         let thread=this.descriptions.get(id);
         if(!thread){
           try{

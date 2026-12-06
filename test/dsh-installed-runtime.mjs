@@ -35,19 +35,23 @@ try {
   const parent = randomUUID();
   for (const preset of ['standard','minimal']) {
     const sessionId = randomUUID();
-    for (const resume of [false,true]) {
+    for (const [resume,permission] of [[false,'workspace-write'],[true,'danger-full-access'],[true,'read-only']]) {
       const rt = new Runtime({cwd:root,preset}, cfg);
       const rpc = (method,params) => rt.request(method,params).catch(error => {
         throw new Error(`${method} (${preset}, resume=${resume}): ${error.message}`);
       });
       try {
-        await rpc('initialize',{cwd:root,provider:'deepseek-official',model:'deepseek-flash',permission:'read-only',preset,resume,parent});
+        await rpc('initialize',{cwd:root,provider:'deepseek-official',model:'deepseek-flash',permission,preset,resume,parent,parentMessaging:true});
         const compatibility = await rpc('bridge/compatibility',{});
         assert.deepEqual(compatibility.presets, ['standard','minimal']);
         if (!resume) await rpc('parent/seed',{parent,parentTitle:'Runtime fixture',cwd:root});
         const identity = await rpc('session/prepare',{sessionId});
         assert.equal(identity.cwd,root);
-        assert.equal(identity.permission,'read-only');
+        assert.equal(identity.session_id,sessionId);
+        assert.equal(identity.status,'idle');
+        assert.equal(identity.permission,permission);
+        if(resume)assert.equal(identity.title,'Preserved session title');
+        else await rpc('session/rename',{sessionId,title:'Preserved session title'});
         assert.equal(identity.preset,preset);
         assert.ok(identity.session_ids.includes(parent));
         if (version.startsWith('0.2.3-') && resume) {
@@ -60,7 +64,7 @@ try {
         await rpc('session/checkpoint',{sessionId});
         await rt.close().catch(error => {throw new Error(`shutdown (${preset}, resume=${resume}): ${error.message}`);});
         assert.equal(rt.child.exitCode,0,rt.stderr);
-        console.log(JSON.stringify({version,preset,resume,node:process.version,modelCalled:false}));
+        console.log(JSON.stringify({version,preset,resume,permission,node:process.version,modelCalled:false}));
       } finally {
         if (!rt.exited && rt.child.pid) {
           rt.child.kill();

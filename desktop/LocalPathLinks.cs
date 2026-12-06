@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 namespace CodexLight.Desktop;
@@ -71,6 +73,18 @@ internal static class LocalPathLinks {
   ".mp4" or ".m4v" or ".mkv" or ".mov" or ".avi" or ".webm";
  internal static ProcessStartInfo OpenPlan(string path,bool directory)=>
   !directory&&OpensDocument(path)?new ProcessStartInfo(path){UseShellExecute=true,Verb="open"}:Explorer(path,directory);
+ internal static bool IsHtml(string path)=>Path.GetExtension(path).ToLowerInvariant() is ".html" or ".htm";
+ [DllImport("shlwapi.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+ static extern int AssocQueryStringW(uint flags,uint query,string association,string verb,StringBuilder output,ref uint length);
+ internal static ProcessStartInfo BrowserPlan(string path){
+  if(!IsHtml(path))throw new InvalidDataException("Expected an HTML document.");
+  // Resolve the HTTPS handler: HTML files can have an editor as their file association.
+  uint size=32768;var executable=new StringBuilder((int)size);
+  var result=AssocQueryStringW(0x1000,2,"https","open",executable,ref size);
+  if(result!=0||!Path.IsPathFullyQualified(executable.ToString())||!File.Exists(executable.ToString()))throw new InvalidDataException("找不到系统默认浏览器。");
+  var start=new ProcessStartInfo(executable.ToString()){UseShellExecute=false};
+  start.ArgumentList.Add(new Uri(path).AbsoluteUri);return start;
+ }
  internal static bool IsLocalExecutable(string path)=>Regex.IsMatch(path,@"^[A-Za-z]:[\\/]")&&Path.GetExtension(path).Equals(".exe",StringComparison.OrdinalIgnoreCase);
  internal static ProcessStartInfo? ExecutablePlan(string path,ExecutableChoice choice){
   if(choice==ExecutableChoice.Cancel)return null;

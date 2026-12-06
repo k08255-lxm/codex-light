@@ -1,4 +1,4 @@
-import { projectDelegatedEdit } from './delegated-changes.js';
+import { projectDelegatedEdit,sameProjectedChanges,retainMeasuredChanges } from './delegated-changes.js';
 
 const milliseconds = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value * 1000 : null;
 function parentWindow(turn, activeTurnId, now) {
@@ -39,22 +39,33 @@ export class NativeAgentChanges {
   ingest(parentThreadId, thread, {complete = false} = {}) {
     if (parentThreadId !== this.threadId || !this.agents.has(thread?.id) || !Array.isArray(thread.turns)) return false;
     const agent = this.agents.get(thread.id);
+    const oldCwd=agent.cwd,oldTime=agent.createdAtMs,oldFirst=agent.firstTurnId,previous=agent.turns;
     agent.cwd = typeof thread.cwd === 'string' ? thread.cwd : agent.cwd;
     agent.createdAtMs = milliseconds(thread.createdAt) ?? agent.createdAtMs;
-    if (complete) { agent.turns.clear(); agent.firstTurnId = thread.turns[0]?.id || null; }
+    if (complete) { agent.turns=new Map(); agent.firstTurnId = thread.turns[0]?.id || null; }
+    let changed=oldCwd!==agent.cwd||oldTime!==agent.createdAtMs||oldFirst!==agent.firstTurnId;
     for (const turn of thread.turns) {
       if (!turn?.id) continue;
-      const changes = new Map();
+      const previousEdits=new Map((previous.get(turn.id)?.changes||[]).map(e=>[e.id,e]));
+      const changes = new Map((agent.turns.get(turn.id)?.changes||[]).map(change=>[change.id,change]));
       for (const item of turn.items || []) {
-        if (item.type !== 'fileChange' || item.status !== 'completed') continue;
+        if(item.type!=='fileChange')continue;
+        if(['failed','declined','rejected','cancelled','canceled'].includes(item.status)){changes.delete(item.id);continue;}
+        if(item.status!=='completed')continue;
         const edit = projectDelegatedEdit({success:true,changes:item.changes},item);
         const atMs=[item._completedAtMs,item.completedAtMs,item._startedAtMs,item.startedAtMs].find(value=>typeof value==='number'&&Number.isFinite(value)&&value>=0)??null;
-        if (edit?.changes.length) changes.set(item.id,{id:item.id,changes:edit.changes,atMs});
+        if (edit?.changes.length){
+          const old=previousEdits.get(item.id);
+          const rows=retainMeasuredChanges(old?.changes,edit.changes);
+          changes.set(item.id,old?.atMs===atMs&&sameProjectedChanges(old?.changes,rows)?old:{id:item.id,changes:rows,atMs});
+        }
       }
       const retained=(!Array.isArray(turn.items)||turn.itemsView==='notLoaded')?agent.turns.get(turn.id)?.changes||[]:[...changes.values()];
-      agent.turns.set(turn.id,{id:turn.id,start:milliseconds(turn.startedAt),end:milliseconds(turn.completedAt),status:turn.status,changes:retained});
+      const old=previous.get(turn.id),row={id:turn.id,start:milliseconds(turn.startedAt),end:milliseconds(turn.completedAt),status:turn.status,changes:retained};
+      changed ||= !old||old.start!==row.start||old.end!==row.end||old.status!==row.status||old.changes.length!==retained.length||retained.some((r,i)=>r!==old.changes[i]);
+      agent.turns.set(turn.id,row);
     }
-    return true;
+    return changed||complete&&previous.size!==agent.turns.size;
   }
   changes({turns = [], activeTurnId = null, now = Date.now()} = {}) {
     const windows = turns.map(turn => parentWindow(turn,activeTurnId,now)).filter(Boolean);

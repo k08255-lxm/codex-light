@@ -62,11 +62,11 @@
 body .app{height:calc(100dvh - 38px)}
 @media(max-width:760px){.app-titlebar-name{padding-right:0;text-align:left}.app-titlebar{height:36px}body .app{height:calc(100dvh - 36px)}}
 
-.async-input-card{border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:16px;margin:14px 0;max-width:100%}
+.async-input-card{border:1px solid var(--border);border-radius:var(--radius-card);background:var(--surface);padding:16px;margin:14px 0;max-width:100%}
 .async-input-card h3{font-size:14px;margin:0 0 12px;font-weight:600}
 .async-input-card .approval-question{border:0;padding:0;margin:0 0 18px;min-width:0}
 .async-input-card legend{font-size:14px;font-weight:500;padding:0;margin-bottom:10px}
-.async-input-card .approval-choice{display:flex;gap:9px;align-items:start;margin:6px 0;padding:9px 11px;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:var(--canvas)}
+.async-input-card .approval-choice{display:flex;gap:9px;align-items:start;margin:6px 0;padding:9px 11px;border:1px solid var(--border);border-radius:var(--radius-control);cursor:pointer;background:var(--canvas)}
 .async-input-card .approval-choice:has(input:checked){border-color:var(--secondary);background:var(--selected)}
 .async-input-card .approval-choice input{margin:4px 0 0;accent-color:var(--text)}
 .async-input-card textarea{display:block;width:100%;min-height:64px;margin-top:10px;resize:vertical;font-size:13px}
@@ -93,6 +93,8 @@ body .app{height:calc(100dvh - 38px)}
 .agent-run-heading{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--secondary);margin:0 0 12px}
 .agent-run-heading strong{font-weight:600;color:var(--text)}
 .agent-run-heading time{margin-left:auto;font-variant-numeric:tabular-nums}
+.agent-role-label{margin-block-end:5px;font-size:.75rem;font-weight:600;line-height:1.4;color:var(--secondary)}
+.agent-role-label[data-role="parent"]{color:var(--text)}
 .agent-history-controls{display:grid;justify-items:start;gap:6px;margin-bottom:8px}
 .agent-history-status:empty{display:none}
 .agent-history-controls:has(.agent-history-status:empty){display:none}
@@ -157,7 +159,7 @@ body .app{height:calc(100dvh - 38px)}
 #mobile-connection-settings .pref-row{gap:12px;flex-wrap:nowrap}
 #mobile-connection-settings .pref-row button{flex:none;min-height:44px}
 #mobile-connection-settings .pref-row[hidden]{display:none}
-.question-alert{position:fixed;z-index:180;top:50px;inset-inline-end:16px;width:min(352px,calc(100% - 32px));display:flex;align-items:center;gap:4px;padding:6px;border:1px solid var(--border-strong);border-radius:14px;background:var(--surface);box-shadow:0 8px 28px #0003;animation:question-alert-enter 180ms var(--ease-out)}
+.question-alert{position:fixed;z-index:180;top:50px;inset-inline-end:16px;width:min(352px,calc(100% - 32px));display:flex;align-items:center;gap:4px;padding:6px;border:1px solid var(--border-strong);border-radius:var(--radius-popover);background:var(--surface);box-shadow:var(--shadow-popover);animation:question-alert-enter 180ms var(--ease-out)}
 @keyframes question-alert-enter{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
 .question-alert[hidden]{display:none}
 .question-alert-open{display:flex;flex:1;min-width:0;align-items:center;gap:10px;text-align:start;min-height:48px;padding:6px;border-radius:9px}
@@ -175,7 +177,7 @@ body .app{height:calc(100dvh - 38px)}
   .app-titlebar{height:48px;gap:4px;padding-inline:6px}
   body .app{height:calc(100dvh - 48px)}
   .app-titlebar-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
-  .history-navigation .btn{width:32px;height:44px;min-width:32px}
+  .history-navigation .btn{width:44px;height:44px;min-width:44px}
   #mobile-quota-slot{display:block;flex:none;margin-left:auto}
   #mobile-quota-slot #account-quota{width:auto;margin:0;display:block!important}
   #mobile-quota-slot #account-quota[hidden]{display:none!important}
@@ -183,25 +185,25 @@ body .app{height:calc(100dvh - 38px)}
   #mobile-quota-slot .account-quota-ring{width:38px;height:38px}
   .app-titlebar #app-update-indicator{flex:none;width:44px;min-width:44px;height:44px;min-height:44px;padding:0;display:grid;place-items:center}
   .app-titlebar #app-update-indicator[hidden]{display:none}
-  .composer-row{gap:4px;margin-left:0}
+  .composer-row{gap:4px;margin-left:0;flex-wrap:nowrap}
   .composer-tools{flex:none;margin-right:0;gap:0}
-  .composer-tools .tool{padding:0;justify-content:center;min-width:40px}
+  .composer-tools .tool{padding:0;justify-content:center;min-width:44px}
   .composer-row .model-control{flex:1 1 0;min-width:0}
   .composer-row #model-trigger{width:100%;min-width:44px;min-height:44px;max-width:none;padding-inline:4px;justify-content:flex-end}
   .composer-row #model-trigger .model-trigger-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .composer-row .queue-send{width:40px;min-width:40px;min-height:44px;flex:none;padding:0;justify-content:center}
+  .composer-row .queue-send{width:44px;min-width:44px;min-height:44px;flex:none;padding:0;justify-content:center}
   .composer-row .queue-send>span:not(.ui-icon){display:none}
   .composer-foot{position:relative;display:flex;align-items:center;flex-wrap:nowrap;gap:0;margin:2px 0 0;min-width:0}
-  .composer-foot #cwd-button{margin-right:auto;flex:1 1 0;}
   .composer-foot #composer-hint{display:none}
-  .composer-foot #cwd-button{min-width:44px;min-height:44px;max-width:100%;padding-inline:4px;justify-self:start;justify-content:flex-start}
-  .composer-foot #permissions-info{max-width:128px;min-height:40px;padding-inline:5px;justify-content:center}
+  .composer-foot #cwd-button{flex:0 1 auto;margin-right:auto;min-width:44px;min-height:44px;max-width:100%;padding-inline:4px;justify-content:flex-start;border:0}
+  .composer-foot #permissions-info{flex:0 0 auto;max-width:min(128px,32%);min-height:40px;padding-inline:5px;justify-content:center}
   .composer-foot #permissions-info .label{display:inline}
   .composer-foot #context-meter{min-height:40px;min-width:0;padding-inline:5px;gap:4px}
   .composer-foot .composer-stats{flex:none;flex-wrap:nowrap;gap:0;margin:0}
-  .composer-foot .composer-stats .foot-btn{width:40px;min-width:40px;height:44px;padding:0;justify-content:center}
+  .composer-foot .composer-stats .foot-btn{width:44px;min-width:44px;height:44px;padding:0;justify-content:center}
   .composer-foot .composer-stats .foot-btn > span:not([data-icon]){display:none}
   .composer-foot .composer-stats .ui-icon{width:16px;height:16px}
   .composer-overlays .changes-panel{width:100%}
 }
+@media(max-width:400px){.composer-row{column-gap:1px}}
 @media(max-width:359px){.composer-foot #permissions-info .label{display:none}}

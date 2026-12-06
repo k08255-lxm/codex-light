@@ -12,7 +12,7 @@ function fixture({id=null,config=structuredClone(configured),model,onFastChange,
  const fast=document.createElement('input');fast.id='fast-toggle';fast.type='checkbox';host.append(fast);document.defaultView.innerHeight=900;
  const notices=[];const controller=createSessionControls({document,defaults:()=>config,threadId:()=>id,model,onFastChange,permissionStore,notice:(...args)=>notices.push(args)});
  const choose=mode=>document.getElementById('permission-menu').querySelector(`[data-value="${mode}"]`).click();
- return {controller,notices,label,fast,choose,get config(){return config;},setConfig(value){config=value;},setId(value){id=value;controller.restore();}};
+ return {controller,notices,label,fast,choose,document,chip,menu:document.getElementById('permission-menu'),get config(){return config;},setConfig(value){config=value;},setId(value){id=value;controller.restore();}};
 }
 
 test('a new draft defaults to auto review and sends its real approval fields without overriding model or Fast',()=>{
@@ -137,4 +137,28 @@ test('disconnect invalidates pending reads and requires a fresh confirmed permis
  assert.throws(()=>h.controller.snapshot(),/正在同步/);
  await h.controller.load('one');
  assert.equal(h.controller.snapshot().permission.approvalsReviewer,'user');
+});
+
+test('the permission menu jumps to a choice by typing and returns focus to the chip',()=>{
+  const h=fixture();
+  const real=Date.now;let clock=1000;Date.now=()=>clock;
+  try{
+    h.chip.click();
+    const titles=()=>[...h.menu.querySelectorAll('button')].map(button=>button.querySelector('.permission-choice-title').textContent);
+    const focused=()=>h.document.activeElement.querySelector('.permission-choice-title').textContent;
+    assert.deepEqual(titles(),['请求批准','帮我批准','完全访问权限','自定义 (config.toml)']);
+    assert.equal(focused(),'完全访问权限','the checked choice is focused when the menu opens');
+    h.menu.dispatch('keydown',{key:'自'});
+    assert.equal(focused(),'自定义 (config.toml)');
+    clock+=1000;
+    h.menu.dispatch('keydown',{key:'完'});h.menu.dispatch('keydown',{key:'全'});
+    assert.equal(focused(),'完全访问权限','a prefix typed within the pause window accumulates');
+    clock+=1000;
+    h.menu.dispatch('keydown',{key:'帮'});
+    assert.equal(focused(),'帮我批准','the prefix restarts after a pause');
+    h.menu.dispatch('keydown',{key:'ArrowDown'});
+    assert.equal(focused(),'完全访问权限');
+    h.menu.dispatch('keydown',{key:'Escape'});
+    assert.equal(h.document.activeElement,h.chip);
+  }finally{Date.now=real;}
 });

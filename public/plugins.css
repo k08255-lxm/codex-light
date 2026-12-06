@@ -1,112 +1,161 @@
-/* Plugin inventory and catalog use the shared settings color tokens. */
-.plugins-heading { display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:24px; }
-.plugins-heading h1 { margin:0 0 8px; }
-.plugins-heading .settings-subtitle { margin:0;color:var(--secondary); }
-.plugins-heading>button { flex:none;display:inline-flex;align-items:center;gap:7px; }
-.plugins-toolbar { display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:16px;border-bottom:1px solid var(--border); }
-.plugins-views { display:inline-flex;flex:none;gap:2px;padding:3px;border:1px solid var(--border);border-radius:10px;background:var(--surface); }
-.plugins-view { font:inherit;font-size:.8125rem;line-height:1.4;white-space:nowrap;border:1px solid transparent;border-radius:7px;padding:7px 12px;background:none;color:var(--secondary);cursor:pointer; }
-.plugins-view:hover { color:var(--text); }
-.plugins-view[aria-pressed=true] { color:var(--text);font-weight:600;background:var(--raised);border-color:var(--border); }
-.plugins-view:focus-visible,.plugins-item-action:focus-visible { outline:2px solid var(--focus);outline-offset:2px; }
-.plugins-controls { display:flex;align-items:center;justify-content:flex-end;gap:12px;min-width:0;flex:1; }
-.plugins-controls input[type=search] { width:min(100%,15rem);min-width:0;padding:8px 11px;font:inherit;font-size:.8125rem;color:var(--text);border:1px solid var(--border);border-radius:8px;background:var(--surface); }
-.plugins-controls input[type=search]:focus-visible { outline:2px solid var(--focus);outline-offset:2px; }
-.plugins-remote { display:inline-flex;align-items:center;gap:7px;font-size:.75rem;color:var(--secondary);white-space:nowrap; }
-.plugins-remote[hidden],.plugins-notice[hidden] { display:none; }
-.plugins-overview { display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin:18px 0 12px; }
-.plugins-overview-title { margin:0;font-size:.875rem;line-height:1.5;font-weight:650; }
-.plugins-status,.plugins-note { color:var(--secondary);font-size:.75rem;line-height:1.55;text-wrap:pretty; }
-.plugins-note { margin:0; }
-.plugins-status { margin:0 0 10px; }
-.plugins-status:empty { display:none; }
-.plugins-notice { padding:10px 13px;margin:0 0 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface);font-size:.8125rem;line-height:1.55;overflow-wrap:anywhere; }
-.plugins-notice.is-attention { border-color:var(--warning-border);background:var(--warning-bg); }
-.plugins-notice.is-good { border-color:var(--success-border);background:var(--success-bg); }
-.plugins-list { display:grid;gap:8px; }
-.plugins-item { display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:12px;align-items:center;min-width:0;padding:12px 14px;border:1px solid var(--border);border-radius:11px;background:var(--raised); }
-.plugins-item:hover { border-color:color-mix(in srgb,var(--secondary) 28%,var(--border)); }
-.plugins-icon { color:var(--secondary);display:grid;place-items:center;width:36px;height:36px;background:var(--surface);border:1px solid var(--border);border-radius:9px; }
-.plugins-item-body { min-width:0; }
-.plugins-item-identity { display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px; }
-.plugins-item h3 { font-size:.875rem;line-height:1.45;font-weight:650;margin:0;overflow-wrap:anywhere; }
-.plugins-version,.plugins-source { font-size:.75rem;line-height:1.45;color:var(--secondary);overflow-wrap:anywhere;font-variant-numeric:tabular-nums; }
-.plugins-item-description { font-size:.8125rem;line-height:1.5;margin:3px 0 2px;color:var(--secondary);overflow-wrap:anywhere; }
-.plugins-item-state { display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px;max-width:14rem; }
-.plugins-badge { border:1px solid var(--border);border-radius:6px;background:var(--surface);padding:2px 6px;white-space:nowrap;font-size:.6875rem;font-weight:600;line-height:1.45;color:var(--secondary); }
-.plugins-badge.is-good { color:var(--success);background:var(--success-bg);border-color:var(--success-border); }
-.plugins-badge.is-attention { color:var(--warning);background:var(--warning-bg);border-color:var(--warning-border); }
-.plugins-item .plugins-item-action { font-size:.8125rem;white-space:nowrap; }
-.plugins-empty { padding:26px 18px;border:1px dashed var(--border);border-radius:11px;text-align:center;color:var(--secondary);font-size:.8125rem; }
-.plugins-empty strong { color:var(--text);font-size:.875rem; }
-.plugins-empty p { margin:7px 0 12px; }
-.plugins-detail { margin-top:24px; }
-.plugins-detail[hidden] { display:none; }
-.plugins-detail>button { float:right; }
-.plugins-detail h2 { font-size:1.125rem;line-height:1.4;margin:4px 0 12px;overflow-wrap:anywhere; }
-.plugins-description { white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7; }
-.plugins-facts { display:grid;grid-template-columns:100px minmax(0,1fr);gap:12px 16px;font-size:.8125rem;line-height:1.7; }
-.plugins-facts dt { color:var(--secondary); }
-.plugins-facts dd { margin:0;overflow-wrap:anywhere;white-space:pre-wrap; }
-.plugins-detail:focus-visible { outline:2px solid var(--focus);outline-offset:4px; }
-.plugins-pager { display:flex;justify-content:center;align-items:center;gap:16px;padding:12px;font-size:.8125rem;font-variant-numeric:tabular-nums;color:var(--secondary); }
-@media(max-width:850px) { .plugins-item { grid-template-columns:auto minmax(0,1fr) auto; }.plugins-item-state { grid-column:2;grid-row:2;justify-content:flex-start; }.plugins-item-action { grid-column:3;grid-row:1; } }
-@media(max-width:600px) { .plugins-toolbar,.plugins-controls { flex-wrap:wrap; }.plugins-controls { width:100%;justify-content:flex-start; }.plugins-controls input[type=search] { width:100%; }.plugins-facts { grid-template-columns:80px minmax(0,1fr);gap:8px; }.plugins-item { padding:11px;gap:8px; }.plugins-item .plugins-item-action { font-size:.75rem; } }
+/* Plugin inventory and catalog. The panel mounts into the settings page, where the list is the
+   settings card's divided rows; state, mutations and details stay visually distinct.
+   Every colour comes from the shared semantic tokens, so codex / claude / dsh and light / dark
+   follow the main visual system. */
 
-/* Management rows: state stays next to identity; mutations and details are visually distinct. */
-.plugins-heading { margin-bottom:22px; }
-.plugins-heading .settings-subtitle { font-size:.875rem; }
-.plugins-toolbar { padding-bottom:18px; }
-.plugins-overview { margin:20px 0 11px; }
-.plugins-overview-title { font-size:.9375rem; }
-.plugins-item { min-height:74px;gap:14px;padding:12px 15px; }
-.plugins-item h3 { font-size:.9375rem; }
-.plugins-item-description { color:var(--secondary);font-size:.8125rem; }
-.plugins-source { color:var(--tertiary); }
-.plugins-row-actions,.plugins-detail-actions { display:flex;align-items:center;gap:6px; }
-.plugins-row-actions { justify-content:flex-end; }
-.plugins-row-actions>button { min-height:32px;padding:5px 9px;white-space:nowrap; }
-.plugins-row-actions>.plugins-quick-action { border:1px solid var(--control-border);border-radius:var(--r-md);background:var(--surface);font-size:.8125rem;font-weight:600;color:var(--text); }
-.plugins-row-actions>.plugins-quick-action:not(:disabled):hover { background:var(--selected); }
-.plugins-row-actions>.plugins-quick-action.is-install:not(:disabled),.plugins-row-actions>.plugins-quick-action.is-enable:not(:disabled) { border-color:transparent;background:var(--accent);color:var(--accent-contrast); }
-.plugins-row-actions>.plugins-quick-action.is-install:not(:disabled):hover,.plugins-row-actions>.plugins-quick-action.is-enable:not(:disabled):hover { background:var(--accent-hover); }
-.plugins-detail-actions { flex-wrap:wrap; }
-.plugins-actions { margin:14px 0 18px; }
-.plugins-operation-hint,.plugins-actions>p { margin:0 0 8px;color:var(--secondary);font-size:.8125rem; }
-.plugin-actions-panel { margin-top:10px;padding:14px;border:1px solid var(--border);background:var(--surface);border-radius:var(--r-md); }
-.plugin-actions-panel h3 { margin:0 0 5px;font-size:.9375rem; }
-.plugin-actions-panel p { margin:6px 0;color:var(--secondary);font-size:.8125rem; }
-.plugin-actions-panel dl { display:grid;grid-template-columns:minmax(90px,135px) minmax(0,1fr);gap:6px 10px;font-size:.8125rem; }
-.plugin-actions-panel dt { color:var(--secondary); }
-.plugin-actions-panel dd { margin:0;overflow-wrap:anywhere; }
-.plugin-actions-panel label { display:flex;gap:8px;align-items:baseline;font-size:.8125rem; }
-.plugin-actions-panel label input { flex:none; }
-.plugin-actions-controls { display:flex;gap:8px;flex-wrap:wrap;margin-top:10px; }
-.plugin-actions-controls button { border:1px solid var(--control-border);background:var(--control-bg); }
-@media(max-width:850px) { .plugins-row-actions { grid-column:3;grid-row:1; } }
-@media(max-width:600px) { .plugins-item { gap:8px;padding:10px; }.plugins-row-actions { gap:3px;flex-wrap:wrap;max-width:105px; }.plugins-row-actions>button { padding:4px 6px;font-size:.75rem; } }
-.plugin-action-effects { margin:9px 0;padding-inline-start:1.25em;color:var(--secondary);font-size:.8125rem;line-height:1.55; }
-.plugin-action-effects li+li { margin-top:4px; }
-.plugin-action-technical { margin:8px 0 4px;color:var(--secondary);font-size:.8125rem; }
-.plugin-action-technical summary { cursor:pointer;width:fit-content; }
-.plugin-action-technical summary:hover { color:var(--text); }
-.plugin-action-technical summary:focus-visible { outline:2px solid var(--focus);outline-offset:2px; }
+.plugins-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+.plugins-heading h1 { margin: 0 0 8px; }
+.plugins-heading .settings-subtitle { margin: 0; font-size: .875rem; color: var(--secondary); }
+.plugins-heading > button { flex: none; display: inline-flex; align-items: center; gap: 7px; }
 
-/* Use quiet inline commands, not standalone filled pills. */
-.plugins-row-actions>.plugins-quick-action,
-.plugins-row-actions>.plugins-quick-action.is-install:not(:disabled),
-.plugins-row-actions>.plugins-quick-action.is-enable:not(:disabled),
-.plugins-row-actions>.plugins-quick-action.is-install:not(:disabled):hover,
-.plugins-row-actions>.plugins-quick-action.is-enable:not(:disabled):hover {
- border-color:transparent;background:transparent;color:var(--link);font-weight:600;
+/* ---------- Toolbar: view switch and search ---------- */
+.plugins-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+.plugins-views { display: inline-flex; flex: none; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
+.plugins-view {
+  padding: 7px 12px; border: 1px solid transparent; border-radius: var(--r-md);
+  background: none; color: var(--secondary); font: inherit; font-size: .8125rem; line-height: 1.4; white-space: nowrap; cursor: pointer;
 }
-.plugins-row-actions>.plugins-quick-action:not(:disabled):hover,
-.plugins-row-actions>.plugins-state-check:not(:disabled):hover { background:var(--selected); }
-.plugins-row-actions>.plugins-item-action { color:var(--secondary); }
-.plugins-state-check { font-size:.8125rem;white-space:nowrap;color:var(--link); }
-.plugins-detail-command { color:var(--link);font-weight:600; }
-.plugins-detail-command.is-uninstall { color:var(--secondary); }
-.plugin-actions-controls { justify-content:flex-end; }
-.plugin-actions-controls .subtle { border-color:transparent;background:transparent; }
-.plugin-actions-controls .plugin-action-confirm { border-color:var(--control-border);background:var(--raised);font-weight:650; }
-.plugin-actions-controls .plugin-action-confirm:not(:disabled):hover { background:var(--selected); }
+/* Selection is carried by surface and border only, so toggling never reflows the switch. */
+.plugins-view[aria-pressed="true"] { border-color: var(--border); background: var(--raised); color: var(--text); }
+.plugins-view:focus-visible, .plugins-item-action:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (hover: hover) { .plugins-view:hover { color: var(--text); } }
+.plugins-controls { display: flex; flex: 1; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; margin: 0; }
+.plugins-controls input[type="search"] {
+  flex: 0 1 15rem; width: 15rem; max-width: 100%; min-width: 0; padding: 8px 11px;
+  border: 1px solid var(--control-border); border-radius: var(--r-md);
+  background-color: var(--control-bg); color: var(--text); font: inherit; font-size: .8125rem;
+}
+.plugins-controls input[type="search"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.plugins-remote { display: inline-flex; align-items: center; gap: 7px; font-size: .75rem; color: var(--secondary); white-space: nowrap; }
+.plugins-remote[hidden], .plugins-notice[hidden] { display: none; }
+
+/* ---------- Overview, status and notices ---------- */
+.plugins-overview { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin: 20px 0 11px; }
+.plugins-overview-title { margin: 0; font-size: .9375rem; line-height: 1.5; font-weight: 600; }
+.plugins-status, .plugins-note { margin: 0; font-size: .75rem; line-height: 1.55; color: var(--secondary); text-wrap: pretty; }
+.plugins-status { margin-bottom: 10px; }
+.plugins-status:empty { display: none; }
+/* The inline-start bar gives each tone a shape cue in addition to its colour. */
+.plugins-notice {
+  margin: 0 0 12px; padding: 10px 13px;
+  border: 1px solid var(--border); border-inline-start: 3px solid var(--border-strong); border-radius: var(--r-md);
+  background: var(--surface); font-size: .8125rem; line-height: 1.55; overflow-wrap: anywhere;
+}
+.plugins-notice.is-attention { border-color: var(--warning-border); border-inline-start-color: var(--warning); background: var(--warning-bg); }
+.plugins-notice.is-good { border-color: var(--success-border); border-inline-start-color: var(--success); background: var(--success-bg); }
+
+/* ---------- Rows ---------- */
+/* One row per plugin: the legacy two-column grid left each row too narrow for identity,
+   state and commands to coexist. */
+.plugins-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; }
+.plugins-item {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 14px;
+  min-width: 0; min-height: 74px; padding: 12px 15px;
+  border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--raised);
+  transition: box-shadow var(--motion-feedback, 140ms) ease-out;
+}
+/* A tint drawn as an inset shadow, so the row still highlights where the settings card owns
+   the row background. */
+@media (hover: hover) { .plugins-item:hover { box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--text) 4%, transparent); } }
+.plugins-icon { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--secondary); }
+.plugins-item-body { min-width: 0; }
+.plugins-item-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.plugins-item h3 { margin: 0; font-size: .9375rem; line-height: 1.45; font-weight: 600; overflow-wrap: anywhere; }
+.plugins-item .plugins-version, .plugins-item .plugins-source { font-size: .75rem; line-height: 1.45; color: var(--secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.plugins-item .plugins-item-description { margin: 3px 0 2px; font-size: .8125rem; line-height: 1.5; color: var(--secondary); overflow-wrap: anywhere; }
+
+/* ---------- State badges ---------- */
+.plugins-item-state { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 14rem; }
+.plugins-badge { padding: 2px 7px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--secondary); font-size: .75rem; font-weight: 600; line-height: 1.45; white-space: nowrap; }
+/* Tone is carried by the tinted fill and border; the label keeps the body text colour so the
+   state stays readable in every theme, including the dsh palette's saturated status colours. */
+.plugins-badge.is-good { border-color: var(--success-border); background: var(--success-bg); color: var(--text); }
+.plugins-badge.is-attention { border-color: var(--warning-border); background: var(--warning-bg); color: var(--text); }
+
+/* ---------- Row actions: quiet inline commands ---------- */
+.plugins-row-actions, .plugins-detail-actions { display: flex; align-items: center; gap: 6px; }
+.plugins-row-actions { justify-content: flex-end; }
+.plugins-row-actions > button { min-height: 32px; padding: 5px 9px; border: 0; border-radius: var(--r-md); background: transparent; font-size: .8125rem; white-space: nowrap; }
+.plugins-row-actions > .plugins-quick-action, .plugins-row-actions > .plugins-state-check { color: var(--link); font-weight: 600; }
+.plugins-row-actions > .plugins-item-action { color: var(--secondary); }
+
+/* ---------- Empty state and pager ---------- */
+.plugins-empty { padding: 30px 18px; color: var(--secondary); font-size: .8125rem; text-align: center; }
+.plugins-empty strong { display: block; color: var(--text); font-size: .875rem; }
+.plugins-empty p { margin: 7px 0 12px; }
+.plugins-pager { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 12px; font-size: .8125rem; font-variant-numeric: tabular-nums; color: var(--secondary); }
+
+/* ---------- Detail ---------- */
+.plugins-detail {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; column-gap: 12px;
+  margin-top: 24px;
+  transition: opacity var(--motion-panel, 180ms) var(--ease-out, ease-out), transform var(--motion-panel, 180ms) var(--ease-out, ease-out);
+}
+@starting-style { .plugins-detail:not([hidden]) { opacity: 0; transform: translateY(4px); } }
+.plugins-detail[hidden] { display: none; }
+/* The close control sits beside the title instead of floating into the text. */
+.plugins-detail > * { grid-column: 1; min-width: 0; }
+.plugins-detail > button { grid-column: 2; grid-row: 1; float: none; }
+.plugins-detail h2 { margin: 4px 0 12px; font-size: 1.125rem; line-height: 1.4; overflow-wrap: anywhere; }
+.plugins-detail:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.plugins-description { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugins-facts { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 12px 16px; font-size: .8125rem; line-height: 1.7; }
+.plugins-facts dt { color: var(--secondary); }
+.plugins-facts dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.plugins-actions { margin: 14px 0 18px; }
+.plugins-operation-hint, .plugins-actions > p { margin: 0 0 8px; font-size: .8125rem; color: var(--secondary); }
+.plugins-detail-actions { flex-wrap: wrap; }
+.plugins-detail-command { color: var(--link); font-weight: 600; }
+/* Uninstall stays quiet: the confirmation panel carries the weight of the decision. */
+.plugins-detail-command.is-uninstall { color: var(--secondary); }
+
+/* ---------- Confirmation panel ---------- */
+.plugin-actions-panel { margin-top: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--canvas); }
+.plugin-actions-panel h3 { margin: 0 0 5px; font-size: .9375rem; }
+.plugin-actions-panel p { margin: 6px 0; font-size: .8125rem; color: var(--secondary); }
+.plugin-actions-panel dl { display: grid; grid-template-columns: minmax(90px, 135px) minmax(0, 1fr); gap: 6px 10px; font-size: .8125rem; }
+.plugin-actions-panel dt { color: var(--secondary); }
+.plugin-actions-panel dd { margin: 0; overflow-wrap: anywhere; }
+.plugin-actions-panel label { display: flex; align-items: baseline; gap: 8px; font-size: .8125rem; }
+.plugin-actions-panel label input { flex: none; }
+.plugin-actions-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.plugin-actions-controls button { border: 1px solid var(--control-border); background: var(--control-bg); }
+.plugin-actions-controls .subtle { border-color: transparent; background: transparent; }
+.plugin-actions-controls .plugin-action-confirm { border-color: var(--control-border); background: var(--raised); font-weight: 600; }
+.plugin-action-effects { margin: 9px 0; padding-inline-start: 1.25em; font-size: .8125rem; line-height: 1.55; color: var(--secondary); }
+.plugin-action-effects li + li { margin-top: 4px; }
+.plugin-action-technical { margin: 8px 0 4px; font-size: .8125rem; color: var(--secondary); }
+.plugin-action-technical summary { width: fit-content; cursor: pointer; }
+.plugin-action-technical summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (hover: hover) { .plugin-action-technical summary:hover { color: var(--text); } }
+
+/* ---------- Widths and input modes ---------- */
+@media (max-width: 850px) {
+  .plugins-item { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .plugins-item-state { grid-column: 2; grid-row: 2; justify-content: flex-start; max-width: none; }
+  .plugins-row-actions { grid-column: 3; grid-row: 1; }
+}
+@media (max-width: 600px) {
+  .plugins-toolbar, .plugins-controls { flex-wrap: wrap; }
+  .plugins-views { width: 100%; }
+  .plugins-view { flex: 1; }
+  .plugins-controls { width: 100%; justify-content: flex-start; }
+  .plugins-controls input[type="search"] { flex: 1 1 100%; width: 100%; }
+  .plugins-facts { grid-template-columns: 80px minmax(0, 1fr); gap: 8px; }
+  /* Identity, then state, then the commands on their own full-width row. */
+  .plugins-item { grid-template-columns: auto minmax(0, 1fr); gap: 8px 10px; padding: 11px; }
+  .plugins-item-state { grid-column: 1 / -1; grid-row: 2; }
+  .plugins-row-actions { grid-column: 1 / -1; grid-row: 3; justify-content: flex-start; gap: 4px; }
+}
+@media (pointer: coarse) {
+  .plugins-view, .plugins-row-actions > button, .plugins-pager > button { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .plugins-badge, .plugins-notice { border: 1px solid CanvasText; }
+  .plugins-item:hover { box-shadow: none; }
+}
+@media (prefers-contrast: more) {
+  .plugins-item-description, .plugins-version, .plugins-source, .plugins-status, .plugins-note, .plugins-facts dt, .plugins-empty { color: var(--text); }
+  .plugins-badge, .plugins-notice { border-color: var(--text); }
+}

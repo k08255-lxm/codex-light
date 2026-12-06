@@ -24,6 +24,8 @@ for(let i=0;i<320;i++){
   client.items.get(archive.id).push(...items.map(item=>({turnId:'pg'+i,item})));
 }
 const app = await createServer({ client, demo: true, cwd: root, projectsRoot: path.join(temporary, 'projects'), desktopStateRoot: path.join(temporary, 'desktop'), fileAttachmentRoot: path.join(temporary, 'attachments') }); await app.started;
+let eventStream;
+app.server.on('request', (req,res)=>{ if (req.url.split('?')[0] === '/api/events') eventStream=res; });
 let browser, page; const checks = [], errors = [];
 const emit = (method, data) => client.emit('event', { method, params: { threadId: thread.id, turnId: turn.id, ...data } });
 function append(text) { live.text += text; emit('item/agentMessage/delta', { itemId: live.id, delta: text }); }
@@ -32,8 +34,8 @@ try {
   const width = Number(process.env.SCROLL_VIEWPORT_WIDTH) || 1280, mobile = width < 760;
   page = await browser.newPage({ viewport: { width, height: mobile ? 886 : 850 }, deviceScaleFactor: mobile ? 2656/886 : 1, isMobile: mobile, hasTouch: mobile }); page.setDefaultTimeout(8000); page.on('pageerror', error => errors.push(error.message));
   if (mobile) await page.addInitScript(() => { window.CodexLightNative = { isNativeApp: () => true, setToolbarIntegrated() {} }; });
+  await page.addLocatorHandler(page.locator('#first-theme[open]'),()=>page.getByRole('button',{name:'使用此主题'}).click());
   await page.goto(app.url);
-  await page.getByRole('button', {name:'使用此主题'}).click();
   if (mobile) await page.locator('#rail-sidebar').click();
   const threadButton = page.locator('.project-group-thread').filter({ hasText: thread.name });
   await threadButton.click();
@@ -59,7 +61,8 @@ try {
   const anchor = () => page.locator('#conversation').evaluate(c => {
     const top = c.getBoundingClientRect().top;
     const node = [...c.querySelectorAll('.markdown-segment p')].find(n => { const r = n.getBoundingClientRect(); return r.height && r.bottom > top && r.top < top + c.clientHeight; });
-    return { text: node?.textContent.slice(0, 90), offset: node?.getBoundingClientRect().top - top, scrollTop: c.scrollTop };
+    const message=node?.closest('[data-item-id]');
+    return { text: node?.textContent.slice(0, 90), itemId:message?.dataset.itemId, paragraphIndex:message?[...message.querySelectorAll('.markdown-segment p')].indexOf(node):-1, offset: node?.getBoundingClientRect().top - top, scrollTop: c.scrollTop };
   });
   const assertAnchor = async (before, label) => { const after = await anchor(); assert.equal(after.text, before.text, label + ': same paragraph'); assert.ok(Math.abs(after.offset - before.offset) < 3, label + ': offset ' + (after.offset - before.offset)); };
   if (!mobile) {
@@ -71,8 +74,11 @@ try {
       await route.continue();
     };
     await page.route('**/api/rpc', holdRead);
-    await threadButton.click();
-    await pending.promise;
+    // Same-thread selection reuses its open view. A real event-stream reconnect
+    // refreshes that thread and is the path where slow reads can race a Page Up.
+    assert.ok(eventStream);
+    eventStream.destroy();
+    await Promise.race([pending.promise,page.waitForTimeout(8000).then(()=>{throw Error('reconnect did not refresh the open thread');})]);
     await page.locator('#conversation').focus();
     await page.keyboard.press('PageUp');
     await page.waitForTimeout(300);
@@ -155,16 +161,22 @@ try {
     await page.mouse.wheel(0,-24);
     try{
       await page.waitForTimeout(50);
-      const before=await targetOffset();
+      // The old timeline target is already above the viewport. Its outer border can
+      // acquire a preceding-turn divider when older turns mount, while text stays put.
+      const reading=await anchor();assert.ok(reading.itemId && reading.paragraphIndex>=0);
+      const paragraph=page.locator('[data-item-id="'+reading.itemId+'"] .markdown-segment p').nth(reading.paragraphIndex);
+      const readingOffset=()=>paragraph.evaluate(n=>n.getBoundingClientRect().top-n.closest('#conversation').getBoundingClientRect().top);
+      const before=await readingOffset();
       for(let i=0;i<4;i++)await page.mouse.wheel(0,-18);
       await page.waitForTimeout(80);
-      const moved=await targetOffset()-before;
+      const moved=await readingOffset()-before;
       assert.ok(Math.abs(moved-72)<4,'reader keeps moving during pending page, actual '+moved);
-      const last=await targetOffset();release.resolve();
+      const last=await readingOffset();release.resolve();
       for(let i=0;i<5;i++){await page.mouse.wheel(0,-18);await page.waitForTimeout(25);}
       await page.waitForFunction(initial=>document.querySelector('#turn-timeline .turn-marks button')?.dataset.turn!==initial,first);
       await page.waitForTimeout(180);
-      const delta=await targetOffset()-last;
+      assert.equal((await paragraph.textContent()).slice(0,90),reading.text);
+      const delta=await readingOffset()-last;
       assert.ok(Math.abs(delta-90)<4,'page insertion must preserve wheel movement, actual '+delta);
       checks.push('nine wheel inputs continue through delayed history insertion without a jump');
       await page.waitForFunction(()=>document.querySelectorAll('#turn-timeline .turn-marks button').length===320);

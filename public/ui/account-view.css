@@ -72,4 +72,7 @@
 @media (pointer: coarse) {
   .acct-tabs button, .acct-credit-row > button, .acct-credit-actions .btn, .account-quota-open, .acct-details > summary { min-height: 44px; }
   .acct-quota-select select { min-height: 44px; font-size: 1rem; }
+  /* Every account action stays a finger target; the login row wraps instead of shrinking. */
+  .account .account-login-panel .actions { gap: 8px 10px; }
+  .account .account-login-panel .actions > button { min-height: 44px; padding-inline: 14px; }
 }

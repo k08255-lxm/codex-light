@@ -23,6 +23,34 @@ function fixture(t) {
   return {root,bundle,service:new DshConnectionService({bundle})};
 }
 
+test('DSH approval choices persist independently of filesystem permission and each other',async t=>{
+ const {service,bundle}=fixture(t);
+ assert.deepEqual((await service.reviewerStatus()).reviewer,{mode:'human'});
+ const selection={mode:'selected-model',provider:'gateway',model:'example/model'};
+ await service.saveReviewer({reviewer:selection});
+ await service.savePermission({permission:'read-only'});
+ assert.deepEqual(await bundle.reviewerStatus(),selection);
+ for(const mode of ['current-model','guardian','human'])assert.deepEqual((await service.saveReviewer({reviewer:{mode}})).reviewer,{mode});
+ assert.equal(await bundle.permissionStatus(),'read-only');
+ await assert.rejects(service.saveReviewer({reviewer:{mode:'selected-model',model:'no-owner'}}));
+ await assert.rejects(service.saveReviewer({reviewer:{mode:'guardian',provider:'another-route'}}));
+ assert.deepEqual((await service.reviewerStatus()).reviewer,{mode:'human'});
+});
+
+test('saved DSH permission applies to new starts with or without a model override and preserves existing task permissions',async t=>{
+ const {service,bundle}=fixture(t),start=args=>applyModelDefaults(request(1,'dsh_start',args),bundle.configDir).params.arguments;
+ assert.equal((await service.permissionStatus()).permission,'workspace-write');
+ for(const permission of ['read-only','danger-full-access','workspace-write']){
+  await service.savePermission({permission});
+  assert.equal((await service.permissionStatus()).permission,permission);
+  assert.equal(start({model:'minimax-m4',provider:'wb-proxy'}).permission??'workspace-write',permission);
+  assert.equal(start({permission:'read-only'}).permission,'read-only');
+ }
+ await assert.rejects(service.savePermission({permission:'invalid'}),/权限/);
+ const old=request(2,'dsh_followup',{agent_id:'a',task:'continue'});
+ assert.equal(applyModelDefaults(old,bundle.configDir),old);
+});
+
 test('desktop HTTP settings persist under the app-owned bridge and require authentication',async t=>{
   const {service}=fixture(t);
   const app=await createServer({demo:true,dshConnectionService:service});

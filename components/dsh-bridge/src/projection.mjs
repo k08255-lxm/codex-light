@@ -1,6 +1,7 @@
 // Public MCP projections. The manager keeps the complete durable record; this
 // module controls what crosses the MCP boundary.
 import {contextLimitTokens} from './config.mjs';
+import {projectTodoPlan} from './todo-plan.mjs';
 const HIDDEN = new Set();
 
 export function sanitize(value, {full = false} = {}) {
@@ -40,7 +41,7 @@ export function present(value) {
 
 export function receipt(value, operation) {
   const id = value.id ?? value.agent_id;
-  const out={agent_id: id, id, operation, status: value.status, accepted: true};
+  const out={agent_id: id, id, operation, status: value.status, accepted: true,...runMetadata(value)};
   if(value.name) out.name=value.name;
   if(value.callback_generation){out.generationId=value.callback_generation;out.callback_generation=value.callback_generation;}
   if(value.parent_thread_id)out.parent_thread_id=value.parent_thread_id;
@@ -63,8 +64,8 @@ function workspace(value) {
 }
 
 export function status(value, {full = false} = {}) {
-  if (full) return sanitize({...value, agent_id: value.id}, {full: true});
-  const out = {agent_id: value.id, id: value.id, status: value.status};
+  if (full) return sanitize({...value, agent_id: value.id,...runMetadata(value)}, {full: true});
+  const out = {agent_id: value.id, id: value.id, status: value.status,...runMetadata(value)};
   for (const key of ['name', 'cwd', 'finish_reason', 'last_event', 'updated_at', 'workspace_id', 'error']) {
     if (value[key] !== undefined && value[key] !== null && value[key] !== '') out[key] = sanitize(value[key]);
   }
@@ -88,8 +89,11 @@ function reason(value) {
 // One row of a listing carries what picks an agent out of a hundred: state,
 // name, workspace, recency. The rest of the record is one dsh_status away, so
 // the identifier appears once, under the name later calls pass back.
+function runMetadata(value){
+  return {...(value.callback_generation&&{generationId:value.callback_generation}),...(value.run_started_at&&{started_at:value.run_started_at}),...(value.run_ended_at&&{ended_at:value.run_ended_at})};
+}
 function entry(value) {
-  const out = {status: value.status};
+  const out = {status: value.status,...runMetadata(value)};
   for (const key of ['name', 'cwd']) if (value[key]) out[key] = value[key];
   const failed = reason(value);
   if (failed) out.finish_reason = failed;
@@ -152,6 +156,7 @@ export function wait(value, {full = false} = {}) {
   if (full) return sanitize({...value, agent_id: value.id}, {full: true});
   const out = status(value);
   for (const key of ['wait_outcome', 'next_action']) if (value[key] !== undefined) out[key] = value[key];
+  if(value.wait_outcome==='parent_message'&&value.parent_message)out.parent_message=value.parent_message;
   // Only a settled wait gets the final answer; repeated waits return it again.
   // Partial streaming text is deliberately never part of this projection.
   if (value.wait_outcome === 'settled' && value.status === 'completed' && value.answer) out.answer = value.answer;
@@ -178,7 +183,7 @@ export function eventProjection(row, {includeProgress = false, includeDescendant
   // The manager resolves this candidate within the completed root turn. Use
   // the end event's cursor so reading progress never consumes a future answer.
   if (type === 'turn/end' && dataObj?.reason?.kind === 'completed' && row.finalText)
-    return {event_id: row.seq, seq: row.seq, type: 'assistant/final', text: row.finalText};
+    return {event_id: row.seq, seq: row.seq, type: 'assistant/final', text: row.finalText,...(row.finalMessageSeq&&{message_event_id:row.finalMessageSeq})};
   const text = assistantText(dataObj);
   if (type === 'assistant/message' || type.endsWith('/assistant/message') || nestedType === 'assistant/message')
     return includeProgress ? {event_id: row.seq, seq: row.seq, type: 'assistant/message', text, scope: descendant ? 'descendant' : 'root'} : null;
@@ -188,6 +193,11 @@ export function eventProjection(row, {includeProgress = false, includeDescendant
   if (full) return {event_id: row.seq, seq: row.seq, type:effectiveType, data: sanitize(dataObj, {full: true})};
   const data = dataObj?.event?.data && typeof dataObj.event.data === 'object' ? dataObj.event.data : (dataObj && typeof dataObj === 'object' ? dataObj : {});
   const summary = {};
+  if(effectiveType==='approval/asked'&&typeof data.toolName==='string')summary.toolName=data.toolName.slice(0,100);
+  if(effectiveType==='approval/decided'&&typeof data.outcome==='string'){
+    summary.outcome=data.outcome.slice(0,100);
+    if(['user','guardian','current-model','selected-model'].includes(data.reviewer))summary.reviewer=data.reviewer;
+  }
   for (const key of ['name', 'tool', 'command', 'status', 'path', 'exit_code', 'exitCode', 'call_id', 'callId', 'id']) {
     if (data[key] !== undefined && (typeof data[key] !== 'object' || data[key] === null)) summary[key] = typeof data[key] === 'string' ? data[key].slice(0, 240) : data[key];
   }
@@ -196,9 +206,10 @@ export function eventProjection(row, {includeProgress = false, includeDescendant
     if (typeof args === 'string') {
       try { args = JSON.parse(args); } catch { args = null; }
     }
-    const fields = {pwsh:'command', bash:'command', read:'file_path', write:'file_path', edit:'file_path', glob:'pattern', grep:'pattern'};
+    const fields = {pwsh:'command', bash:'command', read:'file_path', read_image:'file_path', write:'file_path', edit:'file_path', glob:'pattern', grep:'pattern'};
     const key = fields[String(data.name || '').toLowerCase()];
     if (key && typeof args?.[key] === 'string') summary[key === 'file_path' ? 'path' : key] = args[key].slice(0, 240);
+    if(data.name==='todo_write'&&Array.isArray(args?.todos))summary.todoPlan=projectTodoPlan(args.todos);
   }
   if (effectiveType === 'tool/result') {
     const callId = data.message?.toolCallId || data.message?.source?.callId;

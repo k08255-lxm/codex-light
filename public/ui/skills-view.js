@@ -1,6 +1,6 @@
 import { icon } from '../icons.js';
 import { outcomeFromError } from '../submissions.js';
-import { el } from './format.js';
+import { el, pathNodes } from './format.js';
 
 const scopeLabels = {
   user: '用户',
@@ -164,7 +164,8 @@ export function mountSkillsView(host, { read, write, pending, onCatalogChanged, 
     const description = make('p', 'fine skills-description');
     const details = make('details', 'skills-source');
     const source = make('summary');
-    const fullPath = make('code', '', path);
+    const fullPath = make('code');
+    fullPath.append(pathNodes(document, path));
     fullPath.id = `skills-path-${++nextId}`;
     details.append(source, fullPath);
     const feedback = make('p', 'skills-feedback');
@@ -204,7 +205,7 @@ export function mountSkillsView(host, { read, write, pending, onCatalogChanged, 
     for (const skill of rows) sameName.set(skill.name, (sameName.get(skill.name) || 0) + 1);
 
     contextLabel.textContent = context.projectless ? '无项目 · Codex 会话目录' : '当前项目';
-    contextPath.textContent = context.cwd || catalog?.cwd || '';
+    contextPath.replaceChildren(pathNodes(document, context.cwd || catalog?.cwd || ''));
     refresh.setAttribute('aria-disabled', String(!context.connected || !!loading));
     list.setAttribute('aria-busy', String(!!loading));
     const message = !context.connected ? 'Codex 连接已断开，无法读取技能目录。'

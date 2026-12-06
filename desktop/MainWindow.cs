@@ -306,6 +306,9 @@ internal sealed class MainWindow : CaptionWindow {
   try{
    if(ImagePreviewActions.Handle(this,json,activeWslDistribution))return;
    var path=LocalPathLinks.Normalize(LocalPathLinks.ReadMessage(json),activeWslDistribution);var directory=LocalPathLinks.ValidateExisting(path,activeWslDistribution);
+   if(!directory&&LocalPathLinks.IsHtml(path)){
+    Process.Start(LocalPathLinks.BrowserPlan(path))?.Dispose();return;
+   }
    if(!directory&&LocalPathLinks.IsLocalExecutable(path)){
     using var selectedFile=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
     TaskDialogButton run=new("运行"),reveal=new("打开所在目录"),cancel=TaskDialogButton.Cancel;

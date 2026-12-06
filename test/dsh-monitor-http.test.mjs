@@ -66,14 +66,15 @@ test('HTTP monitor binds the actual thread result cwd, lists only that cwd, and 
  assert.equal(client.calls.length,before,'rejected requests must not call MCP');
 });
 
-test('monitor does not broadcast while read keeps the dshSnapshot broadcast',async t=>{
+test('monitor and file summaries stay on the requesting client while status broadcasts its snapshot',async t=>{
  const client=new MockClient({threadCwd:process.cwd()});const a=await createServer({client,cwd:process.cwd()});await a.started;t.after(()=>a.close());
  await post(a,'/api/rpc',{method:'thread/start',params:{cwd:process.cwd(),approvalPolicy:'on-request',sandbox:'workspace-write'}});
  const abort=new AbortController();const response=await fetch(a.origin+'/api/events',{headers:{Authorization:`Bearer ${a.token}`},signal:abort.signal});const reader=response.body.getReader();await reader.read();
  assert.equal((await post(a,'/api/dsh/monitor',{threadId:'thread-real'})).status,200);
+ assert.equal((await post(a,'/api/dsh/read',{threadId:'thread-real',agentId:'agent-real',kind:'changes'})).status,200);
  client.emit('event',{method:'test/sentinel',params:{value:1}});
  const beforeRead=await readUntil(reader,'test/sentinel');
- assert.ok(!beforeRead.includes('bridge/dshSnapshot'),'monitor must not broadcast a list snapshot');
+ assert.ok(!beforeRead.includes('bridge/dshSnapshot'),'a file summary must not replace the live events cursor');
  assert.equal((await post(a,'/api/dsh/read',{threadId:'thread-real',agentId:'agent-real',kind:'status'})).status,200);
  const afterRead=await readUntil(reader,'bridge/dshSnapshot');
  assert.match(afterRead,/bridge\/dshSnapshot/);

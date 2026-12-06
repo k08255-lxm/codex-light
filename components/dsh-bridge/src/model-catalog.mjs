@@ -30,7 +30,13 @@ export async function loadInstalledModelCatalog(cli, providerIds) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const providerIds = JSON.parse(process.argv[2]);
-  const catalog = await loadInstalledModelCatalog(desktopCli(process.execPath), providerIds);
-  process.stdout.write(JSON.stringify(catalog) + '\n');
+  const cli = desktopCli(process.execPath);
+  if (process.argv[2] === '--provider-protocols') {
+    const entry = createRequire(cli).resolve('@deepseek-ai/dsh-llm-pi-ai');
+    const adapter = await import(pathToFileURL(entry).href);
+    process.stdout.write(JSON.stringify(adapter.supportedProtocols()) + '\n');
+  } else {
+    const catalog = await loadInstalledModelCatalog(cli, JSON.parse(process.argv[2]));
+    process.stdout.write(JSON.stringify(catalog) + '\n');
+  }
 }

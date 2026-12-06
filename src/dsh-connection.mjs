@@ -3,7 +3,7 @@ import {verifyDshBundle} from './dsh-bundle-integrity.mjs';
 import {ProviderSources} from './dsh-provider-sources.mjs';
 import {promisify} from 'node:util';
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
-import {execFile,spawnSync} from 'node:child_process';import {randomUUID} from 'node:crypto';import {fileURLToPath} from 'node:url';
+import {execFile,spawnSync} from 'node:child_process';import {createHash,randomUUID} from 'node:crypto';import {fileURLToPath} from 'node:url';
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const error=(code,message,status=400,outcome='notExecuted')=>Object.assign(new Error(message),{code,status,outcome});
 const strict=(input,allowed)=>{if(!plain(input)||Object.keys(input).some(key=>!allowed.includes(key)))throw error('INVALID_INPUT','DSH 连接参数无效');};
@@ -13,8 +13,12 @@ const SERVER='dsh_subagent',PROFILE='codex-light-bridge';
 const modelSettings=()=>import('../components/dsh-bridge/src/model-defaults.mjs').catch(()=>{throw error('DSH_COMPONENT_UNAVAILABLE','随包 DSH 桥缺少模型设置组件',503);});
 const runCatalog = promisify(execFile);
 
-/** File-only discovery is cheap and optional. Probe/prepare run only after an explicit connection action. */
+/** Both startup and manual connection use this verified installation and registration. */
 export class BundledDshBridge {
+ async permissionStatus(){return (await modelSettings()).readPermissionDefault(this.configDir);}
+ async reviewerStatus(){return (await modelSettings()).readReviewerDefault(this.configDir);}
+ async saveReviewer(value){return (await modelSettings()).saveReviewerDefault(this.configDir,value);}
+ async savePermission(value){return (await modelSettings()).savePermissionDefault(this.configDir,value);}
  async modelStatus(){return (await modelSettings()).readModelDefaults(this.configDir);}
  async saveModel(value){return (await modelSettings()).saveModelDefaults(this.configDir,value);}
  async dismissModelReminder(){return (await modelSettings()).dismissModelReminder(this.configDir);}
@@ -27,7 +31,7 @@ export class BundledDshBridge {
    try{const installed=json(file);if(installed.owner==='codex-light'&&installed.root===this.root)installation=installed;}catch{}
   }
   try{
-   const sources=new ProviderSources({configDir:this.configDir,stateDir:this.stateDir,home:this.dshHome});
+   const sources=new ProviderSources({configDir:this.configDir,stateDir:this.stateDir,home:installation?.env?.DSH_HOME||this.dshHome,sourcePath:installation?.env?.DSH_DESKTOP_PROVIDER_CONFIG});
    providers=sources.modelProviders();
   }catch{
    catalogError='无法读取已启用的 DSH 模型来源。请检查下方配置。';
@@ -76,6 +80,15 @@ export class BundledDshBridge {
   const executablePath=this.executable(value);
   if(!executablePath)throw error('DSH_NOT_FOUND','请选择已安装的 DeepSeek Harness.exe');
   const result=this.spawnSync(executablePath,['--expose-internals',path.join(this.root,'src','probe-desktop.cjs')],{env:{...this.env,ELECTRON_RUN_AS_NODE:'1'},windowsHide:true,encoding:'utf8',timeout:10000,maxBuffer:8192,shell:false});
+  return this.probeResult(executablePath,result);
+ }
+ async probeForDefault(value){
+  const executablePath=this.executable(value);
+  if(!executablePath)throw error('DSH_NOT_FOUND','未检测到 DSH 桌面版');
+  const result=await this.runCatalog(executablePath,['--expose-internals',path.join(this.root,'src','probe-desktop.cjs')],{env:{...this.env,ELECTRON_RUN_AS_NODE:'1'},windowsHide:true,timeout:10000,maxBuffer:8192});
+  return this.probeResult(executablePath,{...result,status:0});
+ }
+ probeResult(executablePath,result){
   let info;try{info=JSON.parse(result.stdout.trim());}catch{}
   if(result.error||result.status!==0||info?.name!=='@deepseek-ai/dsh-desktop-host'||info.sqlite!==true)throw error('DSH_RUNTIME_UNSUPPORTED','未检测到 DSH 桌面版的 Node/SQLite 运行环境');
   const {supported,nodeRequirement,supportsNode}=createRequire(import.meta.url)(path.join(this.root,'src','runtime-versions.cjs'));
@@ -86,11 +99,71 @@ export class BundledDshBridge {
   return {executablePath,version:info.version,node:info.node,identity:{size:stat.size,mtimeMs:stat.mtimeMs}};
  }
  registration(executablePath){return {command:executablePath,args:['--expose-internals',path.join(this.root,'src','light-entry.mjs'),'mcp','--desktop'],env:{ELECTRON_RUN_AS_NODE:'1',CODEX_LIGHT_DSH_BRIDGE:'1',DSH_SUBAGENT_CONFIG:this.configDir,DSH_SUBAGENT_STATE:this.stateDir,DSH_SUBAGENT_DATA:this.stateRoot},startup_timeout_sec:30,tool_timeout_sec:3600,enabled:true};}
- owns(value){return plain(value)&&Array.isArray(value.args)&&value.args.includes(path.join(this.root,'src','light-entry.mjs'))&&value.env?.CODEX_LIGHT_DSH_BRIDGE==='1'&&value.env?.DSH_SUBAGENT_CONFIG===this.configDir;}
- prepare(probe){const executablePath=this.executable(probe.executablePath),stat=executablePath&&fs.statSync(executablePath);if(!stat||stat.size!==probe.identity.size||stat.mtimeMs!==probe.identity.mtimeMs)throw error('DSH_CHANGED','DSH 程序已变化，请重新检查连接');const installationFile=path.join(this.configDir,'installation.json');let existing=null;if(fs.existsSync(installationFile)){existing=json(installationFile);if(existing.owner!=='codex-light'||existing.root!==this.root)throw error('DSH_STATE_CONFLICT','Light 桥状态目录已被其他安装占用，未覆盖');}const profile=path.join(this.dshHome,'profiles',PROFILE),packageFile=path.join(profile,'package.json');if(fs.existsSync(packageFile)&&json(packageFile).codexLightBridgeProfile!==1)throw error('DSH_PROFILE_CONFLICT','Light 专用 profile 已被其他配置占用，未修改');if(fs.existsSync(profile)&&!fs.existsSync(packageFile)&&fs.readdirSync(profile).length)throw error('DSH_PROFILE_CONFLICT','Light 专用 profile 目录已存在，未修改');for(const dir of [this.configDir,this.stateDir,profile])fs.mkdirSync(dir,{recursive:true});if(!fs.existsSync(packageFile))fs.writeFileSync(packageFile,JSON.stringify({name:'codex-light-dsh-profile',private:true,codexLightBridgeProfile:1,dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-sdk-app'],patchReload:'startup'}}},null,2),{flag:'wx',mode:0o600});for(const name of ['cordis.yml','cordis.patch.yml'])if(!fs.existsSync(path.join(profile,name)))fs.writeFileSync(path.join(profile,name),'[]\n',{flag:'wx',mode:0o600});if(existing)return;const env={...this.registration(executablePath).env,DSH_HOME:this.dshHome,DSH_BRIDGE_PROFILE:PROFILE,DSH_DESKTOP_EXECUTABLE:executablePath,DSH_DESKTOP_PROVIDER_CONFIG:path.join(this.dshHome,'profiles','desktop','cordis.patch.yml')};fs.writeFileSync(installationFile,JSON.stringify({version:1,owner:'codex-light',root:this.root,node:executablePath,nodeArgs:['--expose-internals'],backend:'background',dsh:path.join(path.dirname(executablePath),'resources','app.asar','dsh','node_modules','@deepseek-ai','dsh-desktop-host','lib','cli.js'),state:this.stateDir,env},null,2),{flag:'wx',mode:0o600});}
+ owns(value){
+  if(typeof value?.command!=='string'||path.basename(value.command).toLowerCase()!=='deepseek harness.exe')return false;
+  const expected=this.registration(value.command).args;
+  return Array.isArray(value.args)&&value.args.length===expected.length&&expected.every((arg,i)=>arg===value.args[i])&&
+   value.env?.CODEX_LIGHT_DSH_BRIDGE==='1'&&value.env.DSH_SUBAGENT_CONFIG===this.configDir&&value.env.DSH_SUBAGENT_STATE===this.stateDir;
+ }
+ prepare(probe,defaults={},migrationSource){
+  const executablePath=this.executable(probe.executablePath),stat=executablePath&&fs.statSync(executablePath);
+  if(!stat||stat.size!==probe.identity.size||stat.mtimeMs!==probe.identity.mtimeMs)throw error('DSH_CHANGED','DSH 程序已变化，请重新检查连接');
+  const installationFile=path.join(this.configDir,'installation.json');
+  let existing=null,refresh=false;
+  const envHash=env=>createHash('sha256').update(JSON.stringify(env)).digest('hex');
+  if(fs.existsSync(installationFile)){
+   existing=json(installationFile);
+   if(existing.owner!=='codex-light'||existing.root!==this.root)throw error('DSH_STATE_CONFLICT','Light 桥状态目录已被其他安装占用，未覆盖');
+   const imported=existing.migratedFrom;
+   if(migrationSource&&imported?.source===migrationSource&&envHash(existing.env)===imported.envHash)refresh=true;
+   else if(Object.entries(defaults).some(([key,value])=>existing.env?.[key]!==value))
+    throw error('DSH_SETTINGS_CONFLICT','两套桥接设置不同，已保留原配置');
+  }
+  const dshHome=defaults.DSH_HOME||(!refresh&&existing?.env?.DSH_HOME)||this.dshHome;
+  const profile=path.join(dshHome,'profiles',PROFILE),packageFile=path.join(profile,'package.json');
+  if(fs.existsSync(packageFile)&&json(packageFile).codexLightBridgeProfile!==1)throw error('DSH_PROFILE_CONFLICT','Light 专用 profile 已被其他配置占用，未修改');
+  if(fs.existsSync(profile)&&!fs.existsSync(packageFile)&&fs.readdirSync(profile).length)throw error('DSH_PROFILE_CONFLICT','Light 专用 profile 目录已存在，未修改');
+  for(const dir of [this.configDir,this.stateDir,profile])fs.mkdirSync(dir,{recursive:true});
+  if(!fs.existsSync(packageFile))fs.writeFileSync(packageFile,JSON.stringify({name:'codex-light-dsh-profile',private:true,codexLightBridgeProfile:1,dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-sdk-app'],patchReload:'startup'}}},null,2),{flag:'wx',mode:0o600});
+  for(const name of ['cordis.yml','cordis.patch.yml'])if(!fs.existsSync(path.join(profile,name)))fs.writeFileSync(path.join(profile,name),'[]\n',{flag:'wx',mode:0o600});
+  if(existing&&!refresh)return;
+  const env={...this.registration(executablePath).env,DSH_HOME:dshHome,DSH_BRIDGE_PROFILE:PROFILE,DSH_DESKTOP_EXECUTABLE:executablePath,DSH_DESKTOP_PROVIDER_CONFIG:path.join(dshHome,'profiles','desktop','cordis.patch.yml'),...defaults};
+  const record={version:1,owner:'codex-light',root:this.root,node:executablePath,nodeArgs:['--expose-internals'],backend:'background',dsh:path.join(path.dirname(executablePath),'resources','app.asar','dsh','node_modules','@deepseek-ai','dsh-desktop-host','lib','cli.js'),state:this.stateDir,env,...(migrationSource?{migratedFrom:{source:migrationSource,envHash:envHash(env)}}:{})};
+  if(existing&&JSON.stringify(existing)===JSON.stringify(record))return;
+  const temp=installationFile+'.'+randomUUID()+'.tmp';
+  try{
+   fs.writeFileSync(temp,JSON.stringify(record,null,2),{flag:'wx',mode:0o600});
+   if(!existing)fs.linkSync(temp,installationFile);
+   else if(JSON.stringify(json(installationFile))===JSON.stringify(existing))fs.renameSync(temp,installationFile);
+   else throw error('DSH_SETTINGS_CONFLICT','桥接安装设置已变化，请重新检查');
+  }finally{fs.rmSync(temp,{force:true});}
+ }
 }
 
 export class DshConnectionService {
+ async permissionStatus(input={}){
+  strict(input,['mode']);
+  if(this.demo)return {available:false,error:'演示模式不读取子代理默认权限'};
+  const bundle=this.selectBundle(input.mode);
+  return {available:true,permission:await bundle.permissionStatus(),scope:'bundled-only'};
+ }
+ async reviewerStatus(input={}){
+  strict(input,['mode']);
+  if(this.demo)return {available:false,error:'演示模式不读取 DSH 审批方式'};
+  return {available:true,reviewer:await this.selectBundle(input.mode).reviewerStatus()};
+ }
+ async saveReviewer(input={}){
+  strict(input,['mode','reviewer']);
+  if(this.demo)throw error('DSH_DEMO_DISABLED','演示模式无法保存审批方式');
+  const reviewer=(await modelSettings()).reviewerSelection(input.reviewer);
+  return {available:true,reviewer:await this.selectBundle(input.mode).saveReviewer(reviewer)};
+ }
+ async savePermission(input={}){
+  strict(input,['mode','permission']);
+  if(this.demo)throw error('DSH_DEMO_DISABLED','演示模式无法保存默认权限');
+  const permission=(await modelSettings()).permissionSelection(input.permission);
+  return {available:true,permission:await this.selectBundle(input.mode).savePermission(permission),scope:'bundled-only'};
+ }
  async modelStatus(input={}) {
   strict(input,['mode']);
   if(this.demo)return {available:false};
@@ -116,7 +189,11 @@ export class DshConnectionService {
  }
  constructor({rpc,probeConnection,bundle=new BundledDshBridge(),bundles=null,callbackStatus=()=>null,clock=()=>Date.now(),demo=false}={}){this.rpc=rpc;this.probeConnection=probeConnection;this.bundle=bundle;this.bundles=bundles;this.callbackStatus=callbackStatus;this.clock=clock;this.demo=demo;this.plans=new Map();this.pending=false;this.connectionTests=new Map();}
  selectBundle(mode){if(!this.bundles){if(mode!==undefined)throw error('INVALID_INPUT','Bridge mode is only available with WSL');return this.bundle;}if(typeof mode!=='string'||!Object.hasOwn(this.bundles,mode))throw error('DSH_MODE_REQUIRED','Select the Windows or WSL DSH bridge explicitly');return this.bundles[mode];}
- async read(){let result;try{result=await this.rpc.call('config/read',{includeLayers:true});}catch{throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);}if(!plain(result?.config))throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);const user=result.layers?.find(layer=>layer?.name?.type==='user'),table=result.config.mcp_servers,exists=plain(table)&&Object.hasOwn(table,SERVER),value=exists?table[SERVER]:null,origin=result.origins?.['mcp_servers.'+SERVER]?.name?.type;return {exists,value,version:user?.version,writable:typeof user?.version==='string'&&user.version.length>0&&user.disabledReason==null&&!managed.has(origin)};}
+ async read(){let result;try{result=await this.rpc.call('config/read',{includeLayers:true});}catch{throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);}if(!plain(result?.config))throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);const user=result.layers?.find(layer=>layer?.name?.type==='user'),table=result.config.mcp_servers,exists=plain(table)&&Object.hasOwn(table,SERVER),value=exists?table[SERVER]:null,origin=result.origins?.['mcp_servers.'+SERVER]?.name?.type;
+  const prefix='mcp_servers.'+SERVER;
+  const foreignOrigin=Object.entries(result.origins??{}).some(([key,info])=>(key===prefix||key.startsWith(prefix+'.'))&&info?.name?.type&&info.name.type!=='user');
+  const userRegistration=!exists||(!foreignOrigin&&(!plain(user?.config)||Object.hasOwn(user.config.mcp_servers??{},SERVER)));
+  return {exists,value,userRegistration,version:user?.version,writable:typeof user?.version==='string'&&user.version.length>0&&user.disabledReason==null&&!managed.has(origin)};}
  async runtime(){
   try{
    let cursor;
@@ -134,6 +211,7 @@ export class DshConnectionService {
      if(typeof version!=='string'||!version.length||version.length>128||/[\x00-\x1f\x7f]/.test(version))return metadata;
      // Older daemons re-read the on-disk package at handshake time, even after an in-place upgrade.
      const loadedVersion=row.serverCapabilities?.experimental?.codecangBridge?.version;
+     if(row.serverCapabilities)metadata.childApprovals=row.serverCapabilities.experimental?.codecangChildApprovals?.version===1;
      return {...metadata,reportedVersion:version,loadedVersion:loadedVersion===version?version:null};
     }
     if(!result.nextCursor)return {state:null,observation:'missing'};

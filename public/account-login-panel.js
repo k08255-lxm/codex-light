@@ -16,8 +16,10 @@ export function mountAccountLoginPanel(container,{api,onAccountChanged=()=>{},co
   return {activate(){},deactivate(){},update(){},destroy(){container.replaceChildren();}};
  }
  const title=make('h2','登录与退出'),intro=make('p',provider?'在官方页面完成授权后，此账号将加入供应商列表。':'使用本机 Codex 的官方登录流程。账户由共享 CODEX_HOME 使用，改变登录状态会影响使用同一配置的 CLI 与桌面端。','account-login-note');
- const actions=make('div',undefined,'actions'),web=make('button','网页登录','subtle'),device=make('button','设备码登录','subtle'),cancel=make('button','取消当前登录','subtle'),logout=make('button','退出共享账户','subtle'),refresh=make('button','只读刷新账号','subtle');
- if(provider){refresh.textContent='刷新状态';web.className='btn primary';device.className=cancel.className=refresh.className='btn';}
+ // Account actions differ by consequence: the primary sign-in, its device-code alternative,
+ // cancelling the pending flow, the destructive shared logout and the read-only refresh.
+ const actions=make('div',undefined,'actions'),web=make('button','网页登录','btn primary'),device=make('button','设备码登录','btn'),cancel=make('button','取消当前登录','btn'),logout=make('button','退出共享账户','btn danger'),refresh=make('button','只读刷新账号','btn ghost');
+ if(provider){refresh.textContent='刷新状态';device.className=cancel.className=refresh.className='btn';}
  for(const button of (provider?[web,device,cancel,refresh]:[web,device,cancel,logout,refresh])){button.type='button';actions.append(button);}
  const status=make('p',LABELS.idle,'account-login-status');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
  const handoff=make('div',undefined,'account-login-handoff');handoff.hidden=true;if(!provider)container.append(title);container.append(intro,actions,status,handoff);

@@ -3,6 +3,7 @@ import { mountAccountLoginPanel } from '../account-login-panel.js';
 import { confirmApp } from '../app-confirm-dialog.js';
 import { mountProviderQuotas } from './provider-quota.js';
 import { mountProviderModelEditor } from './provider-model-editor.js';
+import { mountDshProviders } from './dsh-providers.js';
 
 const avatarHues = [209, 165, 263, 25, 344, 188, 229, 102];
 
@@ -25,6 +26,8 @@ export function mountProvidersView(root, { api, paired }) {
   const $ = id => root.querySelector('#' + id);
   $('provider-paired').hidden = !paired;
   $('providers-local').hidden = paired;
+  // Codex / DSH 分页由 DSH 模块持有；配对（手机）模式下它不提供任何控件。
+  const dshProviders = mountDshProviders(root, { api, paired });
   if (paired) return { activate() {}, deactivate() {}, updateLogin() {}, refresh() {} };
 
   const editor = $('provider-editor'), form = $('provider-form'), fields = form.elements;
@@ -410,11 +413,13 @@ export function mountProvidersView(root, { api, paired }) {
     activate() {
       active = true;
       confirmation ??= new AbortController();
+      dshProviders.activate();
       return refresh();
     },
     deactivate() {
       if (!active) return;
       active = false; ++generation; ++readSequence;
+      dshProviders.deactivate();
       quotas.clear();
       confirmation?.abort(); confirmation = null;
       if (editor.open) editor.close();
@@ -428,6 +433,9 @@ export function mountProvidersView(root, { api, paired }) {
       if (loginDialog.open) login.update(event);
       else if (event?.state === 'completed') void refresh();
     },
-    refresh,
+    refresh() {
+      dshProviders.refresh();
+      return refresh();
+    },
   };
 }

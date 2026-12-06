@@ -3,6 +3,65 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 
 const filename = 'subagent-model.json';
+const permissionFile = 'subagent-permission.json';
+const reviewerFile='subagent-reviewer.json';
+export function reviewerSelection(value){
+  const invalid=()=>Object.assign(new Error('DSH 审批方式或指定模型无效'),{code:'INVALID_INPUT',status:400});
+  if(!value||typeof value!=='object'||Array.isArray(value)||!['human','current-model','guardian','selected-model'].includes(value.mode))throw invalid();
+  if(value.mode==='selected-model'){
+    if(Object.keys(value).some(k=>!['mode','model','provider'].includes(k))||!value.provider)throw invalid();
+    const model=modelSelection({provider:value.provider,model:value.model});
+    return {mode:value.mode,...model};
+  }
+  if(Object.keys(value).length!==1)throw invalid();
+  return {mode:value.mode};
+}
+export function readReviewerDefault(dir){
+  const file=path.join(dir,reviewerFile);
+  try{
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.nlink!==1||stat.size>2048)throw new Error();
+    return reviewerSelection(JSON.parse(fs.readFileSync(file,'utf8')));
+  }catch(error){
+    if(error.code==='ENOENT')return {mode:'human'};
+    throw Object.assign(new Error('无法读取已保存的 DSH 审批方式'),{code:'DSH_REVIEWER_INVALID',status:409});
+  }
+}
+export function saveReviewerDefault(dir,value){
+  const reviewer=reviewerSelection(value);
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const target=path.join(dir,reviewerFile),temp=target+'.'+randomUUID()+'.tmp';
+  try{
+    fs.writeFileSync(temp,JSON.stringify(reviewer)+'\n',{flag:'wx',mode:0o600});
+    fs.renameSync(temp,target);
+  }finally{fs.rmSync(temp,{force:true});}
+  return reviewer;
+}
+export function permissionSelection(value){
+  if(!['read-only','workspace-write','danger-full-access'].includes(value))throw Object.assign(new Error('子代理权限无效'),{code:'INVALID_INPUT',status:400});
+  return value;
+}
+export function readPermissionDefault(dir){
+  const file=path.join(dir,permissionFile);
+  try{
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.nlink!==1||stat.size>512)throw new Error();
+    return permissionSelection(JSON.parse(fs.readFileSync(file,'utf8')).permission);
+  }catch(error){
+    if(error.code==='ENOENT')return 'workspace-write';
+    throw Object.assign(new Error('无法读取已保存的子代理默认权限'),{code:'DSH_PERMISSION_INVALID',status:409});
+  }
+}
+export function savePermissionDefault(dir,value){
+  const permission=permissionSelection(value);
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const target=path.join(dir,permissionFile),temp=target+'.'+randomUUID()+'.tmp';
+  try{
+    fs.writeFileSync(temp,JSON.stringify({permission})+'\n',{flag:'wx',mode:0o600});
+    fs.renameSync(temp,target);
+  }finally{fs.rmSync(temp,{force:true});}
+  return permission;
+}
 const reminderFile = 'subagent-model-reminder-seen';
 const invalid = () => Object.assign(new Error('请填写有效的模型 ID 和提供商 ID。'), {code:'INVALID_INPUT',status:400});
 const unreadable = () => Object.assign(new Error('无法读取已保存的子代理默认模型。'), {code:'DSH_MODEL_CONFIG_INVALID',status:409});
@@ -79,8 +138,15 @@ export function saveModelDefaults(dir, value) {
 // Apply at the MCP boundary so a daemon already serving other sessions can stay live.
 export function applyModelDefaults(message, dir) {
   if (message.method !== 'tools/call' || message.params?.name !== 'dsh_start') return message;
-  const args = message.params.arguments;
-  if (!args || (args.provider !== undefined && args.model !== undefined)) return message;
+  let args = message.params.arguments;
+  if (!args)return message;
+  if(args.permission===undefined){
+    const permission=readPermissionDefault(dir);
+    if(permission!=='workspace-write'){
+      args={...args,permission};message={...message,params:{...message.params,arguments:args}};
+    }
+  }
+  if(args.provider !== undefined && args.model !== undefined)return message;
   const {selection} = readModelDefaults(dir);
   if (!selection || (args.provider !== undefined && args.provider !== selection.provider)) return message;
   return {...message,params:{...message.params,arguments:{...selection,...args}}};

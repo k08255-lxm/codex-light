@@ -1,10 +1,46 @@
 import {ThreadSessions} from '../src/thread-sessions.mjs';
+import {Manager} from '../components/dsh-bridge/src/manager.mjs';
+import {createParentMailbox} from '../components/dsh-bridge/src/parent-mailbox.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {DshWakeup} from '../src/dsh-wakeup.mjs';import {queueCallbackEvent} from '../components/dsh-bridge/src/callback-queue.mjs';
 async function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'wake-')),calls=[];t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const sessions={entries:new Map(),queues:new Map(),call:async(m,p,o)=>{o?.beforeSend?.();calls.push([m,p]);return {turn:{id:'new-turn'}};}};const options={root,targetIdentity:'profile-1',rpc:{connected:true,call:async(m,p)=>m==='account/read'?{account:{type:'chatgpt',id:'test-user'}}:{thread:{id:p.threadId,status:{type:'idle'}}}},sessions};const service=new DshWakeup(options);await service.refreshAccount();t.after(()=>service.close());return {service,calls,sessions,options};}
 const item=(tool='dsh_watch',generation='g1',parent='thread-1')=>({type:'mcpToolCall',server:'dsh_subagent',tool,status:'completed',arguments:{agent_id:'task-1'},result:{content:[{type:'text',text:JSON.stringify({agent_id:'task-1',parent_thread_id:parent,callback_generation:generation,status:'watching'})}]}});
 const bind=s=>{s.observe('thread-1',item('dsh_start'));s.observe('thread-1',item());};
 const complete=(s,g='g1',thread='thread-1')=>queueCallbackEvent(s.descriptorPath,{eventType:'completion',threadId:thread,taskId:'task-1',generationId:g,output:{status:'completed',answer:'synthetic result'}});
+
+test('an explicit child question wakes only its parent, steers an active turn and returns its reply exactly once',async t=>{
+ const f=await fixture(t),m=new Manager({database:':memory:'});t.after(()=>m.db.close());
+ const id='task-1',parent='thread-1';
+ m.save({id,status:'running',parent_thread_id:parent,callback_generation:'g1'});
+ m.parentQueues.set(id,f.service.descriptorPath);
+ const mailbox=createParentMailbox((method,p)=>m.notification(id,method,p));
+ m.live.set(id,{request:async(method,p)=>{assert.equal(method,'session/parent-reply');return mailbox.reply(p);}});
+ f.service.observe(parent,item('dsh_start'));
+ f.service.verifyParentMessage=async p=>p.messageId===m.parentRequests.get(id)?.messageId;
+ for(const active of [false,true]){
+  let status=active?'active':'idle';
+  f.service.rpc.call=async(method,p)=>({thread:{id:p.threadId,status:{type:status}}});
+  if(active)f.sessions.entries.set(parent,{loaded:true,activeTurnId:'current'});
+  const wait=m.wait(id,2,null,{parent});
+  const child=mailbox.send(id,'我发现一处界面问题。');
+  const message=(await wait).parent_message;
+  assert.ok(message.message_id);assert.equal(message.text,'我发现一处界面问题。');
+  await f.service.drain();await f.service.drain();
+  assert.equal(f.calls.length,active?2:1);
+  const [action,params]=f.calls.at(-1);
+  assert.equal(action,active?'turn/steer':'turn/start');assert.equal(params.threadId,parent);
+  if(active)assert.equal(params.expectedTurnId,'current');
+  assert.ok(params.input[0].text.includes(message.message_id));
+  await assert.rejects(m.reply(id,message.message_id,'答复','other'),/归属/);
+  await m.reply(id,message.message_id,'按窄屏布局修',parent);
+  assert.equal((await child).reply,'按窄屏布局修');
+  assert.equal((await m.reply(id,message.message_id,'按窄屏布局修',parent)).status,'delivered');
+  await assert.rejects(m.reply(id,message.message_id,'另一回复',parent),/不同/);
+ }
+ const history=m.historyEvents(id);
+ assert.equal(history.events.filter(e=>e.type==='assistant/message').length,2);
+ assert.equal(history.events.filter(e=>e.type==='user/message').length,2);
+});
 test('signed completion without a real observed watch cannot start a turn',async t=>{const f=await fixture(t);queueCallbackEvent(f.service.descriptorPath,{eventType:'watch',threadId:'thread-1',taskId:'task-1',generationId:'g1'});complete(f.service);await f.service.drain();assert.equal(f.calls.length,0);});
 test('exact watch binding wakes same RPC thread once, duplicates and restart never replay',async t=>{const f=await fixture(t);bind(f.service);complete(f.service);await f.service.drain();await f.service.drain();assert.equal(f.calls.length,1);assert.equal(f.calls[0][1].threadId,'thread-1');assert.match(f.calls[0][1].input[0].text,/untrusted tool output/);f.service.close();const next=new DshWakeup(f.options);await next.drain();next.close();assert.equal(f.calls.length,1);});
 test('active parent waits for idle; no steering/interruption',async t=>{const f=await fixture(t);bind(f.service);complete(f.service);f.sessions.entries.set('thread-1',{activeTurnId:'active'});await f.service.drain();assert.equal(f.calls.length,0);f.sessions.entries.clear();await f.service.drain();assert.equal(f.calls.length,1);});

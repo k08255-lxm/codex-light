@@ -1,5 +1,5 @@
 // Read-only projections of existing Codex -> DSH MCP traffic. No network/model calls.
-import { projectDelegatedEdit } from './delegated-changes.js';
+import { projectDelegatedEdit,retainMeasuredChanges,sameProjectedChanges } from './delegated-changes.js';
 const FIELDS = ['status','name','cwd','answer','partial_text','last_event','progress','error','finish_reason','updated_at','created_at','started_at','last_completed_answer','wait_outcome','next_action','context_tokens','context_limit_tokens'];
 const MAX_TEXT = 16000;
 const MAX_EVENT_TEXT = 16000;
@@ -30,8 +30,9 @@ export function dshModelMetadata(value) {
 }
 const isDshServer = name => /^dsh[-_]subagent(?:\s*\(demo\))?$/i.test(String(name || ''));
 export function isDshItem(item) { return item?.type === 'mcpToolCall' && isDshServer(item.server) && /^dsh_/.test(item.tool || ''); }
+const lifecycleTools = new Set(['dsh_start','dsh_followup','dsh_send','dsh_wait','dsh_status','dsh_interrupt','dsh_close','dsh_watch']);
 export function dshLifecycleEvent(item) {
-  if(!isDshItem(item)||item.status!=='completed'||runCallRejected(item))return null;
+  if(!lifecycleTools.has(item?.tool)||!isDshItem(item)||item.status!=='completed'||runCallRejected(item))return null;
   const args=object(item.arguments)||{},reported=dshToolResultAgentId(item.result);
   if(reported==='conflict'||reported&&args.agent_id&&reported!==args.agent_id)return null;
   const id=reported||args.agent_id;if(typeof id!=='string'||!id)return null;
@@ -39,9 +40,11 @@ export function dshLifecycleEvent(item) {
   if(!row||runCallRejected(item,row))return null;
   const status=row.status;
   const started=['dsh_start','dsh_followup','dsh_send'].includes(item.tool)&&['starting','running'].includes(status);
-  const ended=['dsh_wait','dsh_status','dsh_interrupt','dsh_close'].includes(item.tool)&&['completed','interrupted','error','failed','closed'].includes(status);
+  const ended=['dsh_wait','dsh_watch','dsh_status','dsh_interrupt','dsh_close'].includes(item.tool)&&['completed','interrupted','error','failed','closed'].includes(status);
   if(!started&&!ended)return null;
-  return {id,name:typeof row.name==='string'?row.name:typeof args.name==='string'?args.name:id.slice(0,12),kind:started?'started':status,label:started?(item.tool==='dsh_start'?'已启动':'开始新任务'):({completed:'已完成',interrupted:'已中断',error:'出错',failed:'失败',closed:'已关闭'})[status]};
+  const generationId=row.generationId || row.generation_id || row.dispatch?.generationId;
+  const taskTurn=row.taskTurn ?? row.turn;
+  return {id,...(typeof generationId==='string'?{generationId}:{}),...(Number.isSafeInteger(taskTurn)?{taskTurn}:{}),name:typeof row.name==='string'?row.name:typeof args.name==='string'?args.name:id.slice(0,12),kind:started?'started':status,label:started?(item.tool==='dsh_start'?'已启动':'开始新任务'):({completed:'已完成',interrupted:'已中断',error:'出错',failed:'失败',closed:'已关闭'})[status]};
 }
 export function dshRuntimeStatusLabel(status) { return ({notStarted:'尚未启动',starting:'正在启动',connected:'已连接',authenticationRequired:'需要身份验证',failed:'连接失败',cancelled:'连接已取消',disabled:'已禁用'})[status] || (status ? `未知状态（${text(status,120)}）` : '会话连接状态未知'); }
 export function dshConnectionSummary(data, scope = '全局', {sessionScoped = false} = {}) {
@@ -138,6 +141,56 @@ export function dshStatusLabel(task) {
   return ({starting:'启动中',running:'运行中',interrupting:'正在中断',idle:'空闲',completed:'已完成',interrupted:'已中断',error:'任务错误',context_exhausted:'上下文已耗尽',closed:'已关闭'})[task.status] || `DSH 返回：${text(task.status, 120)}`;
 }
 export function isDshTerminalStatus(status) { return TERMINAL_STATUSES.has(String(status || '').toLowerCase()); }
+const taskStatusLabels = new Map(Object.entries({ starting:'正在启动', running:'进行中', interrupting:'正在中断', completed:'已完成', interrupted:'已中断', error:'出错', failed:'失败', closed:'已关闭', cancelled:'已取消', canceled:'已取消', context_exhausted:'上下文已耗尽' }));
+// Older remote registrations may only expose the current status. Preserve transitions actually
+// witnessed in that thread. The durable per-run history takes precedence whenever available.
+function observeTaskRun(task, previous, evidence) {
+  if (task.runs?.length || !task.agentId || !taskStatusLabels.has(evidence?.status)) return;
+  const runs = previous?.observedRuns || [], prior = runs.at(-1);
+  const generationId = evidence.generationId || evidence.generation_id;
+  const changedGeneration = generationId && prior?.generationId && generationId !== prior.generationId;
+  const restarted = prior && !isActiveStatus(prior.status) && isActiveStatus(evidence.status);
+  const start = !prior || changedGeneration || restarted;
+  const seq = start ? (prior?.seq || 0) + 1 : prior.seq;
+  const next = {
+    seq, generationId:generationId || (!start && prior.generationId) || null,
+    runId:start ? generationId || 'observed:' + seq : prior.runId,
+    taskTurn:evidence.taskTurn || (!start && prior.taskTurn) || undefined,
+    status:evidence.status,
+    startedAt:start ? evidence.started_at || (seq === 1 ? task.created_at : '') || evidence.updated_at : prior.startedAt,
+    endedAt:isActiveStatus(evidence.status) ? undefined : evidence.ended_at || evidence.updated_at,
+  };
+  task.observedRuns = (start ? [...runs,next] : [...runs.slice(0,-1),next]).slice(-16);
+}
+function mergeRunHistory(previous, incoming) {
+  const runs=new Map((previous || []).map(run=>[run.runId,run]));
+  for(const run of incoming){
+    const known=runs.get(run.runId);
+    if(known && isDshTerminalStatus(known.status) && isActiveStatus(run.status)) continue;
+    runs.set(run.runId,run);
+  }
+  return [...runs.values()].sort((a,b)=>a.taskTurn-b.taskTurn).slice(-16);
+}
+export function dshTaskLifecycleNotices(store, threadId) {
+  if (!store || typeof store.values !== 'function' || typeof threadId !== 'string' || !threadId) return [];
+  const rows = [];
+  for (const task of store.values()) {
+    if (!task || task.threadId !== threadId || typeof task.agentId !== 'string' || !task.agentId) continue;
+    const runs = task.runs?.length ? task.runs : task.observedRuns?.length ? task.observedRuns : [{ status:task.status, startedAt:task.started_at || task.created_at, endedAt:task.updated_at }];
+    for (const run of runs) {
+      const status = String(run.status || '').toLowerCase();
+      const label = taskStatusLabels.get(status);
+      if (!label) continue;
+      rows.push({
+        id: JSON.stringify(['dsh-lifecycle',task.agentId,run.runId ?? null]),
+        agentId:task.agentId, source:'dsh', kind:isActiveStatus(status)?'started':status, label,
+        runId:run.runId, taskTurn:run.taskTurn, task:run.task, startedAt:run.startedAt, endedAt:run.endedAt,
+        updatedAt:run.endedAt || run.startedAt || '', name:task.name || task.agentId.slice(0,12),
+      });
+    }
+  }
+  return rows.sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)));
+}
 function isActiveStatus(status) { return ACTIVE_STATUSES.has(String(status || '').toLowerCase()); }
 function isFinalEventType(type) { return /(?:^|\/)assistant\/(?:final|final_answer)$/i.test(String(type || '')) || /^final$/i.test(String(type || '')); }
 function lastFinalEvent(events) {
@@ -174,8 +227,15 @@ export function dshResultError(result) {
   return text(content.filter(row => row?.type === 'text').map(row => row.text).join('\n') || failed.message || failed.error || 'DSH 工具返回错误', 4000);
 }
 
-const DETAIL_KEYS = ['name', 'tool', 'command', 'path', 'pattern', 'status', 'exit_code', 'exitCode', 'call_id', 'callId', 'id'];
+const DETAIL_KEYS = ['name', 'tool', 'command', 'cmd', 'path', 'file_path', 'pattern', 'query', 'url', 'status', 'exit_code', 'exitCode', 'call_id', 'callId', 'id', 'turn', 'taskTurn'];
+/** Argument fields a tool summary may carry. Anything else stays out of the UI projection. */
+const ARGUMENT_KEYS = ['command', 'cmd', 'file_path', 'path', 'pattern', 'query', 'url', 'include', 'glob', 'offset', 'limit', 'description', 'old_string', 'new_string', 'content', 'tool', 'name'];
+const MAX_ARGUMENT_TEXT = 8000;
+const MAX_ARGUMENT_TOTAL = 12000;
+/** Assignments the parent agent handed to the subagent. Their text is the payload, not a tool summary. */
+const TASK_EVENT = /^(?:bridge\/prompt|user\/message|user\/task|task\/assignment|prompt)$/i;
 const scalar = value => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+const firstText = (...values) => { for (const value of values) if (typeof value === 'string' && value.trim()) return value; return ''; };
 function pickedDetail(value) {
   const out = {};
   if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
@@ -187,6 +247,24 @@ function pickedDetail(value) {
   add(value.event?.data);
   add(value.data);
   return out;
+}
+/** Selected tool arguments, bounded and whitelisted. A value that does not fit is dropped, never cut,
+ * so a consumer can never build a diff or a line count out of a partial fragment. */
+function pickedArguments(value) {
+  const raw = object(value?.arguments) ?? object(value?.args) ?? object(value?.input);
+  if (!raw) return null;
+  const out = {};
+  let total = 0, truncated = false;
+  for (const key of ARGUMENT_KEYS) {
+    const item = raw[key];
+    if (typeof item === 'string') {
+      if (!item) continue;
+      if (item.length > MAX_ARGUMENT_TEXT || total + item.length > MAX_ARGUMENT_TOTAL) { truncated = true; continue; }
+      out[key] = item; total += item.length;
+    } else if (typeof item === 'number' && Number.isFinite(item)) out[key] = item;
+  }
+  if (!Object.keys(out).length) return truncated ? { values: {}, truncated } : null;
+  return { values: out, truncated };
 }
 function flatObject(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -213,7 +291,16 @@ function detailsOf(value) {
     const item = value?.[key];
     if (scalar(item)) out[key] = typeof item === 'string' ? item.slice(0, MAX_EVENT_TEXT) : item;
   }
+  const args = pickedArguments(value);
+  if (args) { out.arguments = args.values; if (args.truncated) out.argumentsTruncated = true; }
   if (!Object.keys(out).length) return '';
+  // Keep the document parseable: drop the largest argument instead of clipping the JSON.
+  while (JSON.stringify(out).length > MAX_EVENT_DETAILS && out.arguments && typeof out.arguments === 'object') {
+    const keys = Object.keys(out.arguments).filter(key => typeof out.arguments[key] === 'string');
+    out.argumentsTruncated = true;
+    if (!keys.length) delete out.arguments;
+    else delete out.arguments[keys.sort((left, right) => out.arguments[right].length - out.arguments[left].length)[0]];
+  }
   return text(out, MAX_EVENT_DETAILS);
 }
 function assistantTextOf(event, data) {
@@ -231,6 +318,24 @@ function continuationOffset(value) {
 }
 function defineInternal(row, key, value) { try { Object.defineProperty(row, key, { value, enumerable: false, configurable: true, writable: true }); } catch { row[key] = value; } }
 function isReasoningType(type) { return /(?:^|[\/:_-])(?:reasoning|thinking|analysis|chain[_/-]?of[_/-]?thought|internal)(?:[\/:_-]|$)/i.test(String(type || '')); }
+const PLAN_STATUSES = new Set(['pending', 'in_progress', 'inProgress', 'completed']);
+const MAX_PLAN_STEPS = 200;
+/** One todo plan in the shape the UI renders: bounded steps, real counts, honest truncation. */
+export function dshTodoPlan(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const source = Array.isArray(value.steps) ? value.steps : [];
+  const steps = [];
+  for (const row of source.slice(0, MAX_PLAN_STEPS)) {
+    const step = typeof row?.step === 'string' ? row.step.slice(0, 400) : '';
+    const status = String(row?.status ?? '');
+    if (!step && !status) continue;
+    steps.push({ step, status: PLAN_STATUSES.has(status) ? status : 'pending' });
+  }
+  const total = Number.isSafeInteger(value.total) && value.total >= 0 ? value.total : steps.length;
+  const completed = Number.isSafeInteger(value.completed) && value.completed >= 0 ? value.completed : steps.filter(row => row.status === 'completed').length;
+  if (!steps.length && !total) return null;
+  return { total, completed, steps, truncated: value.truncated === true || source.length > MAX_PLAN_STEPS };
+}
 
 function normalizeEvent(event) {
   if (!event || typeof event !== 'object' || Array.isArray(event)) return null;
@@ -244,24 +349,37 @@ function normalizeEvent(event) {
   const seq = typeof seqRaw === 'number' ? seqRaw : seqRaw === undefined || seqRaw === null ? null : text(seqRaw, 120);
   let eventText = event.text === undefined || event.text === null ? '' : text(event.text, MAX_EVENT_TEXT);
   if (!eventText) { const assistant = assistantTextOf(event, data); if (assistant) eventText = text(assistant, MAX_EVENT_TEXT); }
+  const summaryObject = object(event.summary);
+  const taskEvent = TASK_EVENT.test(type);
+  // The parent's assignment is the payload of its own event. Recover it from the shapes bridges use.
+  if (!eventText && taskEvent) {
+    const assignment = firstText(event.task, data?.task, data?.prompt, event.prompt, summaryObject?.task, summaryObject?.prompt);
+    if (assignment) eventText = text(assignment, MAX_EVENT_TEXT);
+  }
   let summary = '', details = '';
-  if (object(event.summary)) { summary = describeDetail(event.summary); details = detailsOf(event.summary); }
+  if (taskEvent && eventText) { /* the assignment text itself is the whole record */ }
+  else if (summaryObject) { summary = describeDetail(event.summary); details = detailsOf(event.summary); }
   else if (event.summary !== undefined && event.summary !== null) summary = text(event.summary, MAX_EVENT_SUMMARY);
-  if (!summary && data) summary = describeDetail(data);
-  if (!details && data) details = detailsOf(data);
+  if (!summary && data && !(taskEvent && eventText)) summary = describeDetail(data);
+  if (!details && data && !(taskEvent && eventText)) details = detailsOf(data);
   const chunk = typeof event.data_chunk === 'string' ? event.data_chunk : '';
   const continuation = event.continuation_cursor === undefined || event.continuation_cursor === null ? undefined : event.continuation_cursor;
   if (!eventId && seq === null && !eventText && !summary && !details && !chunk) return null;
   const row = { event_id: eventId, seq, type };
+  if(Number.isSafeInteger(event.message_event_id)&&event.message_event_id>0)row.message_event_id=String(event.message_event_id);
   if(typeof event.time==='string'&&Number.isFinite(Date.parse(event.time)))row.time=event.time;
   const edit=projectDelegatedEdit(event);
   if(edit?.changes.length)row.changes=edit.changes;
   if(typeof event.success==='boolean')row.success=edit.success;
   if(edit?.taskTurn)row.taskTurn=edit.taskTurn;
-  const reportedTurn=event.taskTurn??event.turn??data?.turn??object(event.summary)?.turn;
+  const reportedTurn=event.taskTurn??event.turn??data?.turn??data?.taskTurn??summaryObject?.turn??summaryObject?.taskTurn;
   if(Number.isSafeInteger(reportedTurn)&&reportedTurn>0)row.taskTurn=reportedTurn;
   if(['running','completed','interrupted','context_exhausted','error'].includes(event.taskStatus))row.taskStatus=event.taskStatus;
   if(edit?.callId)row.callId=edit.callId;
+  // A todo plan keeps its own field: it is neither a tool summary nor prose, and it must survive
+  // this normalization and every later merge of the same event.
+  const todoPlan=dshTodoPlan(event.todoPlan??summaryObject?.todoPlan??data?.todoPlan);
+  if(todoPlan)row.todoPlan=todoPlan;
   if (eventText) row.text = eventText;
   if (summary) row.summary = summary;
   if (details) row.details = details;
@@ -297,7 +415,7 @@ function mergeChunk(target, incoming) {
   if (next.startsWith(previous) || next.length > previous.length) { current.text = next; current.encoding = incomingChunk.encoding; }
 }
 function mergeEventRow(target, incoming) {
-  for(const key of ['changes','success','taskTurn','taskStatus','callId'])if(incoming[key]!==undefined)target[key]=incoming[key];
+  for(const key of ['changes','success','taskTurn','taskStatus','callId','todoPlan'])if(incoming[key]!==undefined)target[key]=incoming[key];
   mergeText(target, incoming, 'text');
   mergeText(target, incoming, 'summary');
   mergeText(target, incoming, 'details');
@@ -348,6 +466,8 @@ export function dshListSnapshot(result) {
     return {
       agent_id: text(row.agent_id, 200),
       ...dshModelMetadata(row),
+      ...(typeof row.generationId === 'string' ? {generationId:row.generationId} : {}),
+      ...(typeof row.ended_at === 'string' ? {ended_at:row.ended_at} : {}),
       name: row.name === undefined || row.name === null ? '' : text(row.name, 300),
       cwd: row.cwd === undefined || row.cwd === null ? '' : text(row.cwd, 4000),
       status: row.status === undefined || row.status === null ? '' : text(row.status, 120),
@@ -389,6 +509,10 @@ export function dshFilterListResult(result, allowedIds) {
   return { content: [{ type: 'text', text: encoded }], structuredContent: out };
 }
 export function dshEventPagePayload(result){return resultPayload(result,row=>Array.isArray(row.events));}
+export function dshPendingParentMessage(result){
+  const row=resultPayload(result,entry=>typeof entry.pending_parent_message_id==='string');
+  return row?{id:row.pending_parent_message_id,generation:row.callback_generation}:null;
+}
 export function dshUsageReceipt(result){return resultPayload(result,row=>row.usage&&typeof row.usage==='object')?.usage;}
 export function dshEventsSnapshot(result, { after = 0, retainChanges = false } = {}) {
   const payload = resultPayload(result, row => Array.isArray(row.events) || row.next_cursor !== undefined || row.nextCursor !== undefined || row.has_more !== undefined);
@@ -421,7 +545,8 @@ export function dshHistoryPage(result){
   if(!page)return null;
   if(!Number.isSafeInteger(page.tail_cursor)||page.tail_cursor<0||typeof page.has_older!=='boolean'||
     (page.has_older&&(!Number.isSafeInteger(page.before_cursor)||page.before_cursor<=0||page.before_cursor>page.tail_cursor)))throw new Error('DSH 历史分页返回无效游标');
-  return {agentId:typeof page.agent_id==='string'?page.agent_id:'',events:mergeDshEvents([],page.events,{limit:Infinity}),tail:page.tail_cursor,before:page.before_cursor,hasOlder:page.has_older};
+  const context=Array.isArray(page.context_events)?page.context_events:[];
+  return {agentId:typeof page.agent_id==='string'?page.agent_id:'',events:mergeDshEvents(context,page.events,{limit:Infinity}),tail:page.tail_cursor,before:page.before_cursor,hasOlder:page.has_older};
 }
 export function dshStatusSnapshot(result) {
   const payload = resultPayload(result, row => row.status !== undefined && !Array.isArray(row.items) && !Array.isArray(row.events));
@@ -433,6 +558,8 @@ export function dshStatusSnapshot(result) {
     available: true,
     agent_id: payload.agent_id === undefined || payload.agent_id === null ? '' : text(payload.agent_id, 200),
     ...dshModelMetadata(payload),
+    ...(typeof payload.generationId === 'string' ? {generationId:payload.generationId} : {}),
+    ...(typeof payload.ended_at === 'string' ? {ended_at:payload.ended_at} : {}),
     status,
     name: payload.name === undefined || payload.name === null ? '' : text(payload.name, 300),
     cwd: payload.cwd === undefined || payload.cwd === null ? '' : text(payload.cwd, 4000),
@@ -584,11 +711,19 @@ export class DshTaskStore {
     const checked = checkedAt || new Date().toISOString();
     this.listMeta = { checkedAt: checked, count: snapshot.count ?? snapshot.items.length, matched: snapshot.matched ?? snapshot.items.length, total: snapshot.total ?? snapshot.items.length, omitted: snapshot.omitted ?? null };
     let changed = false;
+    const runsByAgent = new Map();
+    for (const run of snapshot.runs || []) {
+      if (typeof run?.agentId !== 'string' || !run.runId || !Number.isSafeInteger(run.taskTurn) || run.taskTurn < 1) continue;
+      if (!runsByAgent.has(run.agentId)) runsByAgent.set(run.agentId, []);
+      runsByAgent.get(run.agentId).push({ runId:run.runId, taskTurn:run.taskTurn, status:run.status, startedAt:run.startedAt, endedAt:run.endedAt, task:run.task?.slice(0,320) });
+    }
     for (const row of snapshot.items.slice(0, 500)) {
       const agentId = text(row?.agent_id, 200); if (!agentId) continue;
       if (cwd && row.cwd && !pathWithin(row.cwd, cwd)) continue;
       const previous = this.tasks.get(agentId) || null;
       const update = { agentId, key: agentId, threadId, updated_at: row.updated_at === undefined || row.updated_at === null ? previous?.updated_at : text(row.updated_at, 200) };
+      const runs = runsByAgent.get(agentId);
+      if (runs) update.runs = mergeRunHistory(previous?.runs,runs);
       Object.assign(update,dshModelMetadata(row));
       for (const field of ['name','cwd','status','progress','last_event','finish_reason','error','context_tokens','context_limit_tokens','created_at','started_at']) if (row[field] !== undefined && row[field] !== null && row[field] !== '') {
         if (field === 'context_tokens' || field === 'context_limit_tokens') { const numeric = Number(row[field]); update[field] = Number.isFinite(numeric) ? numeric : text(row[field], 120); }
@@ -611,6 +746,7 @@ export class DshTaskStore {
       if (isActiveStatus(task.status) && hasFinal(previous)) clearFinal(task, update);
       if (task.status === 'completed' && previous?.finalText && !task.answer) task.answer = previous.finalText;
       if (meaningful) task.order = ++this.sequence; else if (!previous) task.order = ++this.sequence;
+      if (update.status) observeTaskRun(task,previous,{...row,status:update.status});
       this.tasks.set(agentId, task);
       if (meaningful || !previous) changed = true;
     }
@@ -636,6 +772,7 @@ export class DshTaskStore {
     if (isActiveStatus(task.status) && hasFinal(previous)) clearFinal(task, update);
     if (task.status === 'completed' && !task.answer && (update.answer || previous.finalText)) task.answer = update.answer || previous.finalText;
     task.order = previous.order || ++this.sequence;
+    if (update.status) observeTaskRun(task,previous,{...status,status:update.status});
     this.tasks.set(id, task); this.trim(); return true;
   }
   /** Events are evidence only. They never set the task status or a successful answer. */
@@ -672,24 +809,41 @@ export class DshTaskStore {
     else {if(owners.length){owners.at(-1).closed=true;owners.at(-1).beforeSeq=owner.afterSeq;}owners.push(owner);}
     this.owners.set(agentId,owners);
   }
-  ingestChanges(threadId,agentId,events,{hasMore}={}) {
+  ingestChanges(threadId,agentId,events,{hasMore,authoritative=false,projected=false}={}) {
     if(threadId!==this.threadId||!agentId||!Array.isArray(events))return false;
     let changed=false;
     const task=this.tasks.get(agentId);
+    const seen=authoritative&&!hasMore?new Set():null;
     if(task&&typeof hasMore==='boolean')task.changesCaughtUp=!hasMore;
     for(const event of events){
-      const edit=projectDelegatedEdit(event);if(!edit)continue;
+      const edit=projected?{changes:event.changes??[],success:event.success,seq:event.seq??null,callId:event.callId??null,taskTurn:event.taskTurn??null}:projectDelegatedEdit(event);if(!edit)continue;
       if(edit.seq!==null)this.editMaxSeq.set(agentId,Math.max(this.editMaxSeq.get(agentId)??-1,edit.seq));
       const eventId=event.event_id??edit.seq;
       if(eventId===null||eventId===undefined)continue;
       const key=`${agentId}:${eventId}`;
-      if(event.success===false){changed=this.editEvidence.delete(key)||changed;continue;}
+      if(event.success===false){const removed=this.onEditRemoved?.(threadId,agentId,eventId);changed=this.editEvidence.delete(key)||removed||changed;continue;}
       if(!edit.success||!edit.changes.length)continue;
+      seen?.add(key);
+      const prior=this.editEvidence.get(key);
+      edit.changes=retainMeasuredChanges(prior?.changes,edit.changes);
       const evidence={...edit,agentId,eventId:String(eventId)};
-      if(JSON.stringify(this.editEvidence.get(key))===JSON.stringify(evidence))continue;
+      if(prior&&prior.seq===edit.seq&&prior.callId===edit.callId&&prior.taskTurn===edit.taskTurn&&sameProjectedChanges(prior.changes,edit.changes))continue;
+      if(projected)evidence.changes=edit.changes.map(c=>({...c,...(c.kind&&{kind:{...c.kind}}),...(c.lineStats&&{lineStats:{...c.lineStats}})}));
       this.editEvidence.set(key,evidence);changed=true;
     }
+    if(seen)for(const [key,e] of this.editEvidence)if(e.agentId===agentId&&!seen.has(key)){this.editEvidence.delete(key);changed=true;}
     return changed;
+  }
+  /** Recorded edit evidence of one agent, keyed by the tool call that produced it. Read-only view:
+   * the evidence comes from the subagent's own tool records, never from a workspace diff. */
+  editChangesByCall(agentId) {
+    const out = new Map();
+    if (!agentId) return out;
+    for (const evidence of this.editEvidence.values()) {
+      if (evidence.agentId !== agentId || typeof evidence.callId !== 'string' || !evidence.callId || !evidence.changes?.length) continue;
+      out.set(evidence.callId, [...(out.get(evidence.callId) || []), ...evidence.changes]);
+    }
+    return out;
   }
   delegatedChanges({turns=[],activeTurnId=null,now=Date.now()}={}) {
     const result=[];

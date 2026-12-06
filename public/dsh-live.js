@@ -205,7 +205,8 @@ export class DshLiveMonitor {
       const page=await this._readHistory(op,agent.beforeCursor);
       if(!this._currentSelection(op))return;
       if(!page)throw new Error('当前 DSH 源不再支持历史分页');
-      agent.events=mergeDshEvents(page.events,agent.events,{limit:Infinity});
+      agent.events=mergeDshEvents(page.events,agent.events,{limit:Infinity})
+        .sort((a,b)=>(a.seq??Number(a.event_id))-(b.seq??Number(b.event_id)));
       agent.beforeCursor=page.before;agent.hasOlder=page.hasOlder;
       this._emit('older');
     }finally{if(agent.olderInFlight===op.selectionGeneration)agent.olderInFlight=null;}
@@ -446,6 +447,7 @@ export class DshLiveMonitor {
         const checkedAt = isoAt(data?.checkedAt, new Date(this.now()).toISOString());
         const listedCwd = data?.cwd || null;
         if (listedCwd) projection.items = projection.items.filter(row => !row.cwd || pathWithin(row.cwd, listedCwd));
+          if (Array.isArray(data?.runs)) projection.runs = data.runs;
         const poked = this._applyList(projection, { checkedAt, cwd: listedCwd });
         this.list.loading = false;
         this.list.checkedAt = checkedAt;

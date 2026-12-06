@@ -37,6 +37,8 @@ export async function agentsCli(argv) {
   }
   const allowed=['list','show','result','events','start','followup','wait','interrupt','close','release','gc'];
   if(!allowed.includes(action))throw new Error('Unknown agents command. Run dsh-subagent-mcp agents --help.');
+  if(action==='followup'&&values.permission!==undefined)
+    throw new Error('Change follow-up permission from the owning parent conversation using dsh_followup.');
   const client=await bridgeClient();
   const call=async(name,args)=>{
     const reply=await client.request('tools/call',{name,arguments:args});

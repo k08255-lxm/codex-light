@@ -9,8 +9,14 @@ foreach(var address in new[]{"https://github.com.example.org/","https://apple.co
  var target=ExternalLinks.BrowserTarget(address);
  Check(target!=null && !ExternalLinks.OpensDirectly(target));
 }
-foreach(var address in new[]{"https://login:token@github.com/","https://github.com@example.org/","http://github.com/","https://localhost/","https://127.0.0.1/","file:///C:/test","javascript:alert(1)"})Check(ExternalLinks.BrowserTarget(address)==null);
+foreach(var address in new[]{"http://127.0.0.1:62947/","http://localhost:8000/","https://127.0.0.1/","http://[::1]:8080/"}){
+ var target=ExternalLinks.BrowserTarget(address);Check(target!=null&&ExternalLinks.OpensDirectly(target));
+}
+foreach(var address in new[]{"https://login:token@github.com/","https://github.com@example.org/","http://github.com/","http://user@127.0.0.1/","http://localhost.example.org/","file:///C:/test","javascript:alert(1)"})Check(ExternalLinks.BrowserTarget(address)==null);
 Console.WriteLine($"PASS {count} external browser decisions.");
+Check(LocalPathLinks.IsHtml(@"C:\preview\index.HTM")&&LocalPathLinks.IsHtml(@"C:\preview\index.html")&&!LocalPathLinks.IsHtml(@"C:\preview\index.html.exe"));
+var htmlPlan=LocalPathLinks.BrowserPlan(@"C:\preview\a #b.html");
+Check(!htmlPlan.UseShellExecute&&htmlPlan.ArgumentList.Single()=="file:///C:/preview/a%20%23b.html");
 Check(LocalPathLinks.Normalize(@"C:\Users\Someone\space name\文件.md")==@"C:\Users\Someone\space name\文件.md");
 Check(LocalPathLinks.Normalize("file:///C:/Users/space%20name/file.txt")==@"C:\Users\space name\file.txt");
 foreach(var distro in new string?[]{null,"Ubuntu"})Check(LocalPathLinks.Normalize("/C:/Users/中文 目录",distro)==@"C:\Users\中文 目录");

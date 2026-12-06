@@ -64,7 +64,7 @@ export function mountLiveChanges(host, { renderDiff }) {
       const source=shown ? diffViewKey(null,row) : null;
       if(shown&&(!view.diff||view.source!==source)){
         const top=view.diff?.scrollTop||0,left=view.diff?.scrollLeft||0;
-        const next=row.diffs.length?renderDiff(document,row.diffs.join('\n'),row):el(document,'p','diff-empty','没有可显示的差异内容。');
+        const next=row.diffs.length?renderDiff(document,row.diffs.join('\n'),row):el(document,'p','diff-empty',row.previewPending?'正在读取已记录的差异…':'没有可显示的差异内容。');
         if(view.diff)view.diff.replaceWith(next);else view.node.append(next);
         view.diff=next;view.source=source;next.scrollTop=top;next.scrollLeft=left;
       }

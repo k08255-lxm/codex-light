@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {appendFile,mkdtemp,rename,rm,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
@@ -22,6 +22,32 @@ const count=(used,window=1000)=>({type:'event_msg',payload:{type:'token_count',i
  model_context_window:window,last_token_usage:{input_tokens:used-10,cached_input_tokens:0,output_tokens:10,total_tokens:used},
  total_token_usage:{input_tokens:8000,cache_write_input_tokens:23,output_tokens:110,total_tokens:8110},
 }}});
+
+test('cached history matches a cold parse across appends, partial lines, same-name replacement and scope changes',async t=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),'context-checkpoint-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const id='00000000-0000-4000-8000-000000000001',file=path.join(root,'rollout-'+id+'.jsonl'),cache=new Map();
+ const read=async(cached,includeCost=true,roots=[root])=>{
+  let timings;const snapshot=await readInlineHistoryContext({rollout:file,threadId:id,roots,includeCost,cache:cached?cache:undefined,onTimings:v=>{timings=v;}});
+  return {snapshot,timings};
+ };
+ const receipt=(n,end)=>({type:'token_usage_record',timestamp:'2026-01-01T12:00:00Z',payload:{thread_id:id,turn_id:'turn',
+  response_id:'r'+n,thread_token_usage:{total_tokens:end},model:'m',usage:{input_tokens:5,cached_input_tokens:0,cache_write_input_tokens:0,output_tokens:1,reasoning_output_tokens:0,total_tokens:6}}});
+ const pair=async()=>{const result=await read(true);assert.deepEqual(result,await read(false));return result;};
+ await writeFile(file,encode(meta(id),count(63),receipt(1,6),{type:'response_item',payload:{text:'x'.repeat(4*1024*1024)}}));
+ await read(true,false);
+ assert.equal((await pair()).timings.costGroups.length,1);
+ assert.equal((await pair()).timings.costGroups.length,1);
+ await appendFile(file,encode(count(105),receipt(2,12)));
+ assert.equal((await pair()).snapshot.used,105);
+ const third=encode(receipt(3,18));
+ await appendFile(file,third.slice(0,-8));assert.equal((await pair()).timings.costGroups.length,2);
+ await appendFile(file,third.slice(-8));assert.equal((await pair()).timings.costGroups.length,3);
+ assert.equal((await read(true,true,[path.join(root,'other')])).snapshot,null);
+ await rename(file,file+'.old');await writeFile(file,encode(meta(id),count(77),receipt(1,6)));
+ const replacement=await pair();assert.equal(replacement.snapshot.used,77);assert.equal(replacement.timings.costGroups.length,1);
+ await writeFile(file,encode(meta('unrelated'),count(89),receipt(2,12)));
+ assert.equal((await read(true)).snapshot,null);
+});
 
 test('history token reader selects the latest numeric snapshot without exposing other rollout content',async t=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'context-history-'));

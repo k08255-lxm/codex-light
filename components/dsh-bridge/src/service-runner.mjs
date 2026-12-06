@@ -9,6 +9,10 @@ try {
   privateDirectory(record.state);
   const log = createWriteStream(join(record.state, 'daemon.log'), {flags: 'a', mode: 0o600});
   process.stderr.write = log.write.bind(log);
+  // An imported desktop bridge can reuse credentials from its original
+  // private config directory without copying them into a migration record.
+  if(record.owner==='codex-light'&&record.env?.CODECANG_LEGACY_PROVIDER_DIR)
+    Object.assign(process.env,providerEnvironment(record.env.CODECANG_LEGACY_PROVIDER_DIR));
   Object.assign(process.env, providerEnvironment(join(config, '..')));
   await (await import('./server.mjs')).main();
 } catch (error) {console.error(error); process.exitCode = 1;}

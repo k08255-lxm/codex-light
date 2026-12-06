@@ -63,6 +63,19 @@ export function el(document, tag, className, text) {
   return node;
 }
 
+// A long path wraps after a separator, never inside a segment such as codex-light.
+// Each segment is an atomic inline, so the only break opportunities are the <wbr> marks.
+export function pathNodes(document, text) {
+  const fragment = document.createDocumentFragment();
+  const value = typeof text === 'string' ? text : '';
+  const parts = (value.match(/[^\\/]*[\\/]?/g) || []).filter(Boolean);
+  parts.forEach((part, index) => {
+    if (index) fragment.append(document.createElement('wbr'));
+    fragment.append(el(document, 'span', 'path-seg', part));
+  });
+  return fragment;
+}
+
 export function switchInput(document) {
   const input = el(document, 'input', 'switch');
   input.type = 'checkbox';

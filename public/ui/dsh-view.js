@@ -126,7 +126,7 @@ export function createDshView({ document, state, $, dshLive, dshTasks, api, rpc,
  const inspector=createAgentInspector({document,state,host:$('dsh-tasks'),dshTasks,dshLive,rpc,readDshTask,readToolDetail,el,onAnswerAsync,questionIgnores,artifactFactory,onLocalLink});
   $('dsh-live-refresh').addEventListener('click',()=>inspector.refresh());
   function renderDshTasks(){renderDshLiveMeta();inspector.render();}
-  function openAgent(id,kind){return inspector.open(id,kind);}
+  function openAgent(id,kind,taskTurn){return inspector.open(id,kind,taskTurn);}
   function ingestDshSnapshot(snapshot) {
     if (snapshot?.threadId !== state.thread?.id || !snapshot.agentId || !['dsh_status','dsh_result','dsh_events'].includes(snapshot.tool)) return false;
     let changed = false;

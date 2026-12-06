@@ -424,6 +424,10 @@
   --terminal-background: var(--canvas);
   --terminal-foreground: var(--text);
   --shadow-popover: 0 0 0 .5px var(--dsw-alias-border-l3), 0 3px 8px rgb(0 0 0 / 4%), 0 0 20px rgb(0 0 0 / 5%);
+  /* DSH is the roundest of the three appearances: layered surfaces and generous corners. */
+  --radius-control:8px; --radius-row:10px; --radius-card:14px; --radius-composer:22px;
+  --radius-bubble:18px; --radius-popover:16px; --radius-dialog:20px;
+  --r-sm:8px; --r-md:10px; --r-lg:14px; --r-xl:22px;
 }
 :root[data-visual-style="dsh"] .composer { background: var(--dsw-specific-input-major); }
 :root[data-visual-style="dsh"] :is(.composer, dialog) { --focus: var(--dsw-static-neutral-500); }
@@ -459,3 +463,19 @@
 :root[data-visual-style="dsh"] .update-indicator-badge { background: var(--dsw-alias-button-info-fill); color: var(--dsw-alias-label-on-color); }
 :root[data-visual-style="dsh"] .update-indicator:hover .update-indicator-badge { background: var(--dsw-alias-button-info-hover); }
 :root[data-visual-style="dsh"] .update-indicator[data-busy="true"] .update-indicator-badge { background: var(--dsw-alias-button-contrast-fill); color: var(--dsw-alias-label-primary-foreground); }
+
+/* CodeCang role mapping for the DSH light appearance. The vendored DeepSeek ramps keep their hue;
+   ordinary text moves one step darker so it clears 4.5:1 on the near-white canvas. Measured
+   before and after by .tmp/harness/verify-css.mjs. */
+:root[data-visual-style="dsh"][data-theme="light"] {
+  --tertiary: var(--dsw-static-neutral-bluish-700);
+  --muted: color-mix(in srgb, var(--dsw-static-neutral-bluish-700) 92%, var(--dsw-static-neutral-bluish-00));
+  --link: var(--dsw-static-deepseek-600);
+  --error: color-mix(in srgb, var(--dsw-static-red-600) 78%, var(--dsw-static-red-900));
+  --warning: color-mix(in srgb, var(--dsw-static-amber-600) 55%, var(--dsw-static-amber-900));
+  --success: color-mix(in srgb, var(--dsw-static-green-500) 40%, var(--dsw-static-green-900));
+  --syntax-keyword: color-mix(in srgb, var(--shiki-token-keyword) 80%, var(--dsw-static-neutral-bluish-1000));
+  --syntax-string: color-mix(in srgb, var(--shiki-token-string) 80%, var(--dsw-static-neutral-bluish-1000));
+  --syntax-number: color-mix(in srgb, var(--shiki-token-constant) 80%, var(--dsw-static-neutral-bluish-1000));
+  --syntax-comment: color-mix(in srgb, var(--shiki-token-comment) 76%, var(--dsw-static-neutral-bluish-1000));
+}

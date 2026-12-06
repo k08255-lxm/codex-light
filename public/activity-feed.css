@@ -1,10 +1,10 @@
 /* Conversation turns. One reading column; process detail is quiet and collapsible. */
-.turn-actions { display:flex; align-items:center; flex-wrap:wrap; gap:3px; width:fit-content; max-width:100%; color:var(--muted); }
-.turn-actions > button { min-width:32px; min-height:32px; display:inline-flex; justify-content:center; align-items:center; gap:6px; color:inherit; border:0; border-radius:8px; padding:4px 7px; font-size:.8125rem; background:transparent; font-variant-numeric:tabular-nums; transition:background-color 140ms,color 140ms; }
+.turn-actions { display:flex; align-items:center; flex-wrap:wrap; gap:3px; width:fit-content; max-width:100%; margin-inline-start:-6px; color:var(--muted); }
+.turn-actions > button { min-width:32px; min-height:32px; display:inline-flex; justify-content:center; align-items:center; gap:6px; color:inherit; border:0; border-radius:var(--radius-control); padding:4px 7px; font-size:.8125rem; background:transparent; font-variant-numeric:tabular-nums; transition:background-color 140ms,color 140ms; }
 .turn-actions > button:hover,.turn-actions > button[aria-expanded=true] { color:var(--text); background:var(--raised); }
 .turn-actions > button:focus-visible { outline:2px solid var(--focus); }
 .turn-actions-feedback { color:var(--secondary); font-size:.75rem; }
-.turn-usage-popover { position:fixed; inset:auto; margin:0; padding:16px; width:min(384px,calc(100vw - 20px)); max-height:calc(100dvh - 20px); overflow:auto; box-sizing:border-box; color:var(--text); background:var(--raised); border:1px solid var(--border-strong); border-radius:12px; box-shadow:var(--shadow-popover); font-size:.8125rem; font-variant-numeric:tabular-nums; z-index:10; }
+.turn-usage-popover { position:fixed; inset:auto; margin:0; padding:16px; width:min(384px,calc(100vw - 20px)); max-height:calc(100dvh - 20px); overflow:auto; box-sizing:border-box; color:var(--text); background:var(--raised); border:1px solid var(--border-strong); border-radius:var(--radius-popover); box-shadow:var(--shadow-popover); font-size:.8125rem; font-variant-numeric:tabular-nums; z-index:10; }
 .turn-usage-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
 .turn-usage-head strong { font-size:.9375rem; }
 .turn-usage-popover p { margin:7px 0 0; }
@@ -16,11 +16,13 @@
 @media (pointer:coarse) { .turn-actions > button { min-width:44px; min-height:44px; } }
 @media (prefers-reduced-motion:no-preference) { :root:not([data-reduced-motion="true"]) .turn-usage-popover:popover-open { animation:turn-usage-show 140ms ease-out; } }
 @keyframes turn-usage-show { from { opacity:0; transform:translateY(3px); } to { opacity:1; transform:translateY(0); } }
-.turn { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-bottom: 24px; }
+/* One turn is one request and its answer. A hairline between turns keeps long conversations scannable. */
+.turn { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding-bottom: 20px; }
+:is(.turn,.history-turn-placeholder) + .turn { margin-top: 4px; padding-top: 24px; border-top: 1px solid var(--border); }
 .message { min-width: 0; }
 .userMessage { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.userMessage .message-text { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 85%; }
-.message-bubble { background: var(--bubble-bg); color: var(--bubble-text); border-radius: 14px; padding: 8px 14px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.userMessage .message-text { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: min(85%, 36rem); }
+.message-bubble { background: var(--bubble-bg); color: var(--bubble-text); border-radius: var(--radius-bubble); padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; text-wrap: pretty; box-shadow: inset 0 0 0 1px var(--border); }
 .message-bubble:empty { display: none; }
 .message-tag { font-size: .75rem; color: var(--tertiary); }
 .message-media { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
@@ -38,7 +40,7 @@
 
 /* Consecutive operations between visible utterances; collapsed by default, including live work. */
 .turn-process { min-width: 0; color: var(--tertiary); font-size: .8125rem; line-height: 1.5; }
-.turn-process > summary { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; min-height: 28px; padding: 2px 0; list-style: none; cursor: pointer; color: var(--tertiary); font-variant-numeric: tabular-nums; border-radius: var(--radius-control); }
+.turn-process > summary { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; min-height: 28px; padding: 2px 8px; margin-inline-start: -8px; list-style: none; cursor: pointer; color: var(--tertiary); font-variant-numeric: tabular-nums; border-radius: var(--radius-control); }
 .turn-process > summary::-webkit-details-marker { display: none; }
 .turn-process-label { flex:none; }
 .turn-process-summary, .agent-operation-summary { -webkit-user-select:none; user-select:none; }
@@ -52,12 +54,12 @@
 .turn-process.first[open] > summary { width: 100%; padding-bottom: 4px; margin-bottom: 2px; border-bottom: 1px solid var(--border); border-radius: 0; }
 .turn-process.empty > summary { cursor: default; }
 .turn-process.empty > summary > .ui-icon { display: none; }
-.turn-process-items { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.turn-process-items { display: flex; flex-direction: column; gap: 0; min-width: 0; padding-inline-start: 12px; margin-inline-start: 4px; border-inline-start: 1px solid var(--border); }
 .process-note .message-text { color: var(--secondary); font-size: .875rem; padding: 2px 0; }
 
-/* A single step: icon · verb · target · state. */
+/* A single step: icon · verb · target · state. State and duration sit at the right edge so a long list scans vertically. */
 .step { min-width: 0; }
-.step-summary { display: flex; align-items: center; gap: 6px; min-height: 25px; padding: 1px 0; list-style: none; cursor: pointer; min-width: 0; border-radius: var(--radius-control); }
+.step-summary { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 2px 6px; margin-inline-start: -6px; list-style: none; cursor: pointer; min-width: 0; border-radius: var(--radius-control); }
 .step-summary::-webkit-details-marker { display: none; }
 div.step-summary { cursor:text; }
 details.step > summary::after {
@@ -75,13 +77,13 @@ details.step[open] > summary::after { transform:rotate(45deg); }
 .step-verb { flex: none; color: var(--tertiary); }
 .step-target { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--tertiary); }
 .step-target.code { font-family: "Cascadia Code", Consolas, "SFMono-Regular", monospace; font-size: .8125rem; }
-.step-state { flex: none; font-size: .75rem; color: var(--tertiary); }
+.step-state { flex: none; margin-inline-start: auto; padding-inline-start: 8px; font-size: .75rem; color: var(--tertiary); font-variant-numeric: tabular-nums; }
 .step-change-stats{flex:none;max-width:55%;font-size:.75rem}
 .step-change-stats[hidden]{display:none}
 .step-change-stats .diff-stats{display:inline-flex;flex-wrap:wrap;gap:4px;white-space:normal}
 .step[data-state="failed"] .step-state, .step[data-state="declined"] .step-state { color: var(--error); }
 :is(.step,.file-batch)[data-state="running"] > .step-summary .step-verb { color: var(--secondary); }
-.step-detail { max-height: 320px; overflow: auto; margin: 2px 0 8px 22px; padding: 8px 10px; background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--secondary); font-size: .75rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; overscroll-behavior: contain; }
+.step-detail { max-height: 320px; overflow: auto; margin: 2px 0 8px 16px; padding: 8px 10px; background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--secondary); font-size: .75rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; overscroll-behavior: contain; }
 div.step-detail { white-space: normal; padding: 6px 0; }
 .step-command { padding: 6px 10px; }
 .step-command pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
@@ -185,14 +187,16 @@ div.step-detail { white-space: normal; padding: 6px 0; }
 .queue-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
 .queue-meta { grid-column: 1; color: var(--tertiary); overflow-wrap: anywhere; }
 .queue-item[data-status="failed"] .queue-meta, .queue-item[data-status="unknown"] .queue-meta { color: var(--warning); }
-.queue-item-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 2px; }
+.queue-item-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
 .queue-action { padding: 3px 8px; font-size: .75rem; color: var(--secondary); }
+/* "Send now" is the queue's primary action, so it reads as a control rather than another text link. */
+.queue-action-now { color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--r-sm); }
 .queue-edit { grid-column: 1; width: 100%; min-height: 48px; font-size: .8125rem; resize: vertical; }
 
 /* Slash menu: anchored above the composer, opens in place; icon · name · command · description. */
-.slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 46; max-height: min(360px, 50dvh); overflow-y: auto; padding: 6px; background: var(--raised); border-radius: var(--r-xl, 18px); box-shadow: var(--shadow-popover); scrollbar-width: thin; overscroll-behavior: contain; }
+.slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 46; max-height: min(360px, 50dvh); overflow-y: auto; padding: 6px; background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-composer); box-shadow: var(--shadow-popover); scrollbar-width: thin; overscroll-behavior: contain; }
 .slash-group { padding: 6px 10px 4px; font-size: .75rem; color: var(--muted); }
-.slash-option { display: grid; grid-template-columns: 20px auto auto minmax(0,1fr); align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 10px; cursor: pointer; font-size: .875rem; }
+.slash-option { display: grid; grid-template-columns: 20px auto auto minmax(0,1fr); align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: var(--radius-control); cursor: pointer; font-size: .875rem; }
 .slash-option[aria-selected="true"] { background: var(--selected); }
 .slash-option[aria-disabled="true"] { cursor: default; opacity: .5; }
 .slash-icon { display: grid; place-items: center; color: var(--tertiary); }
@@ -248,6 +252,8 @@ div.step-detail { white-space: normal; padding: 6px 0; }
 .turn-process > summary:focus-visible, .step-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (max-width:760px) {
   .userMessage .message-text { max-width: 92%; }
+  .turn { padding-bottom: 16px; }
+  :is(.turn,.history-turn-placeholder) + .turn { padding-top: 18px; }
   .slash-option { grid-template-columns: 20px auto minmax(0,1fr); }
   .slash-label { display: none; }
 }
@@ -255,20 +261,19 @@ div.step-detail { white-space: normal; padding: 6px 0; }
   .queue, .slash-menu, .step-detail { border-color: CanvasText; }
   .slash-option[aria-selected="true"] { outline: 2px solid Highlight; }
 }
-/* Completed work is a disclosure above the answer, never an extra footer below it. */
+/* Completed work is a disclosure above the answer, never an extra footer below it.
+   Expanded, it reads as a lane: one hairline on the left, every step indented under it. */
 .turn-work { min-width:0; color:var(--tertiary); font-size:.8125rem; }
-.turn-work > summary { display:flex; align-items:center; gap:6px; min-height:32px; cursor:pointer; list-style:none; border-bottom:1px solid var(--border); padding:4px 0 10px; margin-bottom:6px; font-variant-numeric:tabular-nums; }
+.turn-work > summary { display:flex; align-items:center; gap:6px; min-height:32px; padding:4px 8px; margin-inline-start:-8px; cursor:pointer; list-style:none; border-radius:var(--radius-control); font-variant-numeric:tabular-nums; }
 .turn-work > summary::-webkit-details-marker { display:none; }
-.turn-work > summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:4px; }
+.turn-work > summary:focus-visible { outline:2px solid var(--accent); outline-offset:1px; border-radius:var(--radius-control); }
 .turn-work[open] > summary > .ui-icon { transform:rotate(90deg); }
 .turn-work[open] > summary { position:sticky; top:0; z-index:2; background:var(--canvas); }
 .turn-work-close-label { margin-left:auto; }
 .turn-work:not([open]) .turn-work-close-label { display:none; }
-.turn-work-close { display:inline-flex; align-items:center; gap:5px; padding:6px 8px; min-height:32px; border-radius:6px; font:inherit; color:var(--secondary); }
-.agent-reply { min-width:0; color:var(--text); font-size:1rem; }
-.agent-reply-author { display:inline-flex; align-items:center; min-height:28px; border-radius:5px; font-size:.8125rem; color:var(--secondary); }
+.turn-work-close { display:inline-flex; align-items:center; gap:5px; padding:6px 8px; min-height:32px; border-radius:var(--radius-control); font:inherit; color:var(--secondary); }
 .turn-work:not([open]) > .turn-work-body { display:none; }
-.turn-work-body { display:flex; flex-direction:column; gap:8px; padding:4px 0 12px; }
+.turn-work-body { display:flex; flex-direction:column; gap:8px; padding:4px 0 12px 12px; margin-inline-start:4px; border-inline-start:1px solid var(--border); }
 /* Native disclosures keep focus and open state while their actual content height changes. */
 @supports selector(details::details-content) and (interpolate-size: allow-keywords) {
   #messages :is(.turn-work, .turn-process, .step) { --disclosure-duration: 180ms; }
@@ -289,7 +294,11 @@ div.step-detail { white-space: normal; padding: 6px 0; }
   }
 }
 .turn-work[data-kind="failed"] > summary { color:var(--error); }
-.turn-footer { padding-bottom:10px; border-bottom:1px solid var(--border); }
+.turn-footer { padding-bottom:2px; font-variant-numeric:tabular-nums; }
+@media (hover:hover) and (pointer:fine) {
+  .turn-work > summary:hover, :is(summary,button).step-summary:hover { background: var(--surface); }
+  .turn-work > summary:hover { color: var(--text); }
+}
 
 .optimistic-messages { display: grid; gap: 16px; padding: 16px 0; }
 .optimistic-messages[hidden] { display: none; }

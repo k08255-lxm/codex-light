@@ -26,8 +26,10 @@
 <link rel="stylesheet" href="/ui/dsh-theme.css">
 <link rel="stylesheet" href="/ui/select.css">
 <link rel="stylesheet" href="/ui/loading.css">
+<link rel="stylesheet" href="/ui/dsh-providers.css">
 </head>
 <body>
+<a class="skip-link" href="#prompt">跳到输入框</a>
 <header class="app-titlebar" aria-label="窗口导航">
   <nav class="history-navigation" aria-label="页面历史">
     <button id="navigate-back" class="btn icon-only ghost" type="button" aria-label="后退" title="后退 (Alt+Left)" disabled><span data-icon="left"></span></button>
@@ -50,7 +52,7 @@
   <!-- Rail: brand + primary destinations. One persistent control toggles the thread list. -->
   <nav class="rail" aria-label="主导航">
     <span class="rail-brand" aria-hidden="true"><span data-icon="brand"></span></span>
-    <button id="rail-sidebar" class="rail-btn" title="收起侧栏" aria-label="收起侧栏" aria-controls="sidebar" aria-expanded="true"><span data-icon="panel"></span></button>
+    <button id="rail-sidebar" class="rail-btn" title="收起侧栏" aria-label="收起侧栏" aria-controls="sidebar" aria-expanded="true"><span data-icon="panel"></span><span class="rail-sidebar-label">设置列表</span></button>
     <div class="rail-group">
       <button id="rail-home" class="rail-btn active" data-route="chat" title="对话" aria-label="对话" aria-current="page"><span data-icon="home"></span></button>
       <button id="rail-usage" class="rail-btn" data-route="usage" title="用量与性能" aria-label="用量与性能"><span data-icon="chart"></span></button>
@@ -118,7 +120,21 @@
     <section id="conversation" class="conversation" aria-label="对话内容" tabindex="0">
       <button id="earlier" type="button" class="btn ghost small earlier hidden">加载更早的内容</button>
       <p id="history-load-status" class="history-load-status" role="status" aria-live="polite"></p>
-      <div id="welcome" class="welcome"><span class="welcome-mark"><span data-icon="brand"></span></span><h1>今天要做什么？</h1><p>描述任务，或输入 <kbd>/</kbd> 查看命令与技能</p></div>
+      <div id="welcome" class="welcome"><span class="welcome-mark"><span data-icon="brand"></span></span><h1>今天要做什么？</h1><p>描述任务，或输入 <kbd>/</kbd> 查看命令与技能</p>
+        <fieldset id="engine-choice" class="engine-choice">
+          <legend class="engine-choice-label">主引擎</legend>
+          <div class="engine-options">
+            <label class="engine-option"><input type="radio" name="engine-choice" value="codex" checked><span class="engine-option-name">Codex</span><span class="engine-option-note">可派 DSH 子代理</span></label>
+            <label class="engine-option"><input type="radio" name="engine-choice" value="dsh"><span class="engine-option-name">DSH</span><span class="engine-option-note">可派 Codex 子代理</span></label>
+          </div>
+        </fieldset>
+        <ul class="welcome-starters" aria-label="起始任务">
+          <li><button type="button" class="welcome-starter" data-prompt="阅读当前工作目录，找出最需要修的一处问题，说明判断依据，并给出改法。"><span data-icon="search"></span><span>找出最需要修的一处问题</span></button></li>
+          <li><button type="button" class="welcome-starter" data-prompt="审查当前工作目录里未提交的改动，按风险从高到低排序，并说明每一处风险。"><span data-icon="review"></span><span>审查未提交的改动</span></button></li>
+          <li><button type="button" class="welcome-starter" data-prompt="运行这个项目的测试，把失败的用例修好，并说明每一处改动的原因。"><span data-icon="terminal"></span><span>跑测试并修好失败用例</span></button></li>
+          <li><button type="button" class="welcome-starter" data-prompt="先把这件事拆成可执行的分步计划，等我确认后再开始动手："><span data-icon="spark"></span><span>先给计划，确认后再动手</span></button></li>
+        </ul>
+      </div>
       <div id="messages"></div>
     </section>
     <nav id="turn-timeline" class="turn-timeline" aria-label="对话轮次" hidden>
@@ -321,6 +337,7 @@
       </section>
       <section id="settings-shortcuts" class="settings-section hidden">
         <h1>快捷键</h1>
+        <p class="fine shortcuts-note">组合键、Tab 和 Esc 需要实体键盘，手机上连接蓝牙或 OTG 外接键盘后可用。触屏请用界面上的按钮，或在输入框里按 Enter 发送、输入 / 打开命令与技能。</p>
         <div class="panel"><dl class="kv keys">
           <dt>新对话</dt><dd><kbd>Ctrl</kbd> + <kbd>N</kbd></dd>
           <dt>模型与思考强度</dt><dd><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd></dd>
@@ -345,7 +362,7 @@
           <h2 class="section-title">码舱供应商备份</h2>
           <div class="panel provider-backup">
             <p class="fine">备份包含账号登录凭据和 API 密钥，请妥善保存。</p>
-            <div class="provider-actions"><button type="button" id="providers-import" class="btn small ghost"><span data-icon="folder"></span>导入码舱备份</button><button type="button" id="providers-export" class="btn small ghost"><span data-icon="download"></span>导出码舱备份</button></div>
+            <div class="provider-actions"><button type="button" id="providers-import" class="btn small"><span data-icon="folder"></span>导入码舱备份</button><button type="button" id="providers-export" class="btn small"><span data-icon="download"></span>导出码舱备份</button></div>
           </div>
           <input type="file" id="provider-backup-file" accept=".json,application/json" hidden>
         </div>

@@ -131,9 +131,9 @@ const restrictWindowsDirectory = `
 $ErrorActionPreference = 'Stop'
 $dir = $env:CODECANG_RELAY_KEY_DIRECTORY
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$owner = (Get-Acl -LiteralPath $dir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+$owner = [IO.Directory]::GetAccessControl($dir, [Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value
 if ($owner -ne $user.Value -and $owner -ne 'S-1-5-32-544') { throw 'Unexpected directory owner' }
-$acl = New-Object Security.AccessControl.DirectorySecurity
+$acl = [Security.AccessControl.DirectorySecurity]::new()
 $acl.SetAccessRuleProtection($true, $false)
 foreach ($sid in @($user.Value, 'S-1-5-18', 'S-1-5-32-544')) {
   $principal = [Security.Principal.SecurityIdentifier]::new($sid)

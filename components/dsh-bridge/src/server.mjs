@@ -12,6 +12,7 @@ import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {z} from 'zod';
 import {Manager} from './manager.mjs';
+import {recentRuns} from './run-history.mjs';
 import {runtimeConfig} from './config.mjs';
 import {locations,privateDirectory,readJson,writeJson,temporaryDirectory,installation} from './platform.mjs';
 import {connectBridge} from './ipc.mjs';
@@ -29,9 +30,14 @@ export function makeServer(manager, {desktop = false, desktopQueue = false} = {}
   const desktopInstructions = 'Codex desktop compatibility mode: native completion callbacks are disabled. After dispatch, do independent work, then keep one dsh_wait without seconds pending. Do not end the turn expecting automatic wakeup. If the client times out or disconnects, retain the agent ID and retrieve the result with dsh_wait; do not restart the task. Validate finish_reason and artifacts. DSH permissions remain independent: never grant broader access than the user authorized.';
   const isolationInstructions = isolationEnabled(manager.config) ? ' Workspace isolation mode: git-worktree (strict). Exact MCP _meta.threadId is required; clean Git worktrees only. Source files are not modified. Worktrees are not an OS sandbox.' : ' Workspace mode: shared main cwd. Pass the calling Codex conversation current absolute working directory as cwd; do not substitute the bridge installation directory or a global default. New agents have separate session IDs and conversation histories but use the supplied directory directly, including non-Git and dirty projects. There is no file isolation or automatic conflict protection: different agents/conversations using the same cwd can affect the same files. Coordinate writes, avoid concurrent edits to the same files, inspect current contents before edits, and preserve user changes. Existing isolated agents retain their original workspaces.';
 
-  const server=new McpServer({name:'dsh-subagent-mcp',version:bridgeVersion},{capabilities:{experimental:{codecangBridge:{version:bridgeVersion},codecangCallbackQueue:{version:1}}},instructions: (desktop && !desktopQueue ? desktopInstructions : instructions) + isolationInstructions});
+  const server=new McpServer({name:'dsh-subagent-mcp',version:bridgeVersion},{capabilities:{experimental:{codecangBridge:{version:bridgeVersion},codecangCallbackQueue:{version:1},codecangChildApprovals:{version:1}}},instructions: (desktop && !desktopQueue ? desktopInstructions : instructions) + isolationInstructions});
   const id={agent_id:z.string().min(1)};
-  const observe=async id=>manager.get(id).external?manager.external.status(id):manager.get(id);
+  const permission=z.enum(['read-only','workspace-write','danger-full-access']).optional();
+  const observe=async id=>{
+    const a=manager.get(id);if(a.external)return manager.external.status(id);
+    const pending=manager.parentRequests.get(id);
+    return pending&&pending.generationId===a.callback_generation?{...a,pending_parent_message_id:pending.messageId}:a;
+  };
   const register=(name,description,schema,fn,readOnlyHint=false)=>{
     if (desktop && !desktopQueue && ['dsh_watch', 'dsh_unwatch'].includes(name)) return;
     if (desktop && !desktopQueue) description = description
@@ -48,11 +54,11 @@ export function makeServer(manager, {desktop = false, desktopQueue = false} = {}
   };
   register('dsh_watch','Register one native Codex completion callback after dsh_start or dsh_followup. Uses the calling parent from MCP metadata, runs outside the child sandbox, and returns a watching receipt. Retain the receipt and do independent work if available; otherwise end the current response in the final channel immediately. Keep no sleep or wait tool running. Completion wakes the idle parent as dsh_completion. Do not also run the callback script for this turn.',id,(a,extra)=>{return watchFromMcp(a.agent_id,extra,{record:manager.get(a.agent_id),queueRequired:desktopQueue});});
   register('dsh_unwatch','Cancel this parent\'s registered callback before interrupting its DSH task. output_dir is the directory containing result_path from dsh_watch.',{...id,output_dir:z.string().min(1)},(a,extra)=>unwatchFromMcp(a.agent_id,a.output_dir,extra));
-  register('dsh_start','Start an independent DSH agent asynchronously. Returns an agent ID immediately. In Codex, call dsh_watch after dispatch; its default turn/start.toolOutput delivery wakes an idle parent. Read the current dsh-subagent skill before delegation; it supersedes earlier polling or queue workflows. Set cwd explicitly; sessions are grouped under that workspace. Default preset standard, including automatic context compaction. Default workspace-write; read-only enforces a sandbox. danger-full-access needs explicit task authorization. name is the session title shown in DSH Web; give a short descriptive name (defaults to the first line of task).',{
+  register('dsh_start','Start an independent DSH agent asynchronously. Returns an agent ID immediately. In Codex, call dsh_watch after dispatch; its default turn/start.toolOutput delivery wakes an idle parent. Read the current dsh-subagent skill before delegation; it supersedes earlier polling or queue workflows. Set cwd explicitly; sessions are grouped under that workspace. Default preset standard, including automatic context compaction. Omit permission to use the configured default (workspace-write if unset); read-only enforces a sandbox. danger-full-access needs explicit task authorization. name is the session title shown in DSH Web; give a short descriptive name (defaults to the first line of task).',{
     task:z.string().min(1),cwd:z.string(),name:z.string().optional(),
     model:z.string().optional(),provider:z.string().optional(),effort:z.string().optional(),preset:z.string().min(1).optional(),
-    permission:z.enum(['read-only','workspace-write','danger-full-access']).optional(),legacy:z.boolean().default(false),
-  },(a,extra)=>manager.start(a,{threadId:extra?._meta?.threadId}).then(value=>a.legacy?value:receipt(value,'start')));
+    permission,legacy:z.boolean().default(false),
+  },(a,extra)=>manager.start(a,{threadId:extra?._meta?.threadId,queue:extra?._meta?.dshQueue}).then(value=>a.legacy?value:receipt(value,'start')));
   register('dsh_attach','Connect to an existing ordinary DSH Web session without creating or restarting it. Keeps its preset and permissions. Supply the exact session ID and authenticated Web launch URL. Credentials are stored privately and omitted from results.',{
     session_id:z.string().min(1),web_url:z.string().url(),
   },a=>manager.serial(a.session_id,()=>manager.external.attach(a)).then(value=>status(value)));
@@ -62,8 +68,9 @@ export function makeServer(manager, {desktop = false, desktopQueue = false} = {}
     if(!manager.get(a.agent_id).external)throw new Error('dsh_send requires an attached external Web session; use dsh_followup for bridge agents');
     return manager.external.send(a.agent_id,a.task,a.mode).then(value=>receipt(value,'send'));
   }));
-  register('dsh_status','Read compact lifecycle status. Use include_usage for cumulative model usage receipts, or legacy for the full state.',{...id,legacy:z.boolean().default(false),include_usage:z.boolean().default(false)},async a=>{
-    const result=status(await observe(a.agent_id),{full:a.legacy});
+  register('dsh_status','Read compact lifecycle status. Use include_usage for cumulative model usage receipts, or legacy for the full state.',{...id,legacy:z.boolean().default(false),include_usage:z.boolean().default(false),run_parent_thread_id:z.string().max(256).optional()},async a=>{
+    const agent=await observe(a.agent_id),result=status(agent,{full:a.legacy});
+    if(a.run_parent_thread_id&&agent.parent_thread_id===a.run_parent_thread_id)result.runs=recentRuns(manager.journal.runHistory.read(manager.db,a.agent_id),agent);
     if(a.include_usage)result.usage=(await import('./usage.mjs')).readAgentUsage(manager.db,a.agent_id);
     return result;
   },true);
@@ -79,11 +86,18 @@ export function makeServer(manager, {desktop = false, desktopQueue = false} = {}
     return manager.publicEvents(a.agent_id,a.after,a.limit,{maxChars:a.max_chars,includeProgress:a.include_progress,includeDescendants:a.include_descendants,includeToolEvents:a.include_tool_events,eventId:a.event_id,includeTaskHistory:a.include_task_history});
   },true);
   register('dsh_rename','Set the name of an agent and its DSH session title, as shown in DSH Web.',{...id,name:z.string().min(1).max(120)},a=>manager.rename(a.agent_id,a.name).then(value=>status(value)));
-  register('dsh_followup','Continue an idle DSH agent with its original conversation, for more work on the same task. In Codex, call dsh_watch for this turn; default delivery is turn/start.toolOutput. Context accumulates across follow-ups; start a new agent for unrelated work. Busy agents must be interrupted first. Also resumes persisted sessions after service restart.',{...id,task:z.string().min(1),legacy:z.boolean().default(false)},(a,extra)=>manager.followup(a.agent_id,a.task,{threadId:extra?._meta?.threadId}).then(value=>a.legacy?value:receipt(value,'followup')));
+  register('dsh_followup','Continue an idle DSH agent in its original session. Omit permission to retain the existing permission. Only the owning parent may explicitly change permission on its persisted managed session; danger-full-access requires explicit user authorization. Wait for busy agents to finish. In Codex, call dsh_watch for this turn; default delivery is turn/start.toolOutput.',{...id,task:z.string().min(1),permission,legacy:z.boolean().default(false)},async(a,extra)=>{
+    const value=await manager.followup(a.agent_id,a.task,{threadId:extra?._meta?.threadId,queue:extra?._meta?.dshQueue,permission:a.permission});
+    if(a.legacy)return value;
+    const result=receipt(value,'followup');
+    if(a.permission!==undefined)result.permission=value.permission;
+    return result;
+  });
+  register('dsh_reply','Reply to an explicit message from a waiting DSH child in this same parent conversation. Use its exact message_id. The same reply can safely be retried.',{...id,message_id:z.string().uuid(),text:z.string().min(1).max(8000)},(a,extra)=>manager.reply(a.agent_id,a.message_id,a.text,extra?._meta?.threadId));
   register('dsh_interrupt','Cancel current execution and queued input; return only after DSH reaches idle. Keeps conversation and any files already changed.',{...id,legacy:z.boolean().default(false)},a=>manager.interrupt(a.agent_id).then(value=>a.legacy?value:status(value)));
   register('dsh_close','Release an agent runtime and mark it closed. For external Web sessions, only detach the bridge observer; the Web session keeps running. Retains history and files.',{...id,legacy:z.boolean().default(false)},a=>manager.close(a.agent_id).then(value=>a.legacy?value:status(value)));
   register('dsh_release','Release an idle bridge runtime while preserving its status, history and ability to follow up. Active tasks are left running.',id,a=>manager.release(a.agent_id));
-  register('dsh_wait','Await completion with no timeout by default. A completed settled response contains the final answer and no streaming partial text; repeated calls return the same result. Use legacy:true for the old complete state payload.',{...id,seconds:z.number().min(0).max(2147483.647).optional(),legacy:z.boolean().default(false)},async(a,extra)=>{await observe(a.agent_id);return manager.wait(a.agent_id,a.seconds,extra.signal).then(value=>projectWait(value,{full:a.legacy}));},true);
+  register('dsh_wait','Await completion or an explicit child question with no timeout by default. When wait_outcome is parent_message, answer it with dsh_reply, then resume waiting. A completed settled response contains the final answer and no streaming partial text; repeated calls return the same result. Use legacy:true for the old complete state payload.',{...id,seconds:z.number().min(0).max(2147483.647).optional(),legacy:z.boolean().default(false)},async(a,extra)=>{await observe(a.agent_id);return manager.wait(a.agent_id,a.seconds,extra.signal,{parent:extra?._meta?.threadId}).then(value=>projectWait(value,{full:a.legacy}));},true);
   return server;
 }
 

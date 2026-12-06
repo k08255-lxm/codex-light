@@ -8,12 +8,27 @@ import { icon } from '../icons.js';
 import {initialRange,mountUsageRange,usageBounds} from './usage-range.js';
 import {mountStatPopover} from './stat-popover.js';
 
+/** Real consumption. `inputTokens` already contains cache read and cache write, so input + output is the whole volume. */
+export function realTokens(row) {
+  const source = row?.tokens ?? row;
+  const input = source?.inputTokens, output = source?.outputTokens;
+  return Number.isFinite(input) && Number.isFinite(output) ? input + output : null;
+}
+/** Fresh input excludes the cache read and cache write that `inputTokens` already contains. */
+export function freshInput(row) {
+  const source = row?.tokens ?? row;
+  const input = source?.inputTokens, cached = source?.cachedInputTokens, written = source?.cacheWriteInputTokens;
+  if (!Number.isFinite(input) || !Number.isFinite(cached) || !Number.isFinite(written)) return null;
+  const fresh = input - cached - written;
+  return fresh >= 0 ? fresh : null;
+}
 const METRICS = {
-  tokens: { label: 'Tokens', value: row => row.totalTokens, format: compact },
-  output: { label: '输出 Tokens', value: row => row.outputTokens, format: compact },
-  turns: { label: '回合', value: row => row.turnCount, format: integer },
-  cost: { label: '费用', value: row => row.estimatedCost?.usd ?? null, format: usd },
+  cost: { label: '总成本', value: row => row.estimatedCost?.usd ?? null, format: usd },
+  tokens: { label: '实际消耗 Token', value: realTokens, format: compact },
+  hitRate: { label: '缓存命中率', value: row => row.cacheHitRate ?? null, format: value => percent(value, 1) },
 };
+const APPS = [['all', '全部'], ['codex', 'Codex'], ['dsh', 'DSH']];
+const TABS = [['logs', '请求日志'], ['turns', '回合性能'], ['providers', '供应商'], ['models', '模型']];
 const STATUS = { completed: '完成', failed: '失败', interrupted: '已停止', inProgress: '进行中', unknown: '未知' };
 
 /**
@@ -23,11 +38,12 @@ const STATUS = { completed: '完成', failed: '失败', interrupted: '已停止'
  */
 export function statisticsQuery(ui, now = ui.anchor ?? Date.now()) {
   const {start,end,bucket}=usageBounds(ui,now);
-  const body = { scope: ui.scope === 'local' ? 'local' : 'light', bucket, limit: 30 };
+  const body = { scope: ui.scope === 'local' ? 'local' : 'light', appType: ui.appType || 'all', bucket, limit: 30 };
   if(start!==null)body.from=new Date(start).toISOString();
   // Our query uses an exclusive upper bound. Include the selected instant.
   body.to=new Date(end+1).toISOString();
   if (ui.model) body.model = ui.model;
+  if (ui.provider) body.provider = ui.provider;
   if (ui.account) body.account = ui.account;
   if (ui.cursor) body.cursor = ui.cursor;
   return body;
@@ -46,8 +62,30 @@ export function costCompletenessReason(cost){const missing=(cost?.components||[]
 
 export function mountStatistics(host, { api, notice = () => {}, onPickFolder = null, readQuota = null, costCurrency=createCostCurrency(),saveCurrency=value=>costCurrency.select(value) }) {
   const document = host.ownerDocument;
-  const ui = { scope: 'light', range: initialRange(document.defaultView?.localStorage), metric: 'tokens', tab: 'details', model: '', account: '', cursor: null, history: [], sort: null, anchor: null };
+  const ui = { scope: 'light', appType: 'all', range: initialRange(document.defaultView?.localStorage), metric: 'tokens', tab: 'logs', model: '', provider: '', account: '', cursor: null, history: [], sort: null, anchor: null };
   let data = null, dataBucket='day', detailLevel='request', loadedLevel=null, loading = false, generation = 0, active = false, importing = false, discovered = false, localImported = false, importingPrices=false;
+  let lastQuery = null;
+  // Filter options come from responses that were not narrowed by that same filter, so a chosen
+  // provider or model never hides its own alternatives.
+  let providerOptionIds = [], modelOptionNames = [];
+  const providerLabels = new Map();
+  // The real provider name comes from the account group label; a generic DSH marker never stands in for it.
+  const providerLabelOf = route => providerLabels.get(route) || route;
+  const providerName = row => (typeof row?.provider === 'string' && row.provider ? providerLabelOf(row.provider) : UNKNOWN);
+  const appName = row => (row?.source === 'dsh' ? 'DSH' : 'Codex');
+  const firstTokenMs = row => row?.performance?.requestFirstTokenMs ?? row?.performance?.firstVisibleMs;
+  const speedTps = row => row?.performance?.requestTokensPerSecond ?? row?.performance?.replyTokensPerSecond;
+  function syncOptionCaches() {
+    if (!data) return;
+    if (!lastQuery?.provider) providerOptionIds = (data.providers || []).map(row => row?.provider);
+    if (!lastQuery?.model) modelOptionNames = (data.models || []).map(row => row?.model);
+    for (const option of data.accountOptions || []) {
+      const id = option?.id, label = option?.label;
+      if (typeof id !== 'string' || typeof label !== 'string' || !label) continue;
+      if (id.startsWith('provider:')) providerLabels.set(id.slice('provider:'.length), label);
+      else if (id.startsWith('dsh:')) { const route = id.slice('dsh:'.length); if (route && route !== 'unknown') providerLabels.set(route, label.replace(/^DSH · /, '')); }
+    }
+  }
   let rangeClock=null;
   let liveRefresh=null;
   let quotaGeneration=0;
@@ -78,23 +116,49 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   const titles = el(document, 'div', 'page-titles');
   titles.append(el(document, 'h1', '', '用量与性能'), el(document, 'p', 'page-sub', ''));
   const controls = el(document, 'div', 'page-controls');
+  const app = segmented(APPS, ui.appType, value => {
+    if (value === ui.appType) return;
+    // Provider and model options cascade from the app; a stale pair would query nothing.
+    ui.appType = value; ui.provider = ''; ui.model = ''; resetPaging(); load();
+  });
   const scope = segmented([['light', '本应用观测'], ['local', 'Codex 日志']], ui.scope, value => {
-    ui.scope = value; ui.model = ''; ui.account=''; resetPaging();
+    ui.scope = value; ui.model = ''; ui.provider = ''; ui.account=''; resetPaging();
     if (value === 'local' && !localImported) discoverAndImport(); else load();
   });
   const range = mountUsageRange(document,ui,value=>{Object.assign(ui,value);resetPaging();syncRangeClock();load();},
     {boundary:header,readResetStart:latestResetStart,onOpen:refreshBalance});
+  // A filter select is a button-shaped control with the native select on top of it, so it keeps the
+  // shared button metrics (including the 44px touch target) without a new stylesheet.
+  const filterControl = (label, allLabel) => {
+    const wrap = el(document, 'label', 'btn small stats-currency-control');
+    // The pair shares one row on a phone: both may shrink and the name truncates instead of wrapping.
+    wrap.style.flex = '1 1 120px'; wrap.style.minWidth = '0';
+    const text = el(document, 'span', '', allLabel); text.setAttribute('aria-hidden', 'true');
+    text.style.maxWidth = '150px'; text.style.minWidth = '0'; text.style.overflow = 'hidden'; text.style.textOverflow = 'ellipsis';
+    const select = el(document, 'select', 'stats-currency'); select.setAttribute('aria-label', label);
+    wrap.append(text, icon(document, 'down', { size: 14 }), select);
+    wrap.title = label;
+    return { wrap, select, text, allLabel };
+  };
+  const providerControl = filterControl('按供应商筛选', '全部供应商');
+  const modelControl = filterControl('按模型筛选', '全部模型');
+  const providerFilter = providerControl.select, modelFilter = modelControl.select;
+  providerFilter.addEventListener('change', () => { ui.provider = providerFilter.value; ui.model = ''; resetPaging(); load(); });
+  modelFilter.addEventListener('change', () => { ui.model = modelFilter.value; resetPaging(); load(); });
   const refresh = el(document, 'button', 'btn icon-only'); refresh.type = 'button'; refresh.title = '刷新'; refresh.setAttribute('aria-label', '刷新统计'); refresh.append(icon(document, 'refresh', { size: 16 }));
   refresh.addEventListener('click', () => { resetPaging(); void refreshBalance(); if (ui.scope === 'local' && importInput.value.trim()) importDirectory(); else load(); });
-  const priceImport=el(document,'button','btn small','导入 models.dev 价格');priceImport.type='button';priceImport.title='显式获取公共参考单价，不发送对话或账户信息';
+  const PRICE_IMPORT={full:'导入 models.dev 价格',short:'导入价格'};
+  // The phone strip cannot hold the source name beside the other controls; the tooltip keeps it.
+  const narrow=document.defaultView?.matchMedia?.('(max-width: 760px)')??null;
+  const priceImport=el(document,'button','btn small',PRICE_IMPORT.full);priceImport.type='button';priceImport.title='导入 models.dev 价格：显式获取公共参考单价，不发送对话或账户信息';
+  const syncPriceImportLabel=()=>{priceImport.textContent=narrow?.matches?PRICE_IMPORT.short:PRICE_IMPORT.full;};
+  syncPriceImportLabel();narrow?.addEventListener?.('change',syncPriceImportLabel);
   priceImport.addEventListener('click',async()=>{
     if(importingPrices)return;importingPrices=true;priceImport.disabled=true;priceImport.setAttribute('aria-busy','true');
     try{const result=await api('/api/pricing/refresh',{});resetPaging();await load();setStatus(`已导入 ${integer(result.modelCount)} 个模型参考价格${result.persistenceWarning?'；'+result.persistenceWarning:''}`);}
     catch(error){setStatus('价格导入失败：'+error.message,true);}
     finally{importingPrices=false;priceImport.disabled=false;priceImport.removeAttribute('aria-busy');}
   });
-  const priceSettings=el(document,'button','btn small','价格设置');priceSettings.type='button';
-  priceSettings.addEventListener('click',()=>{pricePanel.open=!pricePanel.open;if(pricePanel.open)priceModel.focus();});
   const currencyControl=el(document,'label','btn small stats-currency-control');
   const currencyCode=el(document,'span','',costCurrency.selected);
   currencyCode.setAttribute('aria-hidden','true');
@@ -107,8 +171,14 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     try{await saveCurrency(currencySelect.value);}finally{currencySelect.value=costCurrency.selected;currencySelect.disabled=false;}
   });
   currencyControl.append(currencyCode,icon(document,'down',{size:14}),currencySelect);
-  controls.append(scope.node, range.trigger, range.panel, currencyControl, priceImport, priceSettings, refresh);
-  header.append(titles, controls);
+  // The strip keeps only what the page is about: time, app, provider, model and refresh.
+  // Pricing tools live with the pricing panel and the data source with the scope note.
+  const filterGroup=el(document,'div','work-row');filterGroup.append(range.trigger,app.node,refresh);
+  const tailControls=el(document,'div','work-row');tailControls.append(providerControl.wrap,modelControl.wrap);
+  controls.append(filterGroup,tailControls);
+  // The range popover lives in the top layer; keeping it out of the strip leaves the strip's last
+  // control the refresh button.
+  header.append(titles, controls, range.panel);
 
   const importBar = el(document, 'form', 'import-bar hidden');
   const importInput = el(document, 'input'); importInput.placeholder = '选择或输入 Codex sessions 目录，例如 C:\\Users\\you\\.codex\\sessions'; importInput.setAttribute('aria-label', '日志目录');
@@ -158,6 +228,10 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   const wait=el(document,'div','stats-loading-placeholder hidden');wait.setAttribute('aria-hidden','true');for(let i=0;i<6;i++)wait.append(el(document,'div','stats-skeleton'));
   const overview = el(document, 'section', 'stats-overview');
   const kpis = el(document, 'div', 'kpi-row'); kpis.setAttribute('role', 'tablist'); kpis.setAttribute('aria-label', '图表指标');
+  const breakdown = el(document, 'dl', 'card-facts'); breakdown.setAttribute('aria-label', 'Token 构成');
+  // Re-check the KPI subtitles whenever the row gets a new width (rotation, sidebar, first paint).
+  const kpiObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => fitKpiSubs()) : null;
+  kpiObserver?.observe(kpis);
   const chartBox = el(document, 'div', 'chart-box');
   const chartHead = el(document, 'div', 'chart-head');
   const chartTitle = el(document, 'strong', 'chart-title');
@@ -166,7 +240,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   const chartHost = el(document, 'div', 'chart-host');
   chartBox.append(chartHead, chartHost);
   const trend=el(document,'div','stats-trend');
-  overview.append(kpis,trend);
+  overview.append(kpis,breakdown,trend);
 
   const perf = el(document, 'section', 'perf-strip'); perf.setAttribute('aria-label', '性能');
   const balance=el(document,'section','subscription-balance');balance.hidden=!readQuota;
@@ -210,13 +284,12 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
 
   const table = el(document, 'section', 'stats-table');
   const tabs = el(document, 'div', 'table-tabs'); tabs.setAttribute('role', 'tablist');
-  const filters = el(document, 'div', 'table-filters');
-  const modelFilter = el(document, 'select'); modelFilter.setAttribute('aria-label', '按模型筛选');
-  const accountFilter=el(document,'select');accountFilter.setAttribute('aria-label','按账户或供应商筛选');
+  // Four tabs must wrap instead of overflowing the card on a narrow screen.
+  tabs.style.flexWrap = 'wrap';
+  const accountControl=filterControl('按账户或供应商筛选','全部账户与供应商');
+  const accountFilter=accountControl.select;
   accountFilter.addEventListener('change',()=>{ui.account=accountFilter.value;resetPaging();load();});
-  modelFilter.addEventListener('change', () => { ui.model = modelFilter.value; resetPaging(); load(); });
-  filters.append(icon(document, 'search', { size: 14 }), accountFilter, modelFilter);
-  const tableHead = el(document, 'div', 'table-head'); tableHead.append(tabs, filters);
+  const tableHead = el(document, 'div', 'table-head'); tableHead.append(tabs);
   const scroller = el(document, 'div', 'table-scroll');
   const pager = el(document, 'div', 'table-pager');
   const costPanel=el(document,'section','stats-popover stats-cost');
@@ -228,9 +301,19 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   const scopeNote = el(document, 'details', 'scope-note');
   const scopeSummary = el(document, 'summary', '', '数据口径');
   const scopeBody = el(document, 'div', 'scope-body');
+  // The data source and the account narrowing stay reachable here; the top strip keeps the
+  // filters the page is about.
+  const sourceRow = el(document, 'div', 'work-row');
+  const accountRow = el(document, 'div', 'work-row');
+  const scopeLines = el(document, 'div');
+  for (const row of [sourceRow, accountRow]) { row.style.margin = '8px 0'; }
+  sourceRow.append(el(document, 'span', 'fine', '数据来源'), scope.node);
+  accountRow.append(el(document, 'span', 'fine', '账户'), accountControl.wrap);
+  scopeBody.append(sourceRow, accountRow, scopeLines);
   scopeNote.append(scopeSummary, scopeBody);
 
   const pricePanel=el(document,'details','scope-note pricing-settings');pricePanel.append(el(document,'summary','','参考价格设置'));
+  const priceTools=el(document,'div','work-row');priceTools.style.margin='10px 0';priceTools.append(currencyControl,priceImport);
   const priceForm=el(document,'form','pricing-form');
   const field=(label,node)=>{const wrap=el(document,'label','pricing-field');wrap.append(el(document,'span','',label),node);return wrap;};
   const priceModel=el(document,'input');priceModel.placeholder='精确模型 ID';priceModel.setAttribute('aria-label','价格对应模型');
@@ -245,7 +328,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   const priceState=el(document,'p','page-status');priceState.setAttribute('role','status');
   const updateMode=()=>{manual.hidden=mode.value!=='manual';source.hidden=mode.value!=='catalog';if(source.parentElement)source.parentElement.hidden=mode.value!=='catalog';lookup.hidden=mode.value==='automatic';};mode.addEventListener('change',updateMode);updateMode();
   priceForm.append(field('模型',priceModel),lookup,field('计价方式',mode),field('价格源 / USD 每百万 tokens',source),manual,savePrice);
-  updateMode();pricePanel.append(priceForm,el(document,'p','page-sub','各速度档均使用基础上下文单价，不加收长上下文费用。空白单价保留未知。'),priceState);
+  updateMode();pricePanel.append(priceTools,priceForm,el(document,'p','page-sub','各速度档均使用基础上下文单价，不加收长上下文费用。空白单价保留未知。'),priceState);
   let priceLookupGeneration=0,candidates=[],candidateIdentity=null,legacyProvider=null;
   priceModel.addEventListener('input',()=>{legacyProvider=null;candidateIdentity=null;++priceLookupGeneration;lookup.disabled=false;savePrice.disabled=false;});
   async function lookupPrices(){
@@ -300,7 +383,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
         if(ui.start===null){data=null;resetPaging();throw new Error('尚无当前订阅的额度重置时间，请选择其他范围。');}
       }
       if(fresh)ui.anchor=Date.now();
-      const query={...statisticsQuery(ui),detailLevel};const result = await api('/api/statistics/query', query);
+      const query={...statisticsQuery(ui),detailLevel};lastQuery=query;const result = await api('/api/statistics/query', query);
       if (mine !== generation) return;
       loading = false; data = result;dataBucket=query.bucket;loadedLevel=query.detailLevel;setStatus(successStatus);render();
     } catch (error) {
@@ -315,28 +398,56 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     currencySelect.value=costCurrency.selected;
     currencyCode.textContent=costCurrency.selected;
     if(costCurrency.note)titles.querySelector('.page-sub').textContent=[titles.querySelector('.page-sub').textContent,costCurrency.note].filter(Boolean).join(' · ');
+    syncOptionCaches();
     renderKpis(totals); renderChart(); renderPerf(totals); renderTable(); renderScope();
     importBar.classList.toggle('hidden', ui.scope !== 'local');
   }
 
-  function kpi(key, label, value, sub, help) {
+  const kpiFits = new Map();
+  // A narrow KPI cell must not hide its numbers behind an ellipsis. The full sentence stays in
+  // the tooltip; the visible line only falls back to the short form when it would be clipped.
+  function fitKpiSubs() {
+    for (const fit of kpiFits.values()) {
+      const available = fit.node.clientWidth;
+      if (!available) continue; // not laid out yet; the resize observer retries once it is visible
+      if (fit.node.textContent !== fit.short) {
+        fit.fullWidth = fit.node.scrollWidth;
+        if (fit.fullWidth > available + 1) { fit.node.textContent = fit.short; fit.node.dataset.fit = 'short'; }
+      } else if (fit.fullWidth && available >= fit.fullWidth) { fit.node.textContent = fit.full; delete fit.node.dataset.fit; }
+    }
+  }
+  function kpi(key, label, value, sub, help, short) {
     const button = el(document, 'button', 'kpi'); button.type = 'button'; button.setAttribute('role', 'tab');
     const selectable = Object.hasOwn(METRICS, key);
     button.disabled = !selectable; button.setAttribute('aria-selected', String(ui.metric === key));
-    button.append(el(document, 'span', 'kpi-label', label), el(document, 'strong', 'kpi-value', value), el(document, 'span', 'kpi-sub', sub || ''));
+    const subNode = el(document, 'span', 'kpi-sub', sub || '');
+    button.append(el(document, 'span', 'kpi-label', label), el(document, 'strong', 'kpi-value', value), subNode);
     if (help) button.title = help;
+    if (sub && short) kpiFits.set(button, { node: subNode, full: sub, short, fullWidth: 0 });
     if (selectable) button.addEventListener('click', () => { ui.metric = key; renderKpis(data?.totals); renderChart(); });
     return button;
   }
+  function renderBreakdown(t) {
+    const items = [['新增输入', freshInput(t)], ['输出', t?.outputTokens], ['缓存写入', t?.cacheWriteInputTokens], ['缓存命中', t?.cachedInputTokens]];
+    breakdown.replaceChildren(...items.map(([label, value]) => {
+      const item = el(document, 'div');
+      item.append(el(document, 'dt', '', label), el(document, 'dd', '', compact(value)));
+      if (Number.isFinite(value)) item.title = integer(value) + ' tokens';
+      return item;
+    }));
+  }
   function renderKpis(t) {
-    if (!t) { kpis.replaceChildren(kpi('tokens', 'Tokens', UNKNOWN), kpi('turns', '回合', UNKNOWN), kpi('cost', '费用', UNKNOWN), kpi('cache', '缓存命中', UNKNOWN)); return; }
-    const io = `输入 ${compact(t.inputTokens)} · 输出 ${compact(t.outputTokens)}`;
+    kpiFits.clear();
+    renderBreakdown(t);
+    if (!t) { kpis.replaceChildren(kpi('cost', '总成本', UNKNOWN), kpi('requests', '总请求数', UNKNOWN), kpi('tokens', '实际消耗 Token', UNKNOWN), kpi('hitRate', '缓存命中率', UNKNOWN)); fitKpiSubs(); return; }
+    const fresh = freshInput(t), real = realTokens(t);
     kpis.replaceChildren(
-      kpi('tokens', 'Tokens', compact(t.totalTokens), io, `总计 ${integer(t.totalTokens)} tokens · 输入 ${integer(t.inputTokens)}（含缓存）· 输出 ${integer(t.outputTokens)}`),
-      kpi('turns', '回合', integer(t.turnCount), `${integer(t.requestCount)} 次已计量请求 · ${integer(t.submissionCount)} 次提交`, '每次模型请求返回用量后计入；同一回合可以有多次请求。'),
-      kpi('cost', '费用', costCurrency.format(t.estimatedCost?.usd), t.estimatedCost?.usd!=null&&!t.estimatedCost.complete?'部分记录小计':costCurrency.unit, '按模型和速度档估算 API 等值费用，计入缓存折扣，不加收长上下文费用。'),
-      kpi('cache', '缓存命中', percent(t.cacheHitRate,1), `缓存 ${compact(t.cachedInputTokens)} / 输入 ${compact(t.inputTokens)}`, '缓存输入 ÷ 输入'),
+      kpi('cost', '总成本', costCurrency.format(t.estimatedCost?.usd), t.estimatedCost?.usd!=null&&!t.estimatedCost.complete?'部分记录小计':costCurrency.unit, '按模型和速度档估算 API 等值费用，计入缓存折扣，不加收长上下文费用。'),
+      kpi('requests', '总请求数', integer(t.requestCount), `${integer(t.turnCount)} 回合 · ${integer(t.rowCount)} 条记录`, `已计量的模型请求 ${integer(t.requestCount)} 次，按逐请求记录去重；回合 ${integer(t.turnCount)} 个，记录 ${integer(t.rowCount)} 条。`, `${integer(t.turnCount)} 回合 · ${integer(t.rowCount)} 条`),
+      kpi('tokens', '实际消耗 Token', compact(real), `新增输入 ${compact(fresh)} · 输出 ${compact(t.outputTokens)}`, `实际消耗 = 输入（含缓存读写）+ 输出：${integer(real)} tokens`, `新 ${compact(fresh)} · 出 ${compact(t.outputTokens)}`),
+      kpi('hitRate', '缓存命中率', percent(t.cacheHitRate,1), `缓存 ${compact(t.cachedInputTokens)} / 输入 ${compact(t.inputTokens)}`, '缓存命中 ÷ 输入（含缓存读写）', `缓存 ${compact(t.cachedInputTokens)} / 入 ${compact(t.inputTokens)}`),
     );
+    fitKpiSubs();
   }
   function bucketLabel(iso) { const hour = dataBucket === 'hour'; return localTime(iso, { date: !hour, time: hour }); }
   function renderChart() {
@@ -376,62 +487,72 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
 
   const IDENTITY_COLUMNS = [
     ['time', '时间', row => localTime(row.timestamp || row.completedAt || row.startedAt,{seconds:true}), row => Date.parse(row.timestamp || row.completedAt || row.startedAt || '') || 0],
+    ['app', '应用', appName, row => (row.source === 'dsh' ? 1 : 0)],
+    ['provider', '供应商', providerName, row => providerName(row)],
     ['model', '模型', row => row.model || UNKNOWN, row => row.model || ''],
-    ['account', '账户 / 供应商', row => row.accountGroup?.label || row.account?.label || UNKNOWN, row => row.accountGroup?.label || row.account?.label || ''],
-
   ];
-  const USAGE_COLUMNS = [
-    ['input', '输入', row => compact(row.tokens?.inputTokens), row => row.tokens?.inputTokens ?? -1, 'num'],
-    ['cached', '缓存', row => compact(row.tokens?.cachedInputTokens), row => row.tokens?.cachedInputTokens ?? -1, 'num'],
-    ['output', '输出', row => compact(row.tokens?.outputTokens), row => row.tokens?.outputTokens ?? -1, 'num'],
+  // Request log: time, app, the real provider name, model, cost, fresh input, output, cache hit,
+  // speed and first token. Speed and first token stay unknown when the row carries no evidence.
+  const LOG_COLUMNS = [...IDENTITY_COLUMNS,
     ['cost', '费用', row => costCurrency.format(row.estimatedCost?.usd), row => row.estimatedCost?.usd ?? -1, 'num'],
+    ['fresh', '新增输入', row => compact(freshInput(row)), row => freshInput(row) ?? -1, 'num'],
+    ['output', '输出', row => compact(row.tokens?.outputTokens), row => row.tokens?.outputTokens ?? -1, 'num'],
+    ['cache', '缓存命中', row => compact(row.tokens?.cachedInputTokens), row => row.tokens?.cachedInputTokens ?? -1, 'num'],
+    ['speed', '速度', row => rate(speedTps(row), 'tok/s'), row => speedTps(row) ?? -1, 'num'],
+    ['first', '首字', row => seconds(firstTokenMs(row)), row => firstTokenMs(row) ?? -1, 'num'],
   ];
-  const REQUEST_COLUMNS=[...IDENTITY_COLUMNS,...USAGE_COLUMNS];
   const TURN_COLUMNS=[...IDENTITY_COLUMNS,
     ['status','状态',row=>STATUS[row.status]||'未知',row=>row.status||''],
     ['output','输出',row=>compact(row.tokens?.outputTokens),row=>row.tokens?.outputTokens??-1,'num'],
-    ['first','首次可见输出',row=>row.performance?.firstTextLatencyMs!=null?seconds(row.performance.firstTextLatencyMs):row.status==='inProgress'&&ui.scope==='light'?'待输出':'未采集',row=>row.performance?.firstTextLatencyMs??-1,'num'],
+    ['first','首次可见输出',row=>{const ms=row.performance?.firstTextLatencyMs??row.performance?.firstVisibleMs;return ms!=null?seconds(ms):row.status==='inProgress'&&ui.scope==='light'?'待输出':'未采集';},row=>(row.performance?.firstTextLatencyMs??row.performance?.firstVisibleMs)??-1,'num'],
     ['duration','回合耗时',row=>row.performance?.durationMs!=null?seconds(row.performance.durationMs):row.status==='inProgress'?'进行中':'未采集',row=>row.performance?.durationMs??-1,'num'],
     ['speed','回复 tok/s',row=>row.performance?.replyTokensPerSecond!=null?rate(row.performance.replyTokensPerSecond,'tok/s'):row.status==='inProgress'?'待采集':row.status==='completed'?'未采集':UNKNOWN,row=>row.performance?.replyTokensPerSecond??-1,'num'],
   ];
   const GROUP_COLUMNS = [
+    ['rows', '记录', row => integer(row.rowCount), row => row.rowCount ?? -1, 'num'],
     ['turns', '回合', row => integer(row.turnCount), row => row.turnCount ?? -1, 'num'],
-    ['tokens', 'Tokens', row => compact(row.totalTokens), row => row.totalTokens ?? -1, 'num'],
-    ['input', '输入', row => compact(row.inputTokens), row => row.inputTokens ?? -1, 'num'],
+    ['tokens', '实际消耗 Token', row => compact(realTokens(row)), row => realTokens(row) ?? -1, 'num'],
+    ['fresh', '新增输入', row => compact(freshInput(row)), row => freshInput(row) ?? -1, 'num'],
     ['output', '输出', row => compact(row.outputTokens), row => row.outputTokens ?? -1, 'num'],
-    ['cache', '缓存命中', row => percent(row.cacheHitRate,1), row => row.cacheHitRate ?? -1, 'num'],
+    ['cache', '缓存命中', row => compact(row.cachedInputTokens), row => row.cachedInputTokens ?? -1, 'num'],
+    ['hit', '缓存命中率', row => percent(row.cacheHitRate,1), row => row.cacheHitRate ?? -1, 'num'],
     ['cost', '费用', row => costCurrency.format(row.estimatedCost?.usd), row => row.estimatedCost?.usd ?? -1, 'num'],
     ['success', '成功率', row => percent(row.successRate), row => row.successRate ?? -1, 'num'],
     ['p50', '耗时 p50', row => seconds(row.performance?.durationMs?.p50), row => row.performance?.durationMs?.p50 ?? -1, 'num'],
     ['tps', '回复 tok/s p50', row => rate(row.performance?.replyTokensPerSecond?.p50, 'tok/s'), row => row.performance?.replyTokensPerSecond?.p50 ?? -1, 'num'],
   ];
   function renderTabs() {
-    const counts = { details: data?.totals?.rowCount, turns:data?.totals?.turnCount, models: data?.models?.length, accounts:data?.accounts?.length };
-    tabs.replaceChildren(...[['details', '用量明细'], ['turns','回合性能'], ['models', '模型'], ['accounts','账户与供应商']].map(([key, label]) => {
+    const counts = { logs: data?.details?.total, turns:data?.totals?.turnCount, providers:data?.providers?.length, models: data?.models?.length };
+    tabs.replaceChildren(...TABS.map(([key, label]) => {
       const tab = el(document, 'button', 'tab'); tab.type = 'button'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', String(ui.tab === key));
       tab.append(el(document, 'span', '', label), el(document, 'span', 'count', Number.isFinite(counts[key]) ? integer(counts[key]) : ''));
       tab.addEventListener('click', () => {
         ui.tab=key;ui.sort=null;
-        const level=key==='details'?'request':key==='turns'?'turn':detailLevel;
+        const level=key==='turns'?'turn':'request';
         if(level!==detailLevel){detailLevel=level;resetPaging();void load();}
         renderTable();
       });
       return tab;
     }));
     const option = (label, value) => { const node = el(document, 'option', '', label); node.value = value; return node; };
-    const options = (select, rows, key, current, all) => {
-      const names = [...new Set((rows || []).map(row => row[key]).filter(value => typeof value === 'string'))];
-      select.replaceChildren(option(all, ''), ...names.map(name => option(name, name)));
-      if (current && !names.includes(current)) select.append(option(current, current));
+    // A chosen value stays listed even when the narrowed result no longer contains it.
+    const fill = (select, values, current, all, labelOf = value => value) => {
+      const names = [...new Set((values || []).filter(value => typeof value === 'string' && value))];
+      if (current && !names.includes(current)) names.unshift(current);
+      select.replaceChildren(option(all, ''), ...names.map(name => option(labelOf(name), name)));
       select.value = current;
     };
-    options(modelFilter, data?.models, 'model', ui.model, '全部模型');
+    fill(providerFilter, providerOptionIds, ui.provider, '全部供应商', providerLabelOf);
+    fill(modelFilter, modelOptionNames, ui.model, '全部模型');
+    providerControl.text.textContent = ui.provider ? providerLabelOf(ui.provider) : providerControl.allLabel;
+    modelControl.text.textContent = ui.model || modelControl.allLabel;
 
     const selectedLabel=accountFilter.selectedOptions?.[0]?.textContent;
     const accountOptions=data?.accountOptions??(data?.accounts||[]).map(row=>({id:row.account,label:row.label}));
     accountFilter.replaceChildren(option('全部账户与供应商',''),...accountOptions.map(row=>option(row.label,row.id)));
     if(ui.account&&!accountOptions.some(row=>row.id===ui.account))accountFilter.append(option(selectedLabel||'当前筛选',ui.account));
     accountFilter.value=ui.account;
+    accountControl.text.textContent=(accountOptions.find(row=>row.id===ui.account)?.label)||accountControl.allLabel;
   }
   function showCost(button,row,detail){
     const cost=row.estimatedCost;
@@ -478,9 +599,10 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     const openKey=costPopup.anchor?.dataset.record;
     let restoreCost=null;
     renderTabs();
-    const detail = ui.tab === 'details' || ui.tab==='turns';
-    const groupKey=ui.tab==='models'?'model':'label';
-    const columns = detail ? ui.tab==='turns'?TURN_COLUMNS:REQUEST_COLUMNS : [[groupKey,ui.tab==='models'?'模型':'账户 / 供应商',row=>row[groupKey]||'未归类',row=>row[groupKey]||''],...GROUP_COLUMNS];
+    const detail = ui.tab === 'logs' || ui.tab==='turns';
+    const groupKey=ui.tab==='models'?'model':'provider';
+    const groupText=row=>ui.tab==='models'?(row.model||UNKNOWN):providerName(row);
+    const columns = detail ? ui.tab==='turns'?TURN_COLUMNS:LOG_COLUMNS : [[groupKey,ui.tab==='models'?'模型':'供应商',groupText,groupText],...GROUP_COLUMNS];
     const matching=!detail||loadedLevel===detailLevel;
     let rows = detail ? matching?data?.details?.data||[]:[] : data?.[ui.tab] || [];
     if (ui.sort) { const column = columns.find(c => c[0] === ui.sort.key); if (column) rows = [...rows].sort((a, b) => { const x = column[3](a), y = column[3](b); return (x > y ? 1 : x < y ? -1 : 0) * ui.sort.dir; }); }
@@ -502,17 +624,17 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
       for (const [key, , text, , kind] of columns) {
         const td = el(document, 'td', [kind, key === 'model' ? 'mono' : ''].filter(Boolean).join(' '), text(row));
         if(key==='status')td.classList.add('turn-status');
-        if(key==='time'&&ui.tab==='details'&&row.kind&&row.kind!=='request'){
+        if(key==='time'&&ui.tab==='logs'&&row.kind&&row.kind!=='request'){
           const label=row.kind==='turn'?'回合汇总':row.kind==='remainder'?'未分项用量':'用量记录';
           td.append(el(document,'small','usage-record-kind',label));
         }
-        const tokenKey={tokens:'totalTokens',input:'inputTokens',cached:'cachedInputTokens',output:'outputTokens'}[key];
-        if(tokenKey&&Number.isFinite((row.tokens||row)[tokenKey]))td.title=integer((row.tokens||row)[tokenKey])+' tokens';
+        const tokenValue=key==='fresh'?freshInput(row):key==='tokens'?realTokens(row):key==='output'?(row.tokens?.outputTokens??row.outputTokens):key==='cache'?(row.tokens?.cachedInputTokens??row.cachedInputTokens):null;
+        if(Number.isFinite(tokenValue))td.title=integer(tokenValue)+' tokens';
         if(key==='cost'&&(detail||row.estimatedCost&&!row.estimatedCost.complete)){
           const button=el(document,'button','cost-trigger',costCurrency.format(row.estimatedCost?.usd));button.type='button';
           button.title='查看费用明细';button.setAttribute('aria-label','查看费用明细 · '+(row.estimatedCost?.usd==null?'暂无金额':button.textContent));
           button.setAttribute('aria-controls',costPanel.id);button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-expanded','false');
-          button.dataset.record=JSON.stringify([ui.scope,ui.tab,detail?row.id:row[ui.tab==='models'?'model':'account']]);
+          button.dataset.record=JSON.stringify([ui.scope,ui.tab,detail?row.id:row[groupKey]]);
           const show=()=>showCost(button,row,detail);
           button.addEventListener('click',()=>costPopup.anchor===button?costPopup.close(true):show());
           if(button.dataset.record===openKey)restoreCost=show;
@@ -530,7 +652,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   }
   function renderPager() {
     pager.replaceChildren();
-    if (!['details','turns'].includes(ui.tab) || !data || loadedLevel!==detailLevel) return;
+    if (!['logs','turns'].includes(ui.tab) || !data || loadedLevel!==detailLevel) return;
     const prev = el(document, 'button', 'btn', '上一页'); prev.type = 'button'; prev.disabled = !ui.history.length || loading;
     const next = el(document, 'button', 'btn', '下一页'); next.type = 'button'; next.disabled = !data.details?.nextCursor || loading;
     prev.addEventListener('click', () => { if (loading) return; ui.cursor = ui.history.pop() || null; load(); });
@@ -542,6 +664,8 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     const lines = [];
     lines.push(ui.scope === 'local' ? '导入日志：读取所选 Codex sessions 目录的模型请求、可见回复计时及旧版累计用量。' : '本应用观测：统计本应用的回合，以及日志中可归属到这些回合的请求和自动审核。');
     lines.push('两个范围可能重叠，界面不会相加。官方账户用量见“账户”。');
+    lines.push('应用筛选：全部 = Codex 与 DSH；DSH 行来自本机 DSH 桥接的用量回执，其余为本机 Codex。供应商列显示该条记录的真实供应商。');
+    lines.push('总请求数按逐请求记录去重；实际消耗 Token = 输入（含缓存读写）+ 输出；新增输入已扣除缓存读写。');
     lines.push('回复输出速度只统计有 token 数和时长的可见回复。首次可见输出等待从回合开始计时。');
     lines.push('参考费用按美元单价与已记录的 tokens 计算，显示时按所选币种换算。实际扣款以服务商账单为准。');
     if(pricing?.available&&pricing.fetchedAt)lines.push('公开价格更新时间：'+localTime(pricing.fetchedAt));
@@ -550,12 +674,13 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     if (c?.partial) lines.push('覆盖不完整：部分记录被排除或截断。');
     if(c?.unknownModelRows>0)lines.push(`${integer(c.unknownModelRows)} 条记录缺少模型名称。可从原始 Codex 日志补充。`);
     if (c?.excludedOverlappingThreads || c?.excludedAmbiguousSessions) lines.push(`Token 归属暂缓：重叠对话 ${integer(c.excludedOverlappingThreads)}，歧义会话 ${integer(c.excludedAmbiguousSessions)}；可确认的回合仍保留。`);
-    if (data?.dsh && data.dsh.available === false) lines.push('DSH 子代理：' + (data.dsh.reason || '暂无可验证的用量数据'));
+    if (data?.dsh?.available) lines.push('已计入这些对话所属的 DSH 子代理。可在供应商筛选中单独查看。');
+    else if(data?.dsh) lines.push('DSH 子代理：' + (data.dsh.reason || '暂无可验证的用量数据'));
 
     if (c?.persistenceWarning) lines.push(String(c.persistenceWarning));
     if (c?.modelRecoveryError) lines.push('日志补全未完成：' + c.modelRecoveryError);
-    scopeBody.replaceChildren(...lines.map(line => el(document, 'p', '', line)));
-    scopeSummary.textContent = c?.partial ? '数据口径 · 部分覆盖' : '数据口径';
+    scopeLines.replaceChildren(...lines.map(line => el(document, 'p', '', line)));
+    scopeSummary.textContent = '数据口径 · ' + (ui.scope === 'local' ? 'Codex 日志' : '本应用观测') + (c?.partial ? ' · 部分覆盖' : '');
   }
 
   costCurrency.watch(()=>{render();renderBalanceRows(quotaWindows);});

@@ -43,7 +43,7 @@ export class MobileTaskRoutes {
     const parent = thread.parentThreadId || thread.attachedToThreadId || subAgent?.thread_spawn?.parent_thread_id;
     if (thread.archived || /(?:^|[\\/])archived_sessions[\\/][^\\/]+$/i.test(thread.path || '')) this.#inactive.add(thread.id);
     const hidden = parent || subAgent || thread.ephemeral
-      || ['subagent', 'guardian_review'].includes(thread.threadSource);
+      || ['subagent', 'guardian_review', 'dsh-guardian-review'].includes(thread.threadSource);
     if (!hidden && !listed && !thread.source && thread.threadSource !== 'user') return;
     this.#set(thread.id, !hidden, parent, displayName(thread.name), thread.threadSource==='user');
   }

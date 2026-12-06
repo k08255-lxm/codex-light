@@ -118,7 +118,7 @@ function turnStatus(meta, items, activeTurnId, id) {
  * - Each user message starts a segment; later user messages in a running turn are steers.
  * - Answers (final/partial, or the last legacy message of a finished turn) stay outside the process list.
  */
-export function buildTurns(items, ledger, { activeTurnId = null, cwd = '', delegatedChanges = [] } = {}) {
+export function buildTurns(items, ledger, { activeTurnId = null, cwd = '', delegatedChanges = [], filesForTurn } = {}) {
   const order = []; const byId = new Map(); let current = null;
   for (const item of items) {
     let id = typeof item._turnId === 'string' && item._turnId ? item._turnId : null;
@@ -153,11 +153,13 @@ export function buildTurns(items, ledger, { activeTurnId = null, cwd = '', deleg
       } else if (PROCESS_TYPES.has(item.type) || item.type !== 'userMessage') segment.process.push(item);
     }
     const processCount = segments.reduce((sum, row) => sum + row.process.length, 0);
+    const delegated=delegatedChanges.filter(record=>record.turnId===turn.id),options={cwd,running:!finished};
     return {
       id: turn.id, local: turn.local, status, finished, meta, segments, processCount, items:turn.items,
       timing: turnTiming(meta, turn.items, { running: !finished }),
-      delegatedChanges:delegatedChanges.filter(record=>record.turnId===turn.id),
-      files:mergeDelegatedFileSummary(fileSummary(turn.items,meta?.diff,{cwd,running:!finished}),fileSummary(delegatedItemsForTurn(delegatedChanges,turn.id,cwd),null,{cwd,running:!finished}),{cwd}),
+      delegatedChanges:delegated,
+      files:filesForTurn?filesForTurn(turn.id,turn.items,meta?.diff,delegated,options):
+        mergeDelegatedFileSummary(fileSummary(turn.items,meta?.diff,options),fileSummary(delegatedItemsForTurn(delegated,turn.id,cwd),null,options),{cwd}),
       error: meta?.error || null,
     };
   });
@@ -251,6 +253,7 @@ export function fileSummary(items, turnDiff, { cwd = '', running = false } = {})
       if (typeof change?.path !== 'string' || !change.path) continue;
       const key = absolutePath(change.path,cwd); const stats = changeEvidence(change,item);
       const row = files.get(key) || { path: displayPath(change.path, cwd), fullPath: change.path, kind: change.kind?.type || null, added: 0, removed: 0, knownAdded:0,knownRemoved:0,knownEdits:0,statsReasons:[],statsBasis:'edits',known: true, diffs: [], live: false };
+      if(typeof change.kind?.move_path==='string')row.movePath=change.kind.move_path;
       if (stats.added === null || stats.removed === null) {row.known = false;if(!row.statsReasons.includes(stats.reason))row.statsReasons.push(stats.reason);}
       else { row.added += stats.added; row.removed += stats.removed;row.knownAdded+=stats.added;row.knownRemoved+=stats.removed;row.knownEdits++; }
       if (change.diff || change.diffTruncated) {
@@ -290,6 +293,28 @@ function summarize(rows, running) {
 export function steerParams(threadId, expectedTurnId, message) {
   if (typeof threadId !== 'string' || !threadId || typeof expectedTurnId !== 'string' || !expectedTurnId) throw new Error('当前没有可补充的运行任务。');
   return { threadId, expectedTurnId, input: [{ type: 'text', text: text(message), text_elements: [] }] };
+}
+
+// ---------- Main engine ----------
+
+/**
+ * Engines a new conversation can start on. Codex is the original main engine; DSH makes
+ * DeepSeek Harness the main engine and leaves Codex available as a subagent.
+ */
+export const ENGINES = Object.freeze(['codex', 'dsh']);
+export const ENGINE_CHOICE_KEY = 'codex-light-engine-v1';
+/** The engine of an existing thread is server truth: only an explicit `dsh` differs from the original path. */
+export function threadEngine(thread) { return thread?.engine === 'dsh' ? 'dsh' : 'codex'; }
+export function normalizeEngine(value) { return ENGINES.includes(value) ? value : null; }
+/** The remembered choice for the next new conversation; unreadable or unknown values keep the original engine. */
+export function readEngineChoice(storage) {
+  try { return normalizeEngine(storage.getItem(ENGINE_CHOICE_KEY)) || 'codex'; } catch { return 'codex'; }
+}
+export function saveEngineChoice(storage, value) {
+  const engine = normalizeEngine(value);
+  if (!engine) throw new Error('未知的引擎选项。');
+  storage.setItem(ENGINE_CHOICE_KEY, engine);
+  return engine;
 }
 
 let queueSequence = 0;

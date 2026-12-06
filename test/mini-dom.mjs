@@ -44,7 +44,16 @@ export class MiniNode {
   addEventListener(name, callback) { (this.listeners[name] ||= []).push(callback); }
   removeEventListener(name, callback) { this.listeners[name]=(this.listeners[name]||[]).filter(value=>value!==callback); }
   dispatch(name, event = {}) { const e = { type: name, target: this, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...event }; for (const callback of this.listeners[name] || []) callback(e); return e; }
-  click() { if(!this.disabled)return this.dispatch('click'); }
+  click() {
+    if (this.disabled) return;
+    const event = this.dispatch('click');
+    const parent = this.parentElement;
+    if (!event.defaultPrevented && this.tag === 'summary' && parent?.tag === 'details' &&
+        parent.children.find(node => node.tag === 'summary') === this) {
+      parent.open = !parent.open;
+    }
+    return event;
+  }
   focus() { this.ownerDocument.activeElement = this; }
   scrollIntoView() {}
   closest(selector) { for(let node=this;node;node=node.parentElement)if(matches(node,selector))return node;return null; }

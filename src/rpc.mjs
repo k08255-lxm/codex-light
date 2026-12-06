@@ -77,7 +77,7 @@ export class RpcClient extends EventEmitter {
     this.child.stdin.write(JSON.stringify(message)+'\n');
   }
   async call(method,params={},options={}) {
-    if(Object.keys(options).some(key=>!['timeoutMs','beforeSend','signal'].includes(key))||(options.beforeSend!==undefined&&(method!=='turn/start'||typeof options.beforeSend!=='function'))||(options.signal!==undefined&&(method!=='thread/list'||!options.signal||typeof options.signal.addEventListener!=='function'||typeof options.signal.removeEventListener!=='function'))||(options.timeoutMs!==undefined&&options.timeoutMs!==null)||(options.timeoutMs===null&&method!=='command/exec'))return Promise.reject(failure('不支持的内部请求时限','INVALID_TIMEOUT'));
+    if(Object.keys(options).some(key=>!['timeoutMs','beforeSend','signal'].includes(key))||(options.beforeSend!==undefined&&(!['turn/start','turn/steer'].includes(method)||typeof options.beforeSend!=='function'))||(options.signal!==undefined&&(method!=='thread/list'||!options.signal||typeof options.signal.addEventListener!=='function'||typeof options.signal.removeEventListener!=='function'))||(options.timeoutMs!==undefined&&options.timeoutMs!==null)||(options.timeoutMs===null&&method!=='command/exec'))return Promise.reject(failure('不支持的内部请求时限','INVALID_TIMEOUT'));
     if(this.closed) return Promise.reject(failure('Codex 未连接', 'NOT_CONNECTED'));
     if(this.pending.size >= 256) return Promise.reject(failure('待处理请求过多，此请求未发送', 'TOO_MANY_REQUESTS'));
     const aborted=()=>Object.assign(failure('对话搜索已取消','SEARCH_ABORTED'),{name:'AbortError'});

@@ -42,10 +42,15 @@ function mountList(){
     if(rect.bottom<=y||rect.top>=y+height){close();return;}
     list.style.setProperty('--select-anchor-width',rect.width+'px');
     list.style.setProperty('--select-viewport-width',(width-margin*2)+'px');
-    const up=below<Math.min(list.scrollHeight,220) && above>below;
-    list.style.maxHeight=Math.max(0,Math.min(height*.48,350,up?above:below))+'px';
+    // Take the roomier side, and never collapse below three rows, so a select close to one
+    // edge of a short window still shows a usable list.
+    const room=Math.max(above,below);
+    list.style.maxHeight=Math.max(Math.min(96,height*.48),Math.min(height*.48,350,room))+'px';
+    const size=list.offsetHeight;
+    const preferred=size<=below?rect.bottom+3:size<=above?rect.top-size-3:above>below?rect.top-size-3:rect.bottom+3;
     list.style.left=Math.max(x+margin,Math.min(rect.left,x+width-list.offsetWidth-margin))+'px';
-    list.style.top=(up?rect.top-list.offsetHeight-3:rect.bottom+3)+'px';
+    // Clamp so the list never leaves the viewport, whichever side it opened on.
+    list.style.top=Math.max(y+margin,Math.min(preferred,y+height-size-margin))+'px';
   }
   function render(){
     const selected=owner.selectedIndex,fragment=doc.createDocumentFragment();rows=[];
@@ -67,6 +72,8 @@ function mountList(){
       fragment.append(node);rows.push({index,node,disabled});
     }
     list.replaceChildren(fragment);place();
+    // Long lists: announce the position of every row instead of leaving it to the row count.
+    for(const [position,row] of rows.entries()){row.node.setAttribute('aria-setsize',String(rows.length));row.node.setAttribute('aria-posinset',String(position+1));}
     if(owner){
       const selectedRow=optionAt(selected), enabled=selectedRow&&!selectedRow.disabled?selectedRow:rows.find(row=>!row.disabled);
       if(enabled)highlight(enabled.index);
@@ -121,13 +128,14 @@ function mountList(){
     if(!eligible(select)||event.ctrlKey||event.metaKey)return;
     const key=event.key;
     if(!owner){
-      if(['ArrowDown','ArrowUp','Enter',' ','F4'].includes(key)){event.preventDefault();open(select,true);}
+      // Alt+Arrow is the native shortcut for opening and closing a select.
+      if(['ArrowDown','ArrowUp','Enter',' ','F4'].includes(key)||(event.altKey&&(key==='ArrowDown'||key==='ArrowUp'))){event.preventDefault();open(select,true);}
       return;
     }
     if(owner!==select)return;
     list.setAttribute('data-keyboard','');
     if(key==='Tab'){close();return;}
-    if(key==='Escape'){event.preventDefault();event.stopPropagation();close();return;}
+    if(key==='Escape'||(event.altKey&&(key==='ArrowDown'||key==='ArrowUp'))){event.preventDefault();event.stopPropagation();close();return;}
     if(key==='Enter'||key===' '){event.preventDefault();if(active>=0)commit(active);return;}
     const available=rows.filter(row=>!row.disabled),pos=available.findIndex(row=>row.index===active);
     const positions={Home:0,End:available.length-1,ArrowDown:pos+1,ArrowUp:pos-1,PageDown:pos+8,PageUp:pos-8};

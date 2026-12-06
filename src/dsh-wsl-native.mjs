@@ -21,6 +21,10 @@ export class WslNativeDshBridge {
  capabilities(){return {mode:'native-wsl',transport:'stdio',sharedWorkspace:true,requires:'DSH CLI 0.2.2 or 0.2.3-alpha.1/2 and a matching Linux Node with node:sqlite in the selected distribution',providerScope:'Linux user only; Windows provider credentials are never imported',verifiedOnWsl:false,completionMode:this.queueDescriptor?'gui-queue':'dsh_wait',automaticWakeup:!!this.queueDescriptor};}
  bundled(){return this.bundle.bundled();}
  async modelStatus(){return (await this.invoke('model-status')).settings;}
+ async permissionStatus(){return (await this.invoke('permission-status')).settings.permission;}
+ async reviewerStatus(){return (await this.invoke('reviewer-status')).settings.reviewer;}
+ async saveReviewer(reviewer){return (await this.invoke('reviewer-save','',{reviewer})).settings.reviewer;}
+ async savePermission(permission){return (await this.invoke('permission-save','',{permission})).settings.permission;}
  async saveModel(selection){return (await this.invoke('model-save','',{selection})).settings;}
  async invoke(action,executablePath='',expected=null){
   if(executablePath&&!linuxPath(executablePath))throw fail('DSH CLI must be an absolute Linux path','DSH_PATH_INVALID');

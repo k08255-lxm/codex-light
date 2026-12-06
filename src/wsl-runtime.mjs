@@ -49,7 +49,7 @@ fi
 h=$(realpath -m -- "$HOME" 2>/dev/null || printf '%s' "$HOME")
 ch=$(realpath -m -- "\${CODEX_HOME:-$HOME/.codex}" 2>/dev/null || printf '%s' "\${CODEX_HOME:-$HOME/.codex}")
 printf 'CODECANG_WSL\\n'; id -un; printf '%s\\n' "$h" "$ch" "$c" "$kind" "$nodebin"`;
-function isolatedWslEnvironment(source){
+export function isolatedWslEnvironment(source){
  const env={...source};
  const blocked=key=>/^(?:CODEX_HOME|CODEX_LIGHT_CODEX|OPENAI_API_KEY|DEEPSEEK_API_KEY|DEEPSEEK_BASE_URL|ELECTRON_RUN_AS_NODE|WSLENV)$/i.test(key)||/^(?:DSH_|GIT_)/i.test(key);
  for(const key of Object.keys(env))if(blocked(key))delete env[key];
@@ -60,7 +60,16 @@ function isolatedWslEnvironment(source){
 }
 export class WslRuntime {
  constructor({platform=process.platform,env=process.env,run=exec}={}){Object.assign(this,{platform,env,run});this.command=wslExecutable(env);}
- async invoke(args,{encoding='utf8',maxBuffer=128*1024,timeout=10000}={}){if(this.platform!=='win32')throw fail('WSL is available only on Windows','WSL_UNAVAILABLE');const result=await this.run(this.command,args,{encoding,env:isolatedWslEnvironment(this.env),windowsHide:true,shell:false,timeout,maxBuffer});return result.stdout;}
+ async invoke(args,{encoding='utf8',maxBuffer=128*1024,timeout=10000,input}={}){
+  if(this.platform!=='win32')throw fail('WSL is available only on Windows','WSL_UNAVAILABLE');
+  const run=this.run(this.command,args,{encoding,env:isolatedWslEnvironment(this.env),windowsHide:true,shell:false,timeout,maxBuffer});
+  if(input!==undefined) {
+   // Early child exit is reported by execFile; its stdin may close before it reads the request.
+   run.child.stdin.on('error',()=>{});
+   run.child.stdin.end(input);
+  }
+  return (await run).stdout;
+ }
  async distributions({runningOnly=false,timeout=10000,strict=false}={}){const raw=await this.invoke(['--list',...(runningOnly?['--running']:[]),'--quiet'],{encoding:'buffer',timeout});const names=decodeList(raw).replace(/^\uFEFF/,'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);if(strict&&names.some(name=>!safeName(name)))throw fail('WSL 列表包含无法识别的条目','WSL_LIST_UNVERIFIED');return [...new Set(names.filter(safeName))];}
  async probe(input,{runningOnly=false,timeout=10000}={}){
   const selection=validateWslSelection(input);if(!selection)throw fail('Select a WSL distribution');

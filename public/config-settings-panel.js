@@ -4,6 +4,24 @@ const THREAD_LIMIT='agents.max_concurrent_threads_per_session';
 const labels={model:'默认模型',model_reasoning_effort:'思考强度',web_search:'网页搜索',approvals_reviewer:'默认审批方式',approval_policy:'批准策略',sandbox_mode:'沙盒模式',[THREAD_LIMIT]:'并发线程上限'};
 const reviewerLabels={user:'请求批准',auto_review:'帮我批准',guardian_subagent:'帮我批准'};
 const text=value=>value==null?'引擎默认':String(value).slice(0,2000);
+// The local server authors short status sentences, while an upstream payload can carry paths,
+// URLs or tokens. Only a plain sentence is shown; anything else falls back to the codes.
+const UNSAFE_DETAIL=/[\\/@?=&%#<>]|https?:|\b[0-9a-f]{8,}\b|\d{4,}/i;
+function safeFailure(error){
+ const raw=typeof error==='string'?error:typeof error?.message==='string'?error.message:'';
+ const detail=raw.replace(/\s+/g,' ').trim();
+ const codes=[];
+ const status=Number.isFinite(error?.status)?error.status:Number(/^HTTP (\d{3})$/.exec(detail)?.[1]||0);
+ if(status)codes.push('HTTP '+status);
+ if(Number.isInteger(error?.code))codes.push('RPC '+error.code);
+ const text=detail&&detail.length<=120&&!UNSAFE_DETAIL.test(detail)?detail:'';
+ return {detail:text&&!codes.includes(text)?text:'',codes};
+}
+function failureSuffix(error){
+ const {detail,codes}=safeFailure(error);
+ const code=codes.length?`（${codes.join('；')}）`:'';
+ return detail?`：${detail}${code}`:code;
+}
 
 export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWindow,readWindowCatalog,clock=()=>Date.now()}={}){
  if([read,plan,apply].some(fn=>typeof fn!=='function'))throw new TypeError('read/plan/apply callbacks required');
@@ -161,9 +179,9 @@ export function mountConfigSettingsPanel(container,{read,plan,apply,setContextWi
    const fieldsChanged=!snapshot||changes().length||JSON.stringify([snapshot.fields,snapshot.models])!==JSON.stringify([data.fields,data.models]);
    snapshot=data;unknown=false;if(fieldsChanged)renderFields();if(setContextWindow){showModels();windowStatus.textContent='';}
    status.textContent=message||(inputs.size?'':'当前环境没有可修改的选项。');
-  }catch{if(current(version)){
+  }catch(error){if(current(version)){
    unknown=true;
-   status.textContent=snapshot?'配置刷新失败，显示上次读取的配置。请重新读取后再修改。':'配置读取失败，可重新读取。';
+   status.textContent=snapshot?'配置刷新失败，显示上次读取的配置'+failureSuffix(error)+'。请重新读取后再修改。':'配置读取失败'+failureSuffix(error)+'，可重新读取。';
   }}
   finally{if(current(version)){busy=false;sync();}}
  }

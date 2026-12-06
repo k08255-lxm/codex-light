@@ -31,10 +31,11 @@ test('conversation toolbar opens the agent inspector directly',()=>{
 
 test('conversation agent records open their inspector from another route',()=>{
   const h=setup('settings'),opened=[];
-  const callback=app.match(/onOpenAgent:(\(id,kind\)=>\{showDetails\(true\);dshView.openAgent\(id,kind\);\})/)[1];
+  const callback=app.match(/onOpenAgent:(\([^)]*\)=>\{[^}]*\})/)[1];
   const open=new Function('showDetails','dshView','return '+callback)(h.showDetails,{openAgent:(...args)=>opened.push(args)});
   open('child-thread','native');
-  assert.deepEqual(opened,[['child-thread','native']]);assert.equal(h.$('details').classList.contains('hidden'),false);
+  open('child-agent','dsh',2);
+  assert.deepEqual(opened,[['child-thread','native',undefined],['child-agent','dsh',2]]);assert.equal(h.$('details').classList.contains('hidden'),false);
   assert.equal(h.$('toggle-details').getAttribute('aria-pressed'),'true');assert.ok(h.calls.some(([kind,name])=>kind==='route'&&name==='chat'));
   h.$('close-details').click();
   assert.doesNotMatch(html,/id="rail-dsh"/);assert.doesNotMatch(app,/\$\('rail-dsh'\)/);

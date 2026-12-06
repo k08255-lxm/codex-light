@@ -17,7 +17,7 @@ export function discoverDshInstallation({env=process.env,home=os.homedir(),requi
  if(requireAdapter){let adapter;try{adapter=fileJson(path.join(installed.root,'src','provider-sources-adapter.json'));}catch{throw failure('DSH_BRIDGE_UPGRADE_REQUIRED','DSH 桥尚未安装配置来源适配器；普通 Codex 功能仍可使用');}if(adapter.version!==1||!fs.existsSync(path.join(installed.root,'src','provider-sources.mjs')))throw failure('DSH_BRIDGE_UPGRADE_REQUIRED','DSH 桥配置来源适配器版本不兼容');}
  const stateDir=installed.state,sourcePath=installed.env?.DSH_DESKTOP_PROVIDER_CONFIG,dshHome=installed.env?.DSH_HOME||path.join(home,'.dsh');
  for(const value of [stateDir,dshHome,sourcePath])if(typeof value!=='string'||!path.isAbsolute(value)||/[\x00-\x1f\x7f]/.test(value))throw failure('DSH_INSTALLATION_INVALID','DSH 桥未配置可导入的桌面来源');
- return {configDir,stateDir,home:dshHome,sourcePath,cli:installed.dsh};
+ return {configDir,stateDir,home:dshHome,sourcePath,cli:installed.dsh,executablePath:installed.env?.DSH_DESKTOP_EXECUTABLE||installed.node,defaultProvider:installed.env?.DSH_DEFAULT_PROVIDER,owner:installed.owner,root:installed.root};
 }
 export class DshConfigSourcesService {
  constructor({discover=discoverDshInstallation,managerFactory=options=>new ProviderSources(options),demo=false}={}){this.discover=discover;this.managerFactory=managerFactory;this.demo=demo;this.queue=Promise.resolve();}

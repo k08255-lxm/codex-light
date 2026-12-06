@@ -79,8 +79,10 @@ export async function reconcileUpdateWork({rpc,sessions,runtime,dsh,operations,r
  }
 }
 
-export function updateBlockReason({rpc,sessions,terminal,dsh,operations,runtime,requestId}={}){
+export function updateBlockReason({rpc,sessions,terminal,dsh,dshMain,dshApprovals,operations,runtime,requestId}={}){
  if(!rpc||!sessions||!terminal||!dsh||!operations||!runtime)return '暂时无法核对运行任务。';
+ if(dshApprovals?.entries.size)return 'DSH 子代理正在等待审批或决定回执。';
+ if(dshMain?.requests.size||dshMain?.queues.size||dshMain?.snapshot().some(t=>t.activeTurnId))return 'DSH 主引擎仍在处理对话，请在回合结束后更新。';
  if(rpc.connected!==true)return 'Codex 尚未连接，等待重新连接后才能核对任务。';
  if(rpc.requests?.size)return `还有 ${rpc.requests.size} 项引擎请求等待处理，请查看对话中的审批或提问。`;
  const threads=sessions.snapshot().threads;

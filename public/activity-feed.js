@@ -15,7 +15,7 @@ import { createConsoleCode, updateConsoleCode } from './code-format.js';
 import { fileSummary, formatDuration } from './state.js';
 import {absolutePath} from './delegated-changes.js';
 import { reasoningTimeLabel } from './reasoning-timing.js';
-import { dshToolResultAgentId, dshLifecycleEvent, dshStatusSnapshot, isDshItem } from './dsh.js';
+import { dshToolResultAgentId, dshLifecycleEvent, isDshItem } from './dsh.js';
 import { artifactCandidates } from './ui/artifacts.js';
 import { asyncInputDefinition, asyncInputBodyText, createAsyncInputCard, asyncAnswerHistory } from './ui/async-input.js';
 import { changeEvidence, diffLocation } from './change-stats.js';
@@ -31,7 +31,8 @@ export function updateOperationSummary(summary, title, detail) {
   const [label, latest] = summary.children;
   if (label.dataset.caption !== title) label.dataset.caption = title;
   if (latest.dataset.caption !== detail) latest.dataset.caption = detail;
-  latest.hidden = !detail;
+  const hidden = !detail;
+  if (latest.hidden !== hidden) latest.hidden = hidden;
   const name = detail ? title + '，' + detail : title;
   if (summary.getAttribute('aria-label') !== name) summary.setAttribute('aria-label', name);
 }
@@ -72,6 +73,23 @@ function reconcile(parent, nodes) {
   const keep = new Set(nodes);
   for (const child of [...parent.children]) if (!keep.has(child)) child.remove();
   nodes.forEach((node, index) => { if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] || null); });
+}
+// A turn whose own content is unchanged keeps its DOM, so streaming and tool updates rebuild only
+// the turn they touched. Delegated records are re-wrapped on every read, so they compare by identity
+// of the evidence they carry.
+function sameTurnContent(before, turn) {
+  if (before === turn) return true;
+  if (before.status !== turn.status || before.finished !== turn.finished || before.meta !== turn.meta || before.error !== turn.error) return false;
+  const items = before.items, next = turn.items;
+  if (items.length !== next.length) return false;
+  for (let index = 0; index < items.length; index++) if (items[index] !== next[index]) return false;
+  const changes = before.delegatedChanges || [], nextChanges = turn.delegatedChanges || [];
+  if (changes.length !== nextChanges.length) return false;
+  for (let index = 0; index < changes.length; index++) {
+    const a = changes[index], b = nextChanges[index];
+    if (a !== b && (a.id !== b.id || a.turnId !== b.turnId || a.cwd !== b.cwd || a.success !== b.success || a.changes !== b.changes)) return false;
+  }
+  return true;
 }
 const firstLine = value => typeof value === 'string' ? value.slice(0, 400).split(/\r?\n/).find(line => line.trim())?.trim() || '' : '';
 function listText(value) {
@@ -157,6 +175,10 @@ export function* activityItems(items) {
 
 export function describeItem(item,now=Date.now()) {
   const done = itemState(item) !== 'running' && item.status !== 'recorded';
+  if(item.type==='imageView'){
+    const failed=itemState(item)==='failed';
+    return {icon:'image',verb:failed?'查看图像失败':done?'已查看图像':'查看图像',target:firstLine(item.path?.split(/[\\/]/).pop()),title:item.path};
+  }
   const images = artifactCandidates(item);
   if (images.length && ['imageView','dynamicToolCall','functionCallOutput'].includes(item.type)) return { icon: 'image', verb: done ? '已查看' : '查看', target: `${images.length} 张图像` };
   if(item.type==='functionCallOutput'&&item.toolResult)return {icon:'info',verb:'工具结果',target:''};
@@ -181,16 +203,22 @@ export function describeItem(item,now=Date.now()) {
       if(missingComputerUseHost(item))return {icon:'computer',verb:'电脑控制未连接',target:'检查本机电脑控制组件'};
       if (item.server === 'cua_repl' && item.tool === 'js') return {icon:'computer',verb:'电脑操作',target:firstLine(item.arguments?.title)};
       return { icon: 'plug', verb: done ? '已调用' : '调用', target: [firstLine(item.server), firstLine(item.tool)].filter(Boolean).join(' / ') };
-    case 'dynamicToolCall': return { icon: 'plug', verb: done ? '已调用' : '调用', target: firstLine(item.tool) || '工具' };
+    case 'dynamicToolCall': return { icon: 'plug', verb: done ? '已调用' : '调用', target: firstLine(item.target || item.tool) || '工具', title: item.target ? firstLine(item.tool) : undefined };
     case 'webSearch': return { icon: 'globe', verb: done ? '已搜索' : '搜索', target: firstLine(item.query) };
     case 'reasoning': {
       return {icon:'spark',verb:done?'已思考':'思考中',target:reasoningTimeLabel(item,{done,now})};
     }
-    case 'plan': return { icon: 'review', verb: '更新计划', target: firstLine(item.text) };
+    case 'plan': {
+      // A plan item that reports its own state and carries its steps may say it was updated;
+      // one that failed, or whose steps are not known yet, never does.
+      const state=itemState(item),done=state!=='running'&&item.status!=='recorded';
+      const known=Array.isArray(item.content)&&item.content.length>0;
+      return { icon: 'review', verb: state==='failed' ? '更新计划失败' : (done && item.status && known ? '已更新计划' : '更新计划'), target: firstLine(item.text) };
+    }
     case 'subAgentActivity': return {icon:'branch',verb:({started:'已启动子代理',interacted:'子代理有新交互',interrupted:'子代理已中断',completed:'子代理已完成'})[item.kind]||'子代理活动',target:firstLine(item.agentPath?.split('/').filter(Boolean).at(-1)||item.agentThreadId?.slice(0,12))};
     case 'collabAgentToolCall': return {icon:'branch',verb:({spawnAgent:'启动子代理',sendInput:done?'已向子代理发送消息':'向子代理发送消息',sendMessage:done?'已向子代理发送消息':'向子代理发送消息',resumeAgent:'恢复子代理',wait:'等待子代理',closeAgent:'关闭子代理',followupTask:'追加子代理任务',interruptAgent:'中断子代理',listAgents:'查看子代理'})[item.tool]||'子代理操作',target:''};
     case 'contextCompaction': return { icon: 'archive', verb: done ? '已压缩上下文' : '正在压缩上下文', target: '' };
-    case 'imageView': case 'imageGeneration': return { icon: 'image', verb: '图片', target: firstLine(item.path || item.prompt) };
+    case 'imageGeneration': return { icon: 'image', verb: '图片', target: firstLine(item.path || item.prompt) };
     case 'enteredReviewMode': return { icon: 'review', verb: '进入审查', target: '' };
     case 'exitedReviewMode': return { icon: 'review', verb: '审查结束', target: '' };
     default: return { icon: 'info', verb: typeof item.type === 'string' ? item.type : '活动', target: '' };
@@ -227,7 +255,7 @@ function activityDetail(item, artifacts, includeGenerated = false) {
     add('', hasDetailValue(summary)?summary:listText(item.content));
   } else if (item.type === 'plan') {
     add('', item.text);
-    if (Array.isArray(item.content)) add('', item.content.filter(step=>hasDetailValue(step?.step)).map(step => `${step.status === 'completed' ? '✓' : step.status === 'inProgress' ? '›' : '·'} ${step.step}`).join('\n'));
+    if (Array.isArray(item.content)) add('', item.content.filter(step=>hasDetailValue(step?.step)).map(step => `${step.status === 'completed' ? '✓' : (step.status === 'inProgress' || step.status === 'in_progress') ? '›' : '·'} ${step.step}`).join('\n'));
   } else if (item.type === 'imageView') {
     if (!images.length) add('', item.path);
   } else if (item.type === 'imageGeneration') {
@@ -266,9 +294,9 @@ export function renderCompactionRecord(document,item){
  node.setAttribute('role','status');node.append(icon(document,'archive',{size:14}),el(document,'span','compaction-label'));
  updateCompactionRecord(node,item);return node;
 }
-export function renderActivityRecord(document,item,{artifacts=null,loadDetail=null}={}){
+export function renderActivityRecord(document,item,{artifacts=null,loadDetail=null,detail=null}={}){
  let content=activityDetail(item,artifacts,true);
- const expandable=content.expandable||!!loadDetail;
+ const expandable=content.expandable||!!loadDetail||!!detail;
  const node=el(document,expandable?'details':'div','step agent-tool-record');
  const summary=el(document,expandable?'summary':'div','step-summary');
  function drawSummary(){
@@ -288,24 +316,9 @@ export function renderActivityRecord(document,item,{artifacts=null,loadDetail=nu
   }
   summary.append(status);
  }
- node.append(summary);drawSummary();
- if(!expandable)return node;
- let loading=false;
- node.addEventListener('toggle',async()=>{
-  if(!node.open||loading||node.childElementCount>1)return;
+ // Whatever the record already carries is drawn first, so opening it never waits for a read.
+ function fillBody(){
   const body=el(document,'div','step-detail');
-  if(loadDetail){
-   loading=true;body.textContent='正在读取工具详情…';node.append(body);
-   try{
-    item=await loadDetail();content=activityDetail(item,artifacts,true);
-    drawSummary();body.replaceChildren();loadDetail=null;
-   }catch(error){
-    body.textContent=error.message||'工具详情读取失败';
-    const retry=el(document,'button','btn ghost small','重试');retry.type='button';
-    retry.addEventListener('click',()=>{body.remove();node.dispatchEvent(new Event('toggle'));});
-    body.append(retry);return;
-   }finally{loading=false;}
-  }
   if(content.images.length)body.append(artifacts.strip(content.images));
   if(content.diff)updateFileDetail(node,item.changes[0]);
   if(item.type==='commandExecution'){
@@ -316,7 +329,41 @@ export function renderActivityRecord(document,item,{artifacts=null,loadDetail=nu
    else body.append(el(document,'pre','',content.text));
   }
   if(item.detailNote)body.append(el(document,'p','fine',item.detailNote));
-  if(body.childElementCount)node.append(body);
+  return body;
+ }
+ function mountBody(){
+  const body=fillBody(),previous=node.querySelector('.step-detail');
+  if(previous){if(body.childElementCount)previous.replaceWith(body);else previous.remove();}
+  else if(body.childElementCount)node.append(body);
+  return body;
+ }
+ node.append(summary);drawSummary();
+ if(!expandable)return node;
+ let loading=false;
+ // A resolved detail is mounted at once, so an expanded record keeps its content across re-renders.
+ if(detail){item=detail;content=activityDetail(item,artifacts,true);drawSummary();mountBody();if(loadDetail)void load(true);return node;}
+ async function load(quiet=false){
+  loading=true;
+  const pending=el(document,'p','fine','正在读取工具详情…');
+  if(!quiet)(node.querySelector('.step-detail')||node).append(pending);
+  try{
+   const next=await loadDetail();
+   pending.remove();
+   item=next;content=activityDetail(item,artifacts,true);loadDetail=null;
+   drawSummary();mountBody();
+  }catch(error){
+   // A failed read never discards what the record already showed.
+   const body=node.querySelector('.step-detail')||node;
+   const failure=el(document,'p','fine',error.message||'工具详情读取失败');
+   const retry=el(document,'button','btn ghost small','重试');retry.type='button';
+   retry.addEventListener('click',()=>{failure.remove();void load(quiet);});
+   failure.append(retry);body.append(failure);
+  }finally{loading=false;}
+ }
+ node.addEventListener('toggle',()=>{
+  if(!node.open||loading||node.childElementCount>1)return;
+  mountBody();
+  if(loadDetail)void load();
  });
  return node;
 }
@@ -568,7 +615,7 @@ function longTextView(document, { render, label = '正文', onCopy, scrollContro
 
 // ---------- View ----------
 
-export function mountConversation(host, { onLocalLink, getCwd = () => '', getThreadId = () => '', computerUseRecovery, onAnswerAsync, questionIgnores, onCopy, onFork, readTurnUsage, ensurePrices, costCurrency, getContext, artifacts = null, loadAgentThread, onOpenAgent, scrollController = null } = {}) {
+export function mountConversation(host, { onLocalLink, getCwd = () => '', getThreadId = () => '', computerUseRecovery, onAnswerAsync, questionIgnores, onCopy, onFork, readTurnUsage, ensurePrices, costCurrency, getContext, artifacts = null, loadAgentThread, onOpenAgent, getAgentNotices = null, scrollController = null } = {}) {
   const document = host.ownerDocument;
   const turns = new Map(); // turn id -> view
   const usageSource=readTurnUsage?createTurnUsageSource(readTurnUsage):null;
@@ -579,6 +626,8 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
   const galleryKey = Symbol('completed turn images');
   const longPositions = new Map(); // Reading position survives viewport-only unmounts.
   const asyncInputs = new Map(); // thread/item identity keeps unsubmitted drafts across history refreshes.
+  const noticeNodes = new Map(); // lifecycle record id -> node, so a repeated render keeps the same button
+  let noticeBox = null;
   let runningClocks = [];
   const scroller = host.closest?.('#conversation');
   const rail = scroller && document.getElementById?.('turn-timeline');
@@ -589,6 +638,9 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     },
   }) : null;
   const heights = new Map(), placeholders = new Map();
+  // Turns whose own disclosure state was changed by a click since the last render; they are rebuilt
+  // even when their content is the same object.
+  const touchedTurns = new Set();
   let answerHistory;
   let firstEdge=null,lastEdge=null;
   let lastList = [], virtualFrame = null, rendering = false;
@@ -781,6 +833,85 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const dsh=item.type==='mcpToolCall'&&/dsh/i.test(item.server||'')&&(item.arguments?.agent_id||dshToolResultAgentId(item.result));
     return dsh?{id:dsh,source:'dsh'}:null;
   }
+  const MAX_AGENT_NOTICES = 8;
+  let showAllNotices = false;
+  let receiptRuns = new Map();
+  // Native dispatch receipts place a monitor record in the conversation. A run that has no
+  // receipt (for instance a local bridge launch) still appears once below the transcript.
+  function agentNotices(list) {
+    const rows = getAgentNotices?.() || [];
+    const byAgent = new Map(), byItem = new Map(), placed = new Set(), turnKeys = new Map(), matched = new Map();
+    for (const row of rows) {
+      if (!byAgent.has(row.agentId)) byAgent.set(row.agentId, []);
+      byAgent.get(row.agentId).push(row);
+    }
+    for (const turn of byAgent.size ? list : []) {
+      const entries = [];
+      for (const item of turn.items || []) {
+        const event = dshLifecycleEvent(item);
+        const runs = event && byAgent.get(event.id);
+        if (!runs) continue;
+        let run = runs.find(r => r.id === receiptRuns.get(item.id));
+        if (event.generationId) run = runs.find(r => r.runId === event.generationId);
+        else if (event.taskTurn) run = runs.find(r => r.taskTurn === event.taskTurn);
+        else if (!run && item.tool === 'dsh_start') run = runs.find(r => r.taskTurn === 1);
+        else if (!run && event.kind === 'started') {
+          const task = item.arguments?.task || item.arguments?.message || item.arguments?.prompt;
+          const matching = typeof task === 'string' ? runs.filter(r => r.task && task.startsWith(r.task)) : [];
+          if (matching.length === 1) run = matching[0];
+          if (!run && !matching.length && !event.generationId) {
+            const active = runs.filter(r => r.kind === 'started' && r.runId?.startsWith('observed:'));
+            if (active.length === 1) run = active[0];
+          }
+        } else if (!run) {
+          const at = item._completedAtMs || item._startedAtMs;
+          if (at) run = runs.find(r => r.kind === event.kind && Date.parse(r.endedAt) <= at &&
+            !runs.some(next => next.taskTurn > r.taskTurn && Date.parse(next.startedAt) <= at));
+        }
+        if (!run && runs.length === 1 && runs[0].kind === event.kind && !event.generationId && !event.taskTurn) run = runs[0];
+        if (!run) continue;
+        matched.set(item.id,run.id);
+        byItem.set(item.id, placed.has(run.id) ? null : run);
+        entries.push([item.id,run.id,run.name,run.label,run.task]);
+        placed.add(run.id);
+      }
+      if (entries.length) turnKeys.set(turn.id,JSON.stringify(entries));
+    }
+    receiptRuns = matched;
+    const pending = rows.filter(row => !placed.has(row.id));
+    const shown = showAllNotices ? pending : pending.slice(0,MAX_AGENT_NOTICES);
+    return { byItem, turnKeys, rows:shown, hidden:pending.length-shown.length };
+  }
+  function noticeButton(row) {
+    let node = noticeNodes.get(row.id);
+    if (!node) {
+      node = el(document, 'button', 'agent-lifecycle-event'); node.type = 'button'; node.dataset.itemId = row.id;
+      node.append(createAgentAvatar(document,row.agentId),el(document,'strong'),el(document,'span'),icon(document,'right',{ size:14 }));
+      node.addEventListener('click', () => onOpenAgent?.(row.agentId,row.source,row.taskTurn));
+      noticeNodes.set(row.id,node);
+    }
+    setText(node.children[1],row.name);
+    setText(node.children[2],row.taskTurn ? `第 ${row.taskTurn} 轮 · ${row.label}` : row.label);
+    if (row.task && node.title !== row.task) node.title = row.task;
+    return node;
+  }
+  function updateAgentNotices({rows,hidden,byItem},nodes) {
+    const keep = new Set(rows.map(row => row.id));
+    for (const row of byItem.values()) if (row) keep.add(row.id);
+    for (const id of noticeNodes.keys()) if (!keep.has(id)) noticeNodes.delete(id);
+    if (!rows.length) return;
+    if (!noticeBox) { noticeBox = el(document,'div','agent-lifecycle-notices'); noticeBox.setAttribute('role','status'); }
+    const children = rows.map(noticeButton);
+    if (hidden) {
+      const more = el(document,'button','subtle agent-lifecycle-more',`显示其余 ${hidden} 轮子代理任务`);
+      more.type = 'button';
+      more.addEventListener('click', () => { showAllNotices=true; render(lastList,{follow:false}); });
+      children.push(more);
+    }
+    reconcile(noticeBox,children);
+    nodes.push(noticeBox);
+  }
+
   function rowView(item, expandable) {
     const node = el(document, expandable?'details':'div', 'step');
     node.dataset.itemId = item.id;
@@ -868,19 +999,74 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     // The DOM node owns its open state after the first render. `toggle` is queued, so a render that runs
     // between the click and that event must never re-apply an older choice (that undid a collapse whenever
     // the shorter content clamped the scroll position and re-rendered). The click records the intent first.
-    const view = { key, node, summary, label, latest, list, rows: new Map(), notes: new Map(), batches:new Map(), applied: false };
+    const view = { key, node, summary, label, latest, list, rows: new Map(), notes: new Map(), batches:new Map(), applied: false, items: [], mounted: false, intent: false };
     summary.addEventListener('click', event => {
       if (event.defaultPrevented) return;
       scrollController?.pause(summary);
-      userOpen.set(key, !node.open);
+      // The reader's choice is applied before the browser's queued toggle, so an opening group already
+      // has its rows and a closing one has released them.
+      const opening = !(view.intent || node.open);
+      userOpen.set(key, opening);
+      view.intent = opening;
+      if (opening) mountRows(view); else releaseAfterCollapse(view);
     });
     node.addEventListener('toggle', () => {
       userOpen.set(key, node.open);
-      if (node.open) for (const row of view.rows.values()) renderRowDetail(row);
+      view.intent = node.open;
+      if (node.open) mountRows(view); else releaseAfterCollapse(view);
     });
     return view;
   }
+  // Tool rows exist only while their group is open. Opening mounts them from the last recorded
+  // items; closing releases them, so a collapsed history group keeps no off-screen nodes at all.
+  function mountRows(view) {
+    clearTimeout(view.releaseTimer); view.releaseTimer = null;
+    if (!view.mounted) { view.mounted = true; syncRows(view); return; }
+    for (const row of view.rows.values()) renderRowDetail(row);
+  }
+  function releaseAfterCollapse(view) {
+    if (!view.mounted || view.releaseTimer) return;
+    const duration = document.defaultView?.getComputedStyle?.(view.node).getPropertyValue('--disclosure-duration').trim() || '';
+    const delay = parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000);
+    if (!(delay > 0)) { releaseRows(view); return; }
+    // Keep the intrinsic end height until the native details-content transition has painted.
+    view.releaseTimer = setTimeout(() => {
+      view.releaseTimer = null;
+      if (!view.node.open && !view.intent) releaseRows(view);
+    }, delay + 40);
+  }
+  function releaseRows(view) {
+    if (!view.mounted) return;
+    // Focus inside a released row would be dropped with it; the group summary is the control that owns it.
+    if (view.list.contains(document.activeElement)) view.summary.focus({ preventScroll: true });
+    for (const row of view.rows.values()) row.images?.release?.();
+    view.rows.clear(); view.notes.clear(); view.batches.clear();
+    view.list.replaceChildren();
+    view.mounted = false;
+  }
   function updateProcess(view, items, { running, first }) {
+    // The last state is always recorded, so an opening group shows exactly what its summary counted.
+    view.items = items; view.running = running;
+    const info=items.length?describeItem(items.at(-1)):null;
+    updateOperationSummary(view.summary,`${items.length} 项操作${running?' · 运行中':''}`,
+      running&&info?`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`:'');
+    const runningFlag=String(running);
+    if (view.node.dataset.running !== runningFlag) view.node.dataset.running = runningFlag;
+    view.node.classList.toggle('first', first);
+    view.node.classList.toggle('empty', !items.length);
+    // Every operation group starts collapsed, including while running. A recreated group (after virtual
+    // scrolling) restores the user's last choice; an existing group is never re-opened or closed by a render.
+    if (!view.applied) {
+      view.applied = true;
+      const wanted = userOpen.has(view.key) ? userOpen.get(view.key) : false;
+      if (view.node.open !== wanted) view.node.open = wanted;
+    }
+    if (!view.node.open && !view.intent) { if (!view.releaseTimer) releaseRows(view); return; }
+    view.mounted = true;
+    syncRows(view);
+  }
+  function syncRows(view) {
+    const items = view.items;
     const nodes = [], ids = new Set(), batchIds=new Set();
     let restoreFocus;
     function record(item) {
@@ -891,7 +1077,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         updateMessage(note, item); return note.node;
       } else {
         let row = view.rows.get(item.id);
-        const content=row?.item===item?row.content:activityDetail(item,artifacts);
+        const content=activityDetail(item,artifacts);
         const agent=agentTarget(item);
         const agentFocused=row?.entry?.lastElementChild===document.activeElement;
         if (row?.expandable!==content.expandable) {
@@ -900,8 +1086,9 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
           row=rowView(item,content.expandable);view.rows.set(item.id,row);
           if(hadFocus)restoreFocus=content.expandable?row.summary:view.summary;
         }
-        row.content=content;row.agent=agent;
-        updateRow(row, item, Date.now(), running);
+        row.content=content;
+        row.agent=agent;
+        updateRow(row, item, Date.now(), view.running);
         if(!agent){
           if(agentFocused)restoreFocus=content.expandable?row.summary:view.summary;
           return row.node;
@@ -925,7 +1112,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         batch=createFileBatch(document);view.batches.set(item.id,batch);
         const head=batch.children[0];head.addEventListener('click',()=>scrollController?.pause(head));
       }
-      updateOperationBatch(batch,item,label,getCwd(),running);
+      updateOperationBatch(batch,item,label,getCwd(),view.running);
       reconcile(batch.children[1],rows);nodes.push(batch);
     }
     for(const id of view.batches.keys())if(!batchIds.has(id))view.batches.delete(id);
@@ -933,19 +1120,6 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     for (const id of view.notes.keys()) if (!ids.has(id)) view.notes.delete(id);
     reconcile(view.list, nodes);
     restoreFocus?.focus({preventScroll:true});
-    const info=items.length?describeItem(items.at(-1)):null;
-    updateOperationSummary(view.summary,`${items.length} 项操作${running?' · 运行中':''}`,
-      running&&info?`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`:'');
-    view.node.dataset.running = String(running);
-    view.node.classList.toggle('first', first);
-    view.node.classList.toggle('empty', !items.length);
-    // Every operation group starts collapsed, including while running. A recreated group (after virtual
-    // scrolling) restores the user's last choice; an existing group is never re-opened or closed by a render.
-    if (!view.applied) {
-      view.applied = true;
-      const wanted = userOpen.has(view.key) ? userOpen.get(view.key) : false;
-      if (view.node.open !== wanted) view.node.open = wanted;
-    }
   }
 
   function filesView(turnId) {
@@ -1022,14 +1196,14 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const closeWork = el(document, 'button', 'turn-work-close', '收起本轮过程');
     closeWork.type = 'button'; closeWork.append(icon(document, 'up', {size: 14}));
     work.append(closeWork);
-    summary.addEventListener('click', () => {workChoices.set(id,!work.open);scrollController?.pause(summary);});
+    summary.addEventListener('click', () => {workChoices.set(id,!work.open);touchedTurns.add(id);scrollController?.pause(summary);});
     closeWork.addEventListener('click', () => {
       scrollController?.pause(summary);
-      workChoices.set(id,false);work.open = false;
+      workChoices.set(id,false);work.open = false;touchedTurns.add(id);
       summary.focus({preventScroll: true});
       if(!scrollController)summary.scrollIntoView({block: 'nearest'});
     });
-    const view = { node, footer, work, workLabel, workBody, segments: new Map(), messages: new Map(), compactions: new Map(), events: new Map(), agentReplies: new Map(), files: null, images: new Map() };
+    const view = { node, footer, work, workLabel, workBody, segments: new Map(), messages: new Map(), compactions: new Map(), events: new Map(), files: null, images: new Map() };
     work.addEventListener('toggle', () => {
       const finalMessage = view.messages.get(view.finalAnswerId);
       if (finalMessage) showMessageImages(finalMessage, work.open);
@@ -1037,29 +1211,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     return view;
   }
 
-  function replyNode(view, item, {agentId, name, source, text, cwd = ''}) {
-    const key = JSON.stringify([item.id, agentId]);
-    let reply = view.agentReplies.get(key);
-    if (!reply) {
-      const node = el(document, 'article', 'agent-reply');
-      node.dataset.itemId = 'reply:' + key;
-      const sender = el(document, 'button', 'agent-reply-author');
-      sender.type = 'button';
-      sender.addEventListener('click', () => onOpenAgent?.(agentId, source));
-      const body = el(document, 'div', 'message-text markdown-body');
-      node.append(sender, body);
-      reply = {node, sender, body}; view.agentReplies.set(key, reply);
-    }
-    setText(reply.sender, name + ' 的回答');
-    if (text !== reply.text || cwd !== reply.cwd) {
-      const threadId = source === 'native' ? agentId : getThreadId();
-      reply.body.replaceChildren(renderMarkdown(document, text, {cwd, complete: true, onCopy,
-        onLocalLink: onLocalLink && ((ref, node) => onLocalLink(ref, node, threadId))}));
-      reply.text = text; reply.cwd = cwd;
-    }
-    return reply.node;
-  }
-  function releaseSegment(view){for(const row of view.rows.values())row.images?.release?.();}
+  function releaseSegment(view){clearTimeout(view.releaseTimer);for(const row of view.rows.values())row.images?.release?.();}
   function releaseMessage(message) {
     message.asyncInput?.pause();
     message.media?.release?.();
@@ -1097,20 +1249,34 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     if (rendering) return;
     rendering = true;
     try {
+    const previous = new Map(lastList.map(turn => [turn.id, turn]));
     const prepended = lastList.length && lastList[0].id !== list[0]?.id && list.some(turn => turn.id === lastList[0].id);
+    const sameOrder = !prepended && list.length === lastList.length && list.every((turn, index) => lastList[index]?.id === turn.id);
+    // Streaming and tool updates change one turn. Everything else keeps its DOM and its measured
+    // height, so no full-table geometry pass and no observer-driven scroll fix-up is needed.
+    const changed = new Set();
+    if (sameOrder) for (const turn of list) { const before = previous.get(turn.id); if (!before || !sameTurnContent(before, turn)) changed.add(turn.id); }
+    for (const id of touchedTurns) changed.add(id);
+    touchedTurns.clear();
+    const notices = agentNotices(list);
+    for (const [id, view] of turns) if (view.noticeKey !== notices.turnKeys.get(id)) changed.add(id);
+    const measureAll = jumpIndex !== null || revealTurnId !== null || !sameOrder;
     lastList = list;
-    if (jumpIndex === null) scrollSnapshot ??= scrollController?.capture();
+    if (jumpIndex === null && (measureAll || viewportOnly || changed.size && scrollController?.following === false)) scrollSnapshot ??= scrollController?.capture();
     const scrollerTop = scroller?.getBoundingClientRect().top || 0;
-    const atBottom = scroller && scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight < 2;
+    const atBottom = !scrollController && scroller && scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight < 2;
+    // Without a scroll controller the transcript anchors itself, so its geometry is still read.
+    const needsAnchor = measureAll || !!scrollSnapshot || !scrollController;
     // Prefer the visible message; earlier siblings within its turn may change height.
-    const anchorItem = !scrollController && scroller && [...host.querySelectorAll('[data-item-id]')].find(node => {
+    const anchorItem = needsAnchor && !scrollController && scroller && [...host.querySelectorAll('[data-item-id]')].find(node => {
       const rect=node.getBoundingClientRect();return rect.height>0&&rect.bottom>scrollerTop&&rect.top<scrollerTop+scroller.clientHeight;
     });
-    const anchor = scrollSnapshot?.node?.closest?.('[data-turn-id],[data-virtual-turn-id]') || anchorItem?.closest?.('[data-turn-id]') || (scroller && [...host.children].find(node => node.getBoundingClientRect().bottom > scrollerTop));
+    const anchor = needsAnchor ? (scrollSnapshot?.node?.closest?.('[data-turn-id],[data-virtual-turn-id]') || anchorItem?.closest?.('[data-turn-id]') || (scroller && [...host.children].find(node => node.getBoundingClientRect().bottom > scrollerTop))) : null;
     const anchorId = anchor?.dataset.turnId || anchor?.dataset.virtualTurnId;
     const anchorOffset = anchor ? anchor.getBoundingClientRect().top-scrollerTop : 0;
     const itemOffset = anchorItem ? anchorItem.getBoundingClientRect().top-scrollerTop : 0;
     for (const [id, view] of turns) {
+      if (!measureAll && !changed.has(id) && heights.has(id)) continue;
       const height = view.node.getBoundingClientRect?.().height;
       if (height > 0) heights.set(id, height);
     }
@@ -1123,10 +1289,12 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const layout = scroller ? historyViewport(list, heights, viewportTop, scroller.clientHeight) : null;
     let firstVisible=-1,lastVisible=-1;
     const keep = new Set(); const nodes = []; runningClocks = [];
+    const visibleIds = new Set();
     if(!viewportOnly || !answerHistory)answerHistory=asyncAnswerHistory(list,getThreadId());
     const {answered, echoes} = answerHistory;
+    const touchesAnswers = turn => (echoes.size || answered.size) ? (turn.items?.some(item => echoes.has(item.id) || answered.has(item.id)) ?? false) : false;
     for (const [index, turn] of list.entries()) {
-      if(layout?.[index].visible){if(firstVisible<0)firstVisible=index;lastVisible=index;}
+      if(layout?.[index].visible){if(firstVisible<0)firstVisible=index;lastVisible=index;visibleIds.add(turn.id);}
       const focused = turns.get(turn.id)?.node.contains(document.activeElement);
       if (layout && !layout[index].visible && !focused && turn.id !== anchorId && turn.id !== revealTurnId) {
         let spacer = placeholders.get(turn.id);
@@ -1137,10 +1305,25 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       }
       keep.add(turn.id);
       let view = turns.get(turn.id);
-      if(viewportOnly && view?.turn===turn && turn.finished){nodes.push(view.node);continue;}
+      if(viewportOnly && view?.turn===turn && turn.finished && !changed.has(turn.id)){nodes.push(view.node);continue;}
       if (!view) { view = turnView(turn.id); turns.set(turn.id, view); }
+      // A finished turn whose content is untouched keeps its DOM, its clocks and its measured height.
+      // The turn diff is stored on the ledger object itself, so its recorded value is compared too;
+      // the recorded item shape catches an in-place edit of an item the reader is looking at.
+      if (turn.finished && view.turn && !measureAll && !changed.has(turn.id) && view.metaDiff === (turn.meta?.diff ?? null) && !touchesAnswers(turn)
+          && view.itemShape?.length === turn.items?.length
+          && (turn.items?.every((item, index) => { const shape = view.itemShape[index]; return shape[0] === item.changes && shape[1] === item.status && shape[2] === item._complete; }) ?? false)) {
+        view.turn = turn;
+        if (view.clocks) runningClocks.push(...view.clocks);
+        nodes.push(view.node); continue;
+      }
       view.turn = turn;
+      view.noticeKey = notices.turnKeys.get(turn.id);
+      view.metaDiff = turn.meta?.diff ?? null;
+      view.itemShape = turn.items?.map(item => [item.changes, item.status, item._complete]) ?? [];
+      changed.add(turn.id);
       view.node.dataset.state = turn.status;
+      const clocks = view.clocks = [];
       const children = []; const segmentKeys = new Set(); const messageIds = new Set();
       const chronological=turn.items||turn.segments.flatMap(segment=>[segment.user,...segment.process,...segment.answers].filter(Boolean));
       const steerIds=new Set(turn.segments.filter(segment=>segment.steer&&segment.user).map(segment=>segment.user.id));
@@ -1157,20 +1340,18 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         if(!process){process=processView(key);view.segments.set(key,process);}
         const running=tail&&!turn.finished&&items.some(item=>itemState(item)==='running');
         updateProcess(process,items,{running,first:false});children.push(process.node);
-        if(running&&items.some(item=>item.type==='reasoning'&&itemState(item)==='running'&&Number.isFinite(item._startedAtMs)))runningClocks.push({process,items});
+        if(running&&items.some(item=>item.type==='reasoning'&&itemState(item)==='running'&&Number.isFinite(item._startedAtMs)))clocks.push({process,items});
       };
-      const lifecycleSeen=new Set(), latestReply = new Map(), agentNames = new Map();
+      const lifecycleSeen=new Set(), agentNames = new Map();
       const batch = turnAgentBatch(chronological);
       const batchOpen = agentExpanded.get(turn.id) ?? (!turn.finished && batch?.running);
       let batchShown = false;
-      function showReply(item, reply) {
-        const key = reply.source + ':' + reply.agentId;
-        if (!reply.text || latestReply.get(key) === reply.text) return;
-        latestReply.set(key, reply.text);
-        flushOperations(false);
-        children.push(replyNode(view, item, reply));
-      }
       for(const item of chronological){
+        if(notices.byItem.has(item.id)){
+          const row=notices.byItem.get(item.id);
+          if(row){flushOperations(false);children.push(noticeButton(row));}
+          continue;
+        }
         if(batch?.items.has(item)){
           if(!batchShown){
             flushOperations(false);batchShown=true;
@@ -1181,6 +1362,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
               summary.addEventListener('click',()=>{
                 scrollController?.pause(summary);
                 agentExpanded.set(turn.id,summary.getAttribute('aria-expanded')!=='true');
+                touchedTurns.add(turn.id);
                 render(lastList,{follow:false});
               });
               view.agentBatch={summary,title,detail};
@@ -1204,7 +1386,6 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
             :dshEvent.name===agentId.slice(0,12)&&knownName?knownName:dshEvent.name;
           agentNames.set(source + ':' + agentId, name);
           if(kind==='started'){
-            latestReply.delete(source + ':' + agentId);
             for(const key of lifecycleSeen)if(key.startsWith(`${source}:${agentId}:`)&&!key.endsWith(':started'))lifecycleSeen.delete(key);
           }
           if(!lifecycleSeen.has(identity)||kind==='started'){
@@ -1213,22 +1394,6 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
             if(!event){event=el(document,'button','agent-lifecycle-event');event.type='button';event.dataset.itemId=item.id;event.addEventListener('click',()=>onOpenAgent?.(agentId,source));view.events.set(item.id,event);}
             event.replaceChildren(createAgentAvatar(document,agentId),el(document,'strong','',name),el(document,'span','',nativeEvent?({started:'已启动',completed:'已完成',interrupted:'已中断'})[item.kind]:dshEvent.label),icon(document,'right',{size:14}));
             children.push(event);
-          }
-          if(dshEvent?.kind==='completed'){
-            const result=dshStatusSnapshot(item.result);
-            if(result.available && (!result.agent_id || result.agent_id === agentId)) showReply(item,{source,agentId,name,text:result.answer,cwd:result.cwd});
-          }
-          continue;
-        }
-        if(item.type==='collabAgentToolCall'){
-          operations.push(item);
-          for(const agentId of item.receiverThreadIds || []){
-            if(typeof agentId!=='string'||!agentId)continue;
-            if(item.tool==='followupTask' && item.status==='completed'){latestReply.delete('native:'+agentId);continue;}
-            const report = item.agentsStates?.[agentId];
-            if(report?.status === 'completed' && typeof report.message === 'string'){
-              showReply(item,{source:'native',agentId,name:agentNames.get('native:'+agentId)||agentId.slice(0,12),text:report.message});
-            }
           }
           continue;
         }
@@ -1280,7 +1445,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       setText(view.footer, footer);
       view.footer.classList.toggle('turn-working', working);
       view.footer.dataset.running = String(working);
-      if (working) runningClocks.push({ footer: view.footer, turn });
+      if (working) clocks.push({ footer: view.footer, turn });
       view.footer.dataset.kind = turn.status;
       if (turn.finished) {
         // Keep the prompt and final answer outside; completed intermediate work is one disclosure
@@ -1311,8 +1476,10 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         reconcile(view.node, children);
       }
       nodes.push(view.node);
+      runningClocks.push(...clocks);
     }
     for (const [id, view] of turns) if (!keep.has(id)) { releaseTurn(view); turns.delete(id); }
+    updateAgentNotices(notices, nodes);
     const focused = document.activeElement; const keepFocus = focused && host.contains(focused);
     reconcile(host, nodes);
     firstEdge=firstVisible>0?nodes[firstVisible]:null;
@@ -1320,7 +1487,11 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     if (keepFocus && host.contains(focused) && document.activeElement !== focused) focused.focus?.({ preventScroll: true });
     const ids=new Set(list.map(turn=>turn.id));
     for(const id of placeholders.keys())if(!ids.has(id)){placeholders.delete(id);heights.delete(id);}
-    for(const [id,view] of turns){const size=view.node.getBoundingClientRect?.().height;if(size>0)heights.set(id,size);}
+    // Only what this pass rebuilt, plus what the reader can actually see, is measured again.
+    for(const [id,view] of turns){
+      if(!measureAll&&!changed.has(id)&&!visibleIds.has(id))continue;
+      const size=view.node.getBoundingClientRect?.().height;if(size>0)heights.set(id,size);
+    }
     if (jumpIndex !== null) {
       const target = turns.get(revealTurnId).node;
       scroller.scrollTop += target.getBoundingClientRect().top - scrollerTop - 8;
@@ -1375,7 +1546,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const info=describeItem(items.at(-1),now);
     updateOperationSummary(process.summary,process.label.dataset.caption,`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`);
   } }
-  function clear() { timeline?.clear();usageSource?.clear();longPositions.clear(); lastList=[];heights.clear();placeholders.clear(); for(const view of turns.values())releaseTurn(view);turns.clear(); longPositions.clear(); userOpen.clear(); agentExpanded.clear(); workChoices.clear(); fileState.clear(); runningClocks = []; host.replaceChildren(); artifacts?.clear(); }
+  function clear() { timeline?.clear();usageSource?.clear();longPositions.clear(); lastList=[];heights.clear();placeholders.clear();touchedTurns.clear(); for(const view of turns.values())releaseTurn(view);turns.clear(); longPositions.clear(); userOpen.clear(); agentExpanded.clear(); workChoices.clear(); fileState.clear(); noticeNodes.clear(); receiptRuns.clear(); noticeBox=null; showAllNotices=false; runningClocks = []; host.replaceChildren(); artifacts?.clear(); }
   function revealItem(itemId) {
     const turn = lastList.find(row => row.items?.some(item => item.id === itemId));
     if (!turn) return null;

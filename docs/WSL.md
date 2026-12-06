@@ -57,7 +57,7 @@ Android/网页远控不能更改宿主的 WSL 选择；它们连接的是桌面�
 
 ## DSH 环境选择
 
-在连接设置中显式选择 DSH 所在环境。检测与生成计划不会修改 Codex 配置；点击确认连接后才创建本应用专属状态、专属 DSH profile，并通过带版本检查的 RPC 添加单个 MCP 条目。现有 MCP 配置一律保留，不自动替换。不能把保存注册当作连接成功，界面以实际 MCP 状态为准。
+桌面端首次为 WSL 配置 DSH 时，优先使用所选发行版和用户的原生 DSH，其次选择可通过 interop 运行的 Windows DSH。码舱通过带版本检查的 RPC 在用户层添加单个 MCP 条目。已有注册沿用原来的环境。在连接设置中可选择环境检查实际 MCP 连接，或为手动指定的安装位置生成连接计划。
 
 - **Windows DSH**：通过 WSL interop 和 stdio 连接，Windows 凭据留在 Windows，未开放网络监听或更改防火墙。只支持可往返映射为 Windows 盘符的项目；Linux `/home` 项目拒绝。工具执行环境及结果路径为 Windows。可通过认证本地完成队列唤醒码舱持有的同一父会话，失败仍可 `dsh_wait` 取回。
 - **WSL 原生 DSH**：使用所选发行版默认用户的 Linux Node/DSH、供应商配置与凭据，支持 Linux 工作目录。不会导入 Windows 密钥。供应商来源或默认模型不明确时须先在 Linux 环境配置，不会擅自选择供应商。使用独立 `codecang-wsl` profile，不覆盖原 profile；支持同样的本地完成队列回调，`dsh_wait` 作为手动恢复方式。

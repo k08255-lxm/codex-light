@@ -1,17 +1,18 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {pendingForScope,sendAvailability,SessionDefaultsBridge} from '../public/submissions.js';
+import {threadEngine} from '../public/state.js';
 const app=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
 function functionSource(name,nextName){const start=app.indexOf(`function ${name}(`),end=app.indexOf(`function ${nextName}(`,start);assert.ok(start>=0&&end>start,`${name} function boundary`);return app.slice(start,end);}
 
 test('official account usage stays account-scoped and context usage replaces rather than sums',async()=>{const account=await readFile(new URL('../public/ui/account-view.js',import.meta.url),'utf8');assert.match(account,/rpc\('account\/usage\/read', \{\}\)/);assert.doesNotMatch(account,/statistics\/query/);assert.match(app,/cacheContext\(snapshot,'live'\)/,'official token usage updates replace the per-thread context snapshot');assert.doesNotMatch(app,/contexts\.get\([^)]*\)\s*\+|totalTokens\s*\+=/,'usage notifications are never summed');});
 test('unrelated unknown operations leave chat available',()=>{
- const state={thread:{id:'current'},connected:true,serverInstance:'a'.repeat(32),sending:false,loadingThread:false,busy:false,uploadingImages:false,cwd:'/project'};
+ const state={thread:{id:'current'},engineChoice:'codex',dshMain:{available:true},connected:true,serverInstance:'a'.repeat(32),sending:false,loadingThread:false,busy:false,uploadingImages:false,cwd:'/project'};
  const pendingMutations={storageError:null};let records=[];const nodes=new Map();const $=id=>{if(!nodes.has(id))nodes.set(id,{value:'draft'});return nodes.get(id);};
  const scopedPending=(scope,options)=>pendingForScope(records,scope,options);
  const sessionDefaults=new SessionDefaultsBridge(async()=>({}));
  const availability=new Function('state','pendingMutations','chatPendingRecords','sendAvailability','hasDraft',
-  'draftModelChoice','modelCatalogLoading','sessionDefaults',`${functionSource('currentSendAvailability','updateControls')};return currentSendAvailability;`)(
+  'draftModelChoice','modelCatalogLoading','sessionDefaults','threadEngine',`${functionSource('currentEngine','engineForId')}\n${functionSource('currentSendAvailability','updateControls')};return currentSendAvailability;`)(
   state,pendingMutations,()=>scopedPending('chat',{threadId:state.thread?.id}),sendAvailability,()=>!!$('prompt').value.trim(),
-  {model:'',effort:'high'},false,sessionDefaults);
+  {model:'',effort:'high'},false,sessionDefaults,threadEngine);
  for(const method of ['runtime/upgrade','git/apply','plugin/apply','config/apply','account/start','remoteControl/enable','turn/interrupt','thread/name/set','thread/archive','thread/fork']){
   records=[{method,threadId:'current',status:'unknown'}];assert.equal(availability().disabled,false,method);
  }
@@ -21,6 +22,9 @@ test('unrelated unknown operations leave chat available',()=>{
  for(const method of ['turn/start','review/start']){records=[{method,threadId:'current',status:'unknown'}];assert.equal(availability().disabled,true,method);}
  records=[{method:'thread/start',threadId:null,status:'unknown'}];assert.equal(availability().disabled,false,'existing conversation');state.thread=null;assert.equal(availability().disabled,true,'unassigned new conversation');
  records=[{method:'terminal/open',threadId:null,status:'unknown'}];assert.equal(availability().disabled,false,'terminal unknown does not lock new chat');
+ state.connected=false;assert.equal(availability().disabled,true,'a Codex draft requires the Codex connection');
+ state.engineChoice='dsh';assert.equal(availability().disabled,false,'an available DSH engine can still accept a new draft');
+ state.dshMain={available:false,reason:'DSH 未就绪'};assert.equal(availability().reason,'DSH 未就绪');
 });
 test('plugin actions keep durable unknown results in the plugin scope without manual acknowledgement',async()=>{
  assert.match(app,/api:pluginApi/);assert.match(app,/\['plugin\/apply','config\/apply'\]\.includes\(method\) && !\['succeeded','not-executed'\]\.includes/);

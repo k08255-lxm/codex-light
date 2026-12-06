@@ -29,9 +29,14 @@ export function mountStorageView(host,{api,confirm=message=>confirmApp(host.owne
   const header=el(d,'div','storage-card-heading'), title=el(d,'h2','card-title',labels[id]);
   const glyph=icon(d,glyphs[id],{size:16});
   title.insertBefore(glyph,title.firstChild);
-  const button=el(d,'button','btn danger','清理');button.type='button';
-  button.disabled=cleanupAvailable===false || !(id==='install'?category.deleteFileCount:category.fileCount);
-  button.onclick=()=>prepare(id);header.append(title,button);
+  // An environment that cannot delete anything must not offer a destructive-looking action.
+  if(cleanupAvailable===false){
+   header.append(title,el(d,'span','fine storage-cleanup-note','暂不支持清理'));
+  }else{
+   const button=el(d,'button','btn danger','清理');button.type='button';
+   button.disabled=!(id==='install'?category.deleteFileCount:category.fileCount);
+   button.onclick=()=>prepare(id);header.append(title,button);
+  }
   const facts=el(d,'dl','card-facts');
   for(const [label,bytes] of [['已识别',category.bytes],['可处理',category.cleanableBytes],['暂不处理',category.protectedBytes]]){
    const metric=el(d,'div');metric.append(el(d,'dt','',label),el(d,'dd','',storageBytes(bytes)));facts.append(metric);
@@ -69,7 +74,7 @@ export function mountStorageView(host,{api,confirm=message=>confirmApp(host.owne
    const r=await api('/api/storage/scan',{});
    rows.replaceChildren(...r.categories.map(category=>categoryCard(category,r.cleanupAvailable)));
    hasSnapshot=true;
-   say(r.cleanupAvailable===false?'此环境暂不支持清理。':'');
+   say(r.cleanupAvailable===false?'此环境暂不支持清理：以下仅为用量统计，不会删除任何文件。':'');
   }catch(e){if(!hasSnapshot)rows.replaceChildren();say('统计失败：'+e.message+'。可重新统计。');}
   finally{busy=false;rows.inert=false;message.classList.remove('loading-label');rows.removeAttribute('aria-busy');host.setAttribute('aria-busy','false');refresh.disabled=false;}
  }

@@ -139,7 +139,7 @@ try{
   await page.getByRole('heading',{name:'预估订阅总额'}).waitFor();
   await balance.locator('strong').filter({hasText:'$13.81'}).waitFor();
   assert.match(await balance.textContent(),/5 小时窗口.*已用 25%/);
-  const kpi=page.locator('.kpi').filter({has:page.locator('.kpi-label',{hasText:'Tokens'})});
+  const kpi=page.locator('.kpi').filter({has:page.locator('.kpi-label',{hasText:'实际消耗 Token'})});
   await kpi.locator('.kpi-value').filter({hasText:'3.2M'}).waitFor();
   assert.match(await kpi.getAttribute('title'),/3,213,418/);
   assert.match(await kpi.locator('.kpi-sub').textContent(),/13\.4k/);

@@ -2,7 +2,13 @@ import {createStatisticsRecovery} from './statistics-recovery.mjs';
 import {NativeStorageMaintenance} from './native-storage-maintenance.mjs';
 import {StorageOperationReservation} from './storage-operation-reservation.mjs';
 import {DshWakeup} from './dsh-wakeup.mjs';
-import {localDshUsage,priceDshUsage} from './dsh-usage.mjs';
+import {DshMain,dshStartChoice} from './dsh-main.mjs';
+import {DshMainRuntime} from './dsh-main-runtime.mjs';
+import {DshCodexDelegation} from './dsh-codex-delegation.mjs';
+import {localDshEvents,localDshTaskList,localDshRunSources,priceDshUsage,dshRootCost,readDshStatistics,withLocalDshDatabase} from './dsh-usage.mjs';
+import {ConversationMeter} from './conversation-meter.mjs';
+import {DshSessionStatistics,mergeDshStatistics} from './dsh-session-statistics.mjs';
+import {reviewDshApproval} from './dsh-approval-review.mjs';
 import {WslNativeDshBridge} from './dsh-wsl-native.mjs';
 import {WslWindowsDshBridge} from './dsh-wsl-windows.mjs';
 import {StorageMaintenance} from './storage-maintenance.mjs';
@@ -63,7 +69,8 @@ import {SshRelay} from './ssh-relay.mjs';
 import {GitService} from './git.mjs';
 import {TerminalService} from './terminal.mjs';
 import { RpcClient } from './rpc.mjs';
-import {validServerRequestId,findServerRequest} from './server-requests.mjs';
+import {validServerRequestId,findServerRequest,serverRequestThread} from './server-requests.mjs';
+import {dshReviewThreads} from './dsh-review-threads.mjs';
 import {ThreadSessions} from './thread-sessions.mjs';
 import {ThreadReads} from './thread-reads.mjs';
 import {MobileNotificationFeed} from './mobile-notification-feed.mjs';
@@ -77,7 +84,9 @@ import { OperationStore, MUTATING_METHODS } from './operations.mjs';
 import { UploadStore } from './uploads.mjs';
 import { DshReadService } from './dsh-read.mjs';
 import {DshConfigSourcesService} from './dsh-config-sources.mjs';
-import {DshConnectionService} from './dsh-connection.mjs';
+import {DshProviderManagement} from './dsh-provider-management.mjs';
+import {BundledDshBridge,DshConnectionService} from './dsh-connection.mjs';
+import {DshDefaultConnection} from './dsh-default-connection.mjs';
 import {PrReviewService} from './pr-review.mjs';
 import {SessionDefaultsService} from './session-defaults.mjs';
 import {SessionPermissions,validPermissionMode,validReasoningChoice} from './session-permissions.mjs';
@@ -97,6 +106,7 @@ const publicDir=fileURLToPath(new URL('../public/',import.meta.url));
 const trustedExternalHosts=(await readFile(path.join(publicDir,'trusted-external-hosts.txt'),'utf8')).trim().split(/\s+/).join(' ');
 const publicFiles={'/config-settings-panel.js':'config-settings-panel.js','/preferences.js':'preferences.js','/plugin-actions-panel.js':'plugin-actions-panel.js','/account-login-panel.js':'account-login-panel.js','/local-usage-panel.js':'local-usage-panel.js','/usage-statistics.js':'usage-statistics.js','/token-pricing.js':'token-pricing.js','/plugins.js':'plugins.js','/plugins.css':'plugins.css','/pr-review-panel.js':'pr-review-panel.js','/terminal.js':'terminal.js','/vendor/xterm.mjs':'vendor/xterm.mjs','/vendor/addon-fit.mjs':'vendor/addon-fit.mjs','/vendor/xterm.css':'vendor/xterm.css','/approval-schemas.js':'approval-schemas.js','/':'index.html','/index.html':'index.html','/app.js':'app.js','/styles.css':'styles.css','/style.css':'style.css','/store.js':'store.js','/dsh.js':'dsh.js','/dsh-live.js':'dsh-live.js','/runtime-panel.js':'runtime-panel.js','/markdown.js':'markdown.js','/submissions.js':'submissions.js','/attachments.js':'attachments.js','/account.js':'account.js','/reasoning.js':'reasoning.js','/remote.js':'remote.js','/icons.js':'icons.js','/state.js':'state.js','/icon.svg':'icon.svg'};
 publicFiles['/code-format.js']='code-format.js';
+publicFiles['/turn-file-cache.js']='turn-file-cache.js';
 publicFiles['/file-reference.js']='file-reference.js';
 publicFiles['/ui/select.css']='ui/select.css';publicFiles['/ui/select.js']='ui/select.js';
 publicFiles['/vendor/qrcode.js']='vendor/qrcode.js';publicFiles['/ui/pairing.js']='ui/pairing.js';publicFiles['/ui/back-navigation.js']='ui/back-navigation.js';publicFiles['/ui/auto-update.js']='ui/auto-update.js';publicFiles['/ui/welcome-greeting.js']='ui/welcome-greeting.js';
@@ -147,13 +157,13 @@ publicFiles['/ui/update-indicator.js']='ui/update-indicator.js';
 publicFiles['/ui/optimistic-messages.js']='ui/optimistic-messages.js';
 for(const file of ['about-view.js','about-view.css','notifications.js'])publicFiles['/ui/'+file]='ui/'+file;
 publicFiles['/ui/storage-view.js']='ui/storage-view.js';
-for(const file of ['providers-view.js','providers-view.css','provider-quota.js','provider-model-editor.js'])publicFiles['/ui/'+file]='ui/'+file;
+for(const file of ['providers-view.js','providers-view.css','provider-quota.js','provider-model-editor.js','dsh-providers.js','dsh-providers.css'])publicFiles['/ui/'+file]='ui/'+file;
 for(const file of ['stat-popover.js','session-speed.js','session-usage.js','usage-range.js','mobile-about.js','question-ignores.js','effort-slider.js','effort-effects.js'])publicFiles['/ui/'+file]='ui/'+file;
 publicFiles['/ui/panel-resize.js']='ui/panel-resize.js';publicFiles['/ui/panel-resize.css']='ui/panel-resize.css';publicFiles['/project-name-dialog.js']='project-name-dialog.js';
 for(const file of ['history-auto-load.js','format.js','chart.js','stats-view.js','account-view.js','live-changes.js','views.css','paste.js','artifacts.js','agents.js','access.js','lan-view.js','tunnel-view.js','access-pairing-view.js','viewport.js','approvals-view.js','composer.js','dsh-view.js','preferences-view.js','remote-view.js','slash-menu.js','dsh-config-view.js','dsh-connection-view.js'])publicFiles['/ui/'+file]='ui/'+file;
 for(const file of ['app-confirm-dialog.js','lan-confirm-dialog.js','history-viewport.js','engine-onboarding.js','engine-onboarding.css','activity-feed.js','activity-feed.css','projects.js','project-navigation.js','project-navigation.css'])publicFiles['/'+file]=file;
 async function body(req,limit=512*1024){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw new Error('请求太大');chunks.push(chunk);}try{return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw new Error('无效 JSON');}}
-export async function createServer({client,cwd='',command='codex',demo=false,port=0,reopen=false,desktop=false,desktopUpdateTransport='msi',onDesktopTheme,onDesktopKeepAwake,onDesktopPickFolder,onDesktopLaunchInstaller,desktopStateRoot,nativeStorage,storageMaintenance,storageRoot,projectStore,projectsRoot,openProjectFolder=openProjectDirectory,fileAttachmentRoot,token=randomBytes(32).toString('hex'),prReviewService,runtimeManager,appUpdateService,contextHistoryReader=readInlineHistoryContext,statisticsRoot,lanOptions,tunnelPreferenceStore,sshRelayService,dshConfigSourcesService,dshConnectionService,wslRuntimeService,wslSelectionStore:providedWslSelectionStore,engineNativeCandidate}={}){
+export async function createServer({client,cwd='',command='codex',demo=false,port=0,reopen=false,desktop=false,desktopUpdateTransport='msi',onDesktopTheme,onDesktopKeepAwake,onDesktopPickFolder,onDesktopLaunchInstaller,desktopStateRoot,nativeStorage,storageMaintenance,storageRoot,projectStore,projectsRoot,openProjectFolder=openProjectDirectory,fileAttachmentRoot,token=randomBytes(32).toString('hex'),prReviewService,runtimeManager,appUpdateService,contextHistoryReader=readInlineHistoryContext,statisticsRoot,lanOptions,tunnelPreferenceStore,sshRelayService,dshConfigSourcesService,dshSharedProvidersService,dshConnectionService,dshMainLauncher,reviewChildApproval,dshCallbackRoot,wslRuntimeService,wslSelectionStore:providedWslSelectionStore,engineNativeCandidate}={}){
  let runtimeSource='configured',wslCandidate=null,wslLaunch=null,runtimeStartupError=null;
  const wslRuntime=wslRuntimeService||new WslRuntime();
  const wslSelectionStore=providedWslSelectionStore||new WslSelectionStore(desktopStateRoot?{root:desktopStateRoot}:{});
@@ -180,7 +190,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const wslCurrent=wslActive?{target:'wsl',distribution:wslSelection.distribution,user:wslCandidate?.user||wslSelection.user,...(wslSelection.codexPath?{codexPath:wslSelection.codexPath}:{})}:{target:'native'};
  const wslLimitations=['WSL 模式可读取所选发行版的 Git 状态和差异；暂存、提交和推送请在 WSL 终端操作。','DSH 必须显式选择所在环境；Windows DSH 仅支持 Windows 盘目录，自动唤醒仅投递到原父对话，失败时可通过 dsh_wait 获取结果。'];
  async function wslStatus(canSelect=true){const selected=wslRuntime.platform==='win32'&&!demo?await wslSelectionStore.read():null;const next=selected?{target:'wsl',...selected}:{target:'native'};return {supported:wslRuntime.platform==='win32'&&!demo,canSelect:canSelect&&wslRuntime.platform==='win32'&&!demo,current:wslCurrent,selected:next,restartRequired:JSON.stringify(next)!==JSON.stringify(wslCurrent),limitations:wslLimitations,...(wslActive?{engineVersion:parseCodexVersion(rpc.version)}:{})};}
- function assertEngineSelectionIdle(){if(runtime.upgrading||sessions.queues.size||sessions.snapshot().threads.some(t=>t.state!=='idle'))throw Object.assign(new Error('Finish active work before changing runtime'),{code:'RUNTIME_BUSY',outcome:'notExecuted'});}
+ function assertEngineSelectionIdle(){if(runtime.upgrading||sessions.queues.size||dshMain.queues.size||threadSnapshot().threads.some(t=>t.state!=='idle'))throw Object.assign(new Error('Finish active work before changing runtime'),{code:'RUNTIME_BUSY',outcome:'notExecuted'});}
  async function saveRuntimeSelection(selection){
   assertEngineSelectionIdle();
        if(!selection||Array.isArray(selection)||Object.keys(selection).some(key=>!['target','distribution','user','codexPath'].includes(key)))throw new Error('Invalid WSL selection');
@@ -216,12 +226,12 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }
  const linuxProjectlessRoot=wslCandidate?path.posix.join(wslCandidate.home,'.local','share','codecang','projectless-threads'):null;
  const projectlessRoot=linuxProjectlessRoot?wslPathToHost(linuxProjectlessRoot,wslCandidate.distribution):path.join(projectHistory.root,'projectless-threads');
- const projectlessKey=projectPathKey(projectlessRoot)+'/';
- const isProjectless=cwd=>{const key=projectPathKey(cwd);return key.startsWith(projectlessKey)&&/^[a-f0-9]{32}$/.test(key.slice(projectlessKey.length));};
+ const projectlessKeys=[...new Set([projectlessRoot,path.join(projectHistory.root,'projectless-threads')].map(p=>projectPathKey(p)+'/'))];
+ const isProjectless=cwd=>{const key=projectPathKey(cwd);return projectlessKeys.some(prefix=>key.startsWith(prefix)&&/^[a-f0-9]{32}$/.test(key.slice(prefix.length)));};
  const projectlessWslCommand=(...args)=>wslRuntime.invoke(['--distribution',wslCandidate.distribution,'--user',wslCandidate.user,'--exec',...args]);
- async function newProjectlessDirectory(){
+ async function newProjectlessDirectory(host=false){
   const id=randomBytes(16).toString('hex');
-  if(!wslCandidate)return projectHistory.createProjectlessDirectory(id);
+  if(!wslCandidate||host)return projectHistory.createProjectlessDirectory(id);
   const directory=path.posix.join(linuxProjectlessRoot,id);
   await projectlessWslCommand('/bin/mkdir','-p','-m','700','--',directory);
   return wslPathToHost(directory,wslCandidate.distribution);
@@ -268,7 +278,19 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  await contextWindows.load();
  const modelWindowCatalog=()=>readModelWindowCatalog(wslActive
   ? (wslCandidate?wslPathToHost(wslCandidate.codexHome,wslCandidate.distribution):null) : rpc.codexHome);
+ const desktopBridge=new BundledDshBridge();
+ const dshMain=new DshMain({root:path.join(projectHistory.root,'dsh-main'),launcher:dshMainLauncher||new DshMainRuntime(desktopBridge,{demo,wsl:wslActive,candidate:wslCandidate,native:()=>dshConnection.bundles?.['native-wsl'],registration:localDshRegistration}),onEvent:observeEngine,onDelegate:(...args)=>delegation.run(...args),reviewApproval:reviewChildApproval??reviewDshChildApproval});
+ const privateReviews=dshReviewThreads(rpc,projectHistory.root);
+ const nativeVisiblePage=(method,params,options)=>privateReviews.page(p=>rpc.call(method,p,options),params);
+ async function routeRead(method,params) {
+  privateReviews.guard(params.threadId,params.ancestorThreadId);
+  if(method==='thread/loaded/list')return dshMain.loaded(params,rpc.connected?p=>nativeVisiblePage(method,p):null);
+  if(method==='thread/list')return nativeVisiblePage(method,params);
+  return privateReviews.guardResult(await (dshMain.has(params.threadId)?dshMain.call(method,params):rpc.call(method,params)));
+ }
  const sessions=new ThreadSessions(rpc,{contextWindows,onEvent:message=>{desktopSleep?.update();broadcast(message);scheduleMobileTasks();},onThreadLoaded:result=>{statistics.thread(result?.thread,result);mobileNotifications.rememberThread(result?.thread);}});
+ const delegation=new DshCodexDelegation({rpc,sessions});
+ function threadSnapshot(){return {threads:[...sessions.snapshot().threads,...dshMain.snapshot()]};}
  const sideChats=new SelectionSideChats({rpc,sessions,contextWindows,toEnginePath:wslCandidate?dir=>wslRuntime.toLinux(dir,wslCandidate):undefined,
   changed:(child,revision)=>broadcast({method:'bridge/selectionSideChat',params:{child,revision}})});
  let accountRead=null,sideAccountKey,sideAccountNeedsRead=true;
@@ -297,8 +319,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const latestTurnParams=threadId=>({threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'});
  const mobileNotifications=new MobileNotificationFeed({
   isQuestionIgnored:(threadId,itemId)=>ignoredQuestions.has(threadId,itemId),
-  readThread:async threadId=>(await rpc.call('thread/read',{threadId,includeTurns:false})).thread,
-  readLatestTurn:async threadId=>(await rpc.call('thread/turns/list',latestTurnParams(threadId))).data[0],
+  readThread:async threadId=>(await routeRead('thread/read',{threadId,includeTurns:false})).thread,
+  readLatestTurn:async threadId=>(await routeRead('thread/turns/list',latestTurnParams(threadId))).data[0],
   changed:scheduleMobileTasks,
  });
  const mobileTaskStreams=new Map();
@@ -307,15 +329,15 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  let companionTurnScan=null,companionTurnDiagnostic=null,companionBaselineReady=false;
  let mobileTaskUpdate=null;
  function mobileSnapshot(details=false,companion=false){
-  return mobileNotifications.snapshot({connected:rpc.connected===true&&!stopping,serverInstance:operations.serverInstance,details,companion,
-    threads:sessions.snapshot().threads,requests:companion?null:new Map(availableRequests('lan').map(([id,request])=>[id,presentRequest(request)]))});
+  return mobileNotifications.snapshot({connected:(rpc.connected===true||dshMain.live.size>0)&&!stopping,serverInstance:operations.serverInstance,details,companion,
+    threads:threadSnapshot().threads,requests:companion?null:new Map(availableRequests('lan').map(([id,request])=>[id,presentRequest(request)]))});
  }
  function resetCompanionTurnScan(){
   companionTurnScan=null;companionTurnDiagnostic=null;companionBaselineReady=false;mobileNotifications.cancelReconcile();
  }
  function refreshCompanionTurns(threadId){
-  const available=()=>companionFeedEnabled&&companionStreams.size>0&&rpc.connected&&!stopping;
-  const visible=id=>validTaskId(id)&&!sideChats.chats.has(id)&&!titleSummary.isInternal(id)&&!dsh.isReaderThread(id);
+  const available=()=>companionFeedEnabled&&companionStreams.size>0&&(rpc.connected||dshMain.live.size>0)&&!stopping;
+  const visible=id=>validTaskId(id)&&!privateReviews.has(id)&&!sideChats.chats.has(id)&&!titleSummary.isInternal(id)&&!dsh.isReaderThread(id);
   if(!available()||(threadId!==undefined&&!visible(threadId)))return;
   if(companionTurnScan){
    if(threadId!==undefined&&!companionTurnScan.announced.has(threadId)){
@@ -329,7 +351,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   const current=()=>companionTurnScan===scan&&available();
   const absent=Symbol();
   async function read(method,params){
-   try{return await rpc.call(method,params);}
+   try{return await routeRead(method,params);}
    catch(error){
     const code=error?.code,message=error?.message;
     if(code===-32600&&params.threadId&&[`thread not loaded: ${params.threadId}`,`thread not found: ${params.threadId}`].includes(message))return absent;
@@ -436,8 +458,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    }
   });
  }
- const threadList=new ThreadListService(rpc);
- const historyImages=new HistoryImages((method,params)=>rpc.call(method,params));
+ const threadList=new ThreadListService({call:nativeVisiblePage});
+ const historyImages=new HistoryImages(routeRead);
  const artifacts=new ArtifactPreviewService({projects,readHistoryImage:input=>historyImages.read(input),...(wslCandidate?{wslDistribution:wslCandidate.distribution,rolloutRoots:['sessions','archived_sessions'].map(part=>wslPathToHost(wslCandidate.codexHome+'/'+part,wslCandidate.distribution))}:{})});
  const files=new FilePreviewService({projects,...(wslCandidate?{wslDistribution:wslCandidate.distribution}:{})});
  const git=new GitService(wslCandidate?{run:(directory,args)=>wslRuntime.gitRead(directory,args,wslCandidate),validateDirectory:async directory=>{await wslRuntime.toLinux(directory,wslCandidate);await projects.directory(directory);}}:{});
@@ -489,6 +511,38 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   return snapshot;
  }
  const statistics=new StatisticsService({pricing,root:metadataRoot,getActiveProvider:threadId=>rpc.statisticsProvider?.(threadId)});await statistics.load();
+ const nativeDshUsage=new DshSessionStatistics();
+ async function queryStatistics(input){
+  if(demo||input?.cursor||input?.appType==='codex')return statistics.query(input);
+   const local=input?.scope==='local';
+   const parents=new Set(Array.from(local?statistics.localRows:statistics.rows.values(),row=>row.threadId));
+   const roots=await dshMain.statistics();
+  const generation=accountIdentityGeneration,registration=await localDshRegistration();
+   // A custom Codex import is scoped to its selected log directory. Only
+   // a DSH registration or an owned root establishes a DSH profile here.
+   if(!registration&&!roots.turns.length)return statistics.query(input);
+   const interop=registration?.env?.CODEX_LIGHT_DSH_MODE==='windows'&&wslCandidate;
+   const bridgeRegistration=interop?{env:{DSH_SUBAGENT_STATE:desktopBridge.stateDir}}:registration;
+   const bridge=parents.size&&await withLocalDshDatabase(bridgeRegistration,db=>readDshStatistics(db,parents))||{turns:[],requests:[]};
+   const allowed=local?null:new Set([...bridge.requests.map(r=>r.agentId),...roots.turns.map(r=>r.threadId)]);
+   let home=desktopBridge.dshHome;
+   if(wslCandidate&&!interop)home=wslPathToHost(registration?.env?.DSH_HOME??wslCandidate.home+'/.dsh',wslCandidate.distribution);
+   else if(registration?.env?.DSH_HOME&&path.isAbsolute(registration.env.DSH_HOME))home=registration.env.DSH_HOME;
+   else if((local||allowed.size)&&process.platform==='win32'){
+     const config=interop?desktopBridge.configDir:registration?.env?.DSH_SUBAGENT_CONFIG;
+     if(config&&path.win32.isAbsolute(config)&&!config.startsWith('\\\\')){
+       try{const installed=JSON.parse(await readFile(path.join(config,'installation.json'),'utf8'));
+         if(typeof installed.env?.DSH_HOME==='string'&&path.isAbsolute(installed.env.DSH_HOME))home=installed.env.DSH_HOME;
+       }catch(e){if(e.code!=='ENOENT'&&e.code!=='EACCES')throw e;}
+     }
+   }
+   const native=home?await nativeDshUsage.read(path.join(home,'sessions'),allowed):{sessions:new Map(),warnings:[]};
+   const usage=mergeDshStatistics(bridge,roots,native,{includeStandalone:local});
+  if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请刷新统计。');
+   const result=statistics.query(input,usage);
+   result.coverage.notes.push(...native.warnings);
+   return result;
+ }
  let statisticsNamesRead;
  function rememberStatisticsProviders(entries){
   let changed=false;
@@ -503,28 +557,49 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   catch{statisticsNamesRead=null;return '暂时无法读取已保存的供应商名称，使用记录中的名称或路由标识。';}
  }
  const contextLive=new Map(),contextFiles=new Map(),contextReads=new Map(),timingCache=new Map();
+ const conversationMeter=new ConversationMeter();
  const contextRoots=wslActive?(wslCandidate?['sessions','archived_sessions'].map(dir=>wslPathToHost(wslCandidate.codexHome+'/'+dir,wslCandidate.distribution)):[]):defaultRolloutRoots();
- const childUsage=new ConversationChildUsage({rpc,readDshOwner:(parent,id)=>dsh.historicalOwner(parent,id),onChanged:threadId=>broadcast({method:'bridge/childUsageChanged',params:{threadId}}),
-  readDshUsage:async(parent,id)=>{
+ const meteringRpc={call(method,params){
+   if(method==='thread/list'&&dshMain.has(params.ancestorThreadId))return Promise.resolve({data:[],nextCursor:null});
+   return routeRead(method,params);
+ }};
+ const childUsage=new ConversationChildUsage({rpc:meteringRpc,readDshOwner:(parent,id)=>dsh.historicalOwner(parent,id),onChanged:threadId=>broadcast({method:'bridge/childUsageChanged',params:{threadId}}),
+  dshSource:async parents=>{
    const config=await dshConnection.read();
    if(!config.exists||config.value?.enabled===false)return null;
-   const receipt=await localDshUsage(config.value,parent,id)??await dsh.usage(parent,id);
-   return priceDshUsage(receipt,pricing);
+   const env=config.value?.env;
+   const dir=wslCandidate&&env?.CODEX_LIGHT_DSH_MODE==='windows'?desktopBridge.stateDir:env?.DSH_SUBAGENT_STATE;
+   const rows=await conversationMeter.request('dsh',{dir,parents});
+   const agents=new Map((rows??[]).map(row=>[row.id,row]));
+   return {agents,read:async(parent,id)=>{
+    const row=agents.get(id);
+    const receipt=row?(row.parent===parent?row.receipt:null):await dsh.usage(parent,id);
+    return priceDshUsage(receipt,pricing);
+   }};
   },
   readUsage:async thread=>{
-   if(thread.path)rememberContext(contextFiles,thread.id,thread.path);
+   if(thread.path)bindContextFile(thread.id,thread.path);
    await readThreadContext(thread.id,true,true);
    const entry=timingCache.get(thread.id);
    const history=entry?.file===contextFiles.get(thread.id)?entry?.cost:null;
    return statistics.childThreadUsage(thread.id,history?.groups,history?.through);
   }});
  function rememberContext(map,id,value){map.delete(id);map.set(id,value);if(map.size>512)map.delete(map.keys().next().value);}
+ function bindContextFile(id,file){
+  if(contextFiles.has(id)&&contextFiles.get(id)!==file){
+   contextLive.delete(id);contextReads.delete(id);timingCache.delete(id);
+  }
+  rememberContext(contextFiles,id,file);
+ }
  async function readThreadContext(threadId,needTiming=false,includeCost=false){
   if(!contextFiles.has(threadId))return null;
   const live=contextLive.get(threadId);
   const timing=timingCache.get(threadId);
   const fresh=timing?.file===contextFiles.get(threadId)&&Date.now()-timing.at<5000;
-  if(needTiming?fresh&&(!includeCost||timing.cost&&Date.now()-timing.cost.at<5000):live)return live;
+  const liveThrough=live?.total?.totalTokens;
+  const costFresh=timing?.cost&&Date.now()-timing.cost.at<5000&&
+   (!(liveThrough>timing.cost.through)||timing.cost.checkedLiveThrough===liveThrough);
+  if(needTiming?fresh&&(!includeCost||costFresh):live)return live;
   const pending=contextReads.get(threadId);
   if(pending){
    const generation=accountIdentityGeneration;
@@ -538,14 +613,15 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    let saved=null,timings=null;
    try{
     const rollout=wslCandidate?wslPathToHost(hostPathToWsl(wirePath,wslCandidate.distribution),wslCandidate.distribution):wirePath;
-    saved=await contextHistoryReader({rollout,threadId,roots:contextRoots,caseSensitive:wslActive,includeCost,onTimings:value=>{timings=value;}});
+    const options={rollout,threadId,roots:contextRoots,caseSensitive:wslActive,includeCost,onTimings:value=>{timings=value;}};
+    saved=contextHistoryReader===readInlineHistoryContext?await conversationMeter.history(options):await contextHistoryReader(options);
    }catch{/* An unavailable source leaves the thread's context metrics unknown. */}
    if(generation!==accountIdentityGeneration||contextFiles.get(threadId)!==wirePath)return null;
    if(contextReads.get(threadId)===reading){
     const at=Date.now();
     // Live receipts extend this verified prefix even after a timing-only refresh.
     let cost=timing?.file===wirePath?timing.cost:null;
-    if(includeCost)cost=timings?.costGroups?{groups:timings.costGroups,through:timings.costThroughTokens,at}:null;
+    if(includeCost)cost=timings?.costGroups?{groups:timings.costGroups,through:timings.costThroughTokens,checkedLiveThrough:liveThrough,at}:null;
     rememberContext(timingCache,threadId,{file:wirePath,at,timings,cost});
    }
    return contextLive.get(threadId)||saved;
@@ -572,7 +648,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    return statistics.quotaEstimate(account,limits,at);
   }catch(error){if(quotaEstimateRead===pending)quotaEstimateRead=null;throw error;}
  }
- function clearStatisticsAccount(){accountIdentityGeneration++;childUsage.reset();historyImages.clear();statistics.setAccount(null);accountIdentityPending=null;observedPermissionIdentity=undefined;sessionPermissions.resetAnonymous();contextLive.clear();contextFiles.clear();contextReads.clear();timingCache.clear();}
+ function clearStatisticsAccount(){accountIdentityGeneration++;childUsage.reset();void conversationMeter.clear();historyImages.clear();statistics.setAccount(null);accountIdentityPending=null;observedPermissionIdentity=undefined;sessionPermissions.resetAnonymous();contextLive.clear();contextFiles.clear();contextReads.clear();timingCache.clear();}
  async function readStatisticsAccount(){
   if(demo||!rpc.connected)return;
   if(accountIdentityPending)return accountIdentityPending;
@@ -641,12 +717,60 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const sessionDefaults=new SessionDefaultsService({rpc,demo});
  const dshConfigSources=dshConfigSourcesService||new DshConfigSourcesService({demo});
  let dshWakeup=null,dshWakeupError=null;
- if(wslCandidate&&!demo){try{dshWakeup=new DshWakeup({root:path.join(wslSelectionStore.root,'wsl-profiles',runtimeProfile,'callbacks'),targetIdentity:runtimeProfile,rpc,sessions,onEvent:broadcast,beforeSend:()=>{if(stopping||engineStopped)throw Object.assign(new Error('Application is stopping'),{code:'CLIENT_CLOSING',outcome:'notExecuted'});updateReservation.assertOpen();if(storage.running)throw Object.assign(new Error('Storage maintenance is active'),{code:'STORAGE_BUSY',outcome:'notExecuted'});if(runtime.upgrading)throw Object.assign(new Error('Runtime upgrade is active'),{code:'RUNTIME_BUSY',outcome:'notExecuted'});}});}catch{dshWakeupError='Automatic DSH wakeup could not initialize; use dsh_wait until callback state is repaired.';}}
- const dsh=new DshReadService(rpc);
+ const callbackDir=dshCallbackRoot??(wslCandidate?path.join(wslSelectionStore.root,'wsl-profiles',runtimeProfile,'callbacks'):path.join(desktopBridge.stateRoot,'callbacks'));
+ if(!demo&&(dshCallbackRoot||wslCandidate||desktop&&!client)){try{dshWakeup=new DshWakeup({root:callbackDir,targetIdentity:runtimeProfile||'desktop',rpc,sessions,reviewChildApproval:reviewChildApproval??reviewDshChildApproval,verifyParentMessage:p=>dsh.pendingParentMessage(p),onEvent:message=>{broadcast(message);scheduleMobileTasks();},beforeSend:()=>{if(stopping||engineStopped)throw Object.assign(new Error('Application is stopping'),{code:'CLIENT_CLOSING',outcome:'notExecuted'});updateReservation.assertOpen();if(storage.running)throw Object.assign(new Error('Storage maintenance is active'),{code:'STORAGE_BUSY',outcome:'notExecuted'});if(runtime.upgrading)throw Object.assign(new Error('Runtime upgrade is active'),{code:'RUNTIME_BUSY',outcome:'notExecuted'});}});}catch{dshWakeupError='Automatic DSH wakeup could not initialize; use dsh_wait until callback state is repaired.';}}
+ async function localDshRegistration(){
+  if(!rpc.connected)return null;
+  try{
+   const config=await dshConnection.read();
+   return config.exists&&config.value?.enabled!==false?config.value:null;
+  }catch(error){
+   if(error.code==='CODEX_CONFIG_UNAVAILABLE')return null;
+   throw error;
+  }
+ }
+ async function reviewDshChildApproval(request){
+   const generation=accountIdentityGeneration;
+   const registration=request.engine==='dsh'?null:await localDshRegistration();
+   let mode;
+   if(wslCandidate&&request.engine==='dsh'&&['native-wsl','windows'].includes(request.dshTarget))mode=request.dshTarget;
+   else if(wslCandidate){
+     if(registration?.env?.CODEX_LIGHT_DSH_TARGET==='wsl')mode='native-wsl';
+     else if(registration?.env?.CODEX_LIGHT_DSH_MODE==='windows')mode='windows';
+     else return null;
+   }
+   const bundle=dshConnection.selectBundle(mode);
+   const reviewer=await bundle.reviewerStatus();
+   if(generation!==accountIdentityGeneration)throw Error('审批期间账户已切换，请手动确认。');
+   const answer=await reviewDshApproval({rpc,bundle,reviewer,request:{...request,...(registration&&{registration})}});
+   if(generation!==accountIdentityGeneration)throw Error('审批期间账户已切换，请手动确认。');
+   return answer;
+ }
+ const runSources=localDshRunSources();
+ const dsh=new DshReadService(rpc,{localChanges:async(parent,id,cwd)=>{
+  const registration=await localDshRegistration(),env=registration?.env;
+  const dir=wslCandidate&&env?.CODEX_LIGHT_DSH_MODE==='windows'?desktopBridge.stateDir:env?.DSH_SUBAGENT_STATE;
+  return dir?checkpoint=>conversationMeter.request('changes',{dir,parent,id,cwd,checkpoint}):null;
+ },localList:async parent=>{
+  const registration=await localDshRegistration();
+   const effective=wslCandidate&&registration?.env?.CODEX_LIGHT_DSH_MODE==='windows'?{env:{DSH_SUBAGENT_STATE:desktopBridge.stateDir}}:registration;
+   return localDshTaskList(effective,parent,runSources.for(effective));
+ },localEvents:async parent=>{
+  const registration=await localDshRegistration();
+   const effective=wslCandidate&&registration?.env?.CODEX_LIGHT_DSH_MODE==='windows'?{env:{DSH_SUBAGENT_STATE:desktopBridge.stateDir}}:registration;
+   return args=>localDshEvents(effective,parent,args,runSources.for(effective));
+ }});
  const probeConnection=()=>dsh.probeConnection(wslCandidate?.home||cwd||os.homedir());
- const dshConnection=dshConnectionService||new DshConnectionService({rpc,demo,probeConnection,callbackStatus:()=>dshWakeup?{...dshWakeup.status(),...(dshWakeupError?{error:dshWakeupError}:{})}:null,...(wslCandidate?{bundles:{'native-wsl':new WslNativeDshBridge({candidate:wslCandidate,runtime:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath}),windows:new WslWindowsDshBridge({candidate:wslCandidate,wsl:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath})}}:{})});
+ const dshConnection=dshConnectionService||new DshConnectionService({rpc,demo,bundle:desktopBridge,probeConnection,callbackStatus:()=>dshWakeup?{...dshWakeup.status(),...(dshWakeupError?{error:dshWakeupError}:{})}:null,...(wslCandidate?{bundles:{'native-wsl':new WslNativeDshBridge({candidate:wslCandidate,runtime:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath}),windows:new WslWindowsDshBridge({candidate:wslCandidate,wsl:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath})}}:{})});
+ const dshProviders=dshSharedProvidersService||new DshProviderManagement({desktop:desktopBridge,registration:async()=>{
+  if(!rpc.connected)throw new Error('DSH registration unavailable');
+  const config=await dshConnection.read();
+  return config.exists&&config.value?.enabled!==false?config.value:null;
+ },wsl:wslRuntime,candidate:wslCandidate,nativeBundle:dshConnection.bundles?.['native-wsl'],windowsBundle:dshConnection.bundles?.windows,demo});
+ const defaultDsh=desktop&&!demo&&!client&&process.platform==='win32'&&(!wslActive||wslCandidate)
+  ?new DshDefaultConnection(dshConnection,{canRun:()=>!stopping&&!engineStopped&&rpc.connected&&!runtime.upgrading&&!storage.running&&!updateReservation.reserved}):null;
  const requestTokens=new WeakMap();
- function availableRequests(access){return [...rpc.requests].filter(([,request])=>access==='local'||!localManagement(request.method));}
+ function availableRequests(access){return [...rpc.requests,...dshMain.requests,...(dshWakeup?.approvals.requests??[])].filter(([,request])=>!privateReviews.has(serverRequestThread(request))&&(access==='local'||!localManagement(request.method)));}
  function presentRequest(request){let bridgeRequestToken=requestTokens.get(request);if(!bridgeRequestToken){bridgeRequestToken=randomBytes(24).toString('hex');requestTokens.set(request,bridgeRequestToken);}return {...request,bridgeRequestToken};}
  const prReview=prReviewService||new PrReviewService();
  const fileUploads=new FileAttachmentStore(fileAttachmentRoot?{root:fileAttachmentRoot}:{});
@@ -661,8 +785,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   return onDesktopLaunchInstaller(file,metadata);
  }}:{})});
  const uploads=new UploadStore();const streams=new Map();const operations=new OperationStore();const runtime=runtimeManager||new RuntimeManager({currentPath:runtimeStartupError?'':command,currentSource:runtimeSource,operations,rpc,...(process.platform==='win32'&&!client?{occupancy:windowsRuntimeOccupied}:{})});let origin;let stopping=false;let closing;let serviceShutdown;let shutdownError=null;let engineStopped=false;let reopener;let reopenError=null;let remoteEnvironment=null;const remoteClients=new Set();let remotePairing=null;let pairingTimer;let stopAutomaticUpdates;
- const desktopSleep=desktop&&onDesktopKeepAwake?new DesktopSleep({apply:onDesktopKeepAwake,sessions,streams,readDsh:(threadId,agentId)=>dsh.read({threadId,agentId,kind:'status'})}):null;
- async function resolveMessageAttachments(input){
+ const desktopSleep=desktop&&onDesktopKeepAwake?new DesktopSleep({apply:onDesktopKeepAwake,sessions:{entries:sessions.entries,snapshot:threadSnapshot},streams,readDsh:(threadId,agentId)=>dsh.read({threadId,agentId,kind:'status'})}):null;
+ async function resolveMessageAttachments(input,{hostPaths=false}={}){
   const images=input.attachmentIds===undefined?[]:await uploads.resolveInline(input.attachmentIds);
   const files=input.fileAttachmentIds===undefined?[]:await fileUploads.resolve(input.fileAttachmentIds);
   if(files.length+images.length>5)throw new Error('每次最多五个图片和文件附件');
@@ -675,13 +799,13 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    descriptions.push({type:'image',name,size,mime});
   }
   for(const file of files){
-   const path=wslCandidate?await wslRuntime.toLinux(file.path,wslCandidate):file.path;
+   const path=wslCandidate&&!hostPaths?await wslRuntime.toLinux(file.path,wslCandidate):file.path;
    inputs.push({type:'text',text:FILE_ATTACHMENT_REFERENCE_PREFIX+JSON.stringify({name:file.name,path,category:file.category,size:file.size}),text_elements:[]});
    descriptions.push({type:'file',name:file.name,size:file.size,mime:file.mime});
   }
   return {inputs,descriptions};
  }
- const updateWork={rpc,sessions,terminal,dsh,operations,runtime};
+ const updateWork={rpc,sessions,terminal,dsh,dshMain,dshApprovals:dshWakeup?.approvals,operations,runtime};
  function assertProviderIdle(){
   const reason=rpc.connected?updateBlockReason(updateWork):null;
   if(reason)throw Object.assign(new Error(reason),{status:409,code:'PROVIDER_BUSY'});
@@ -710,7 +834,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   return {...status,automatic:{...runtimeAutomation.snapshot(),explicit:runtimeAutomation.explicit},startupError:runtimeStartupError?.message||null};
  }
  function clearPairing(){clearTimeout(pairingTimer);remotePairing=null;for(const entry of operations.entries.values())if(entry.method==='remoteControl/pairing/start'&&entry.result){delete entry.result.pairingCode;delete entry.result.manualPairingCode;entry.result.expired=true;}}
- const storage=storageMaintenance||new NativeStorageMaintenance({native:nativeStorage,reservation:storageReservation,root:storageRoot||(process.platform==='win32'&&process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'CodexLight'):null),activeProfile:process.env.CODEX_LIGHT_ACTIVE_WEBVIEW_PROFILE||null,imageFiles:()=>uploads.storageFiles?.()||[...uploads.records.values()].map(r=>({path:r.path,size:r.size,ownedTemp:true,cleanupEligible:false})),imageLease:fn=>uploads.withMaintenance?uploads.withMaintenance(fn):fn(),busy:()=>!!(uploads.reserved||uploads.writes?.size||appUpdates.downloading||appUpdates.installing||sessions.queues.size||rpc.requests.size||sessions.snapshot().threads.some(t=>t.state!=='idle')||[...terminal.sessions.values()].some(t=>!['exited','error','disconnected'].includes(t.state))||[...dsh.threads.values()].some(t=>[...t.tasks.values()].some(x=>!['completed','failed','cancelled','canceled','interrupted','context_exhausted'].includes(String(x.status).toLowerCase()))))});
+ const storage=storageMaintenance||new NativeStorageMaintenance({native:nativeStorage,reservation:storageReservation,root:storageRoot||(process.platform==='win32'&&process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'CodexLight'):null),activeProfile:process.env.CODEX_LIGHT_ACTIVE_WEBVIEW_PROFILE||null,imageFiles:()=>uploads.storageFiles?.()||[...uploads.records.values()].map(r=>({path:r.path,size:r.size,ownedTemp:true,cleanupEligible:false})),imageLease:fn=>uploads.withMaintenance?uploads.withMaintenance(fn):fn(),busy:()=>!!(uploads.reserved||uploads.writes?.size||appUpdates.downloading||appUpdates.installing||sessions.queues.size||dshMain.queues.size||rpc.requests.size||threadSnapshot().threads.some(t=>t.state!=='idle')||[...terminal.sessions.values()].some(t=>!['exited','error','disconnected'].includes(t.state))||[...dsh.threads.values()].some(t=>[...t.tasks.values()].some(x=>!['completed','failed','cancelled','canceled','interrupted','context_exhausted'].includes(String(x.status).toLowerCase()))))});
  const json=(res,status,data)=>{if(res.destroyed || res.writableEnded)return;res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));};
  const handle=async(req,res,context)=>{
   const requestOrigin=context?.origin??origin,requestToken=context?.token??token,requestAccess=context?.access==='lan'?'lan':'local',requestDesktop=desktop&&requestAccess==='local';
@@ -728,7 +852,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname.startsWith('/api/providers/'))requireLocalManagement(requestAccess);
     if(wslActive&&(url.pathname.startsWith('/api/dsh/config-sources/')||url.pathname.startsWith('/api/git/')&&url.pathname!=='/api/git/read')){json(res,409,{error:url.pathname.startsWith('/api/git/')?'WSL 模式暂不提供 Git 写操作；可读取状态和差异，暂存、提交和推送请在 WSL 终端操作。':'WSL 模式暂不支持编辑 Windows DSH 配置来源；可在 DSH 连接中选择 Windows DSH。',code:'WSL_UNSUPPORTED',outcome:'notExecuted'});return;}
     if(wslActive&&!wslCandidate&&url.pathname==='/api/git/read')throw Object.assign(new Error('所选 WSL 运行环境不可用，请恢复连接后读取 Git。'),{code:'WSL_RUNTIME_UNAVAILABLE',status:409,outcome:'notExecuted'});
-    if(['/api/dsh/config-sources/','/api/dsh/connection/'].some(prefix=>url.pathname.startsWith(prefix))&&requestAccess!=='local'){json(res,403,{error:'DSH 配置和连接管理仅限本机',code:'LOCAL_ONLY',outcome:'notExecuted'});return;}
+    if(['/api/dsh/config-sources/','/api/dsh/connection/','/api/dsh/providers/'].some(prefix=>url.pathname.startsWith(prefix))&&requestAccess!=='local'){json(res,403,{error:'DSH 配置和连接管理仅限本机',code:'LOCAL_ONLY',outcome:'notExecuted'});return;}
     if(url.pathname.startsWith('/api/storage/')&&requestAccess!=='local'){json(res,403,{error:'存储清理仅限本机，远程设备不能清理宿主数据',code:'LOCAL_ONLY',outcome:'notExecuted'});return;}
     if(storage.running&&req.method==='POST')throw Object.assign(new Error('本机存储维护中，请稍后再试'),{code:'STORAGE_BUSY',status:409,outcome:'notExecuted'});
     if(url.pathname.startsWith('/api/app-update/')&&requestAccess!=='local'){json(res,403,{error:'应用更新仅限本机操作',code:'LOCAL_ONLY',outcome:'notExecuted'});return;}
@@ -760,7 +884,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname==='/api/status' && req.method==='GET'){
      const identity=await remoteIdentity(requestAccess!=='local');
      if(identity.remoteHostId)res.setHeader('X-CodeCang-Remote-Host-Id',identity.remoteHostId);
-     json(res,200,{...identity,appVersion,connected:rpc.connected,runtimeTarget:wslActive?'wsl':'native',runtimeUnsupported:wslActive?['gitWrite','dshConfigSources','runtimeUpgrade',...(!wslCandidate?['dshConnection','gitRead']:[])]:[],demo,desktop:requestDesktop,canSyncNativeTheme:requestDesktop&&typeof onDesktopTheme==='function',access:requestAccess,canImportSkill:requestDesktop&&!!skillImporter,stopping,engineStopped,shutdownError,threadSessions:sessions.snapshot(),persistenceWarning:desktopState?.persistenceWarning||null,version:rpc.version||null,error:rpc.lastError||null,dshError:dsh.releaseError||dshResetError,dshWakeup:dshWakeup?.status()||{automaticWakeup:false,error:dshWakeupError},pendingRequests:availableRequests(requestAccess).map(([,request])=>presentRequest(request)),serverInstance:operations.serverInstance,operationRetentionMs:operations.retentionMs,reopenAvailable:requestAccess==='local'&&!!reopener,reopenError:requestAccess==='local'?reopenError:null,...(requestDesktop?{appUpdate:{...appUpdates.status(),demo},nodeUpdate:nodeUpdates?.status}:{})});return;
+     json(res,200,{...identity,appVersion,connected:rpc.connected,dshMain:dshMain.status(),runtimeTarget:wslActive?'wsl':'native',runtimeUnsupported:wslActive?['gitWrite','dshConfigSources','runtimeUpgrade',...(!wslCandidate?['dshConnection','gitRead']:[])]:[],demo,desktop:requestDesktop,canSyncNativeTheme:requestDesktop&&typeof onDesktopTheme==='function',access:requestAccess,canImportSkill:requestDesktop&&!!skillImporter,stopping,engineStopped,shutdownError,threadSessions:threadSnapshot(),persistenceWarning:desktopState?.persistenceWarning||null,version:rpc.version||null,error:rpc.lastError||null,dshError:dsh.releaseError||dshResetError,dshWakeup:dshWakeup?.status()||{automaticWakeup:false,error:dshWakeupError},pendingRequests:availableRequests(requestAccess).map(([,request])=>presentRequest(request)),serverInstance:operations.serverInstance,operationRetentionMs:operations.retentionMs,reopenAvailable:requestAccess==='local'&&!!reopener,reopenError:requestAccess==='local'?reopenError:null,...(requestDesktop?{appUpdate:{...appUpdates.status(),demo},nodeUpdate:nodeUpdates?.status}:{})});return;
     }
     if(url.pathname==='/api/lan/tunnel/status'&&req.method==='GET'){
      if(requestAccess!=='local')throw Object.assign(new Error('此操作仅限本机窗口'),{status:403});
@@ -784,6 +908,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(req.method!=='POST'){json(res,405,{error:'不支持的操作'});return;}
     if(url.pathname==='/api/questions/ignored'||url.pathname==='/api/questions/ignore'){
      const input=await body(req),{threadId,itemId,itemIds}=input||{};
+     privateReviews.guard(threadId);
      if(url.pathname.endsWith('/ignored')){
       if(!Array.isArray(itemIds)||itemIds.length<1||itemIds.length>64)throw Object.assign(new Error('提问列表无效'),{status:400});
       json(res,200,{ignored:itemIds.filter(id=>ignoredQuestions.has(threadId,id))});return;
@@ -796,17 +921,25 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     }
     if(url.pathname==='/api/thread-reads'){
      if(requestAccess!=='lan'){json(res,403,{error:'仅配对设备可上报对话已读',code:'LAN_ONLY'});return;}
-     const reads=threadReads.read(await body(req));
+     const input=await body(req);
+     privateReviews.guard(input?.threadId);
+     const reads=threadReads.read(input);
      if(reads)broadcast({method:'bridge/threadReads',params:reads});
      json(res,200,{});return;
     }
     if(url.pathname.startsWith('/api/dsh/connection/')){
      const action=url.pathname.slice('/api/dsh/connection/'.length),input=await body(req);
      if(action!=='modelReminder'&&wslActive&&!wslCandidate)throw Object.assign(new Error('The selected WSL runtime is unavailable; reconnect it before configuring DSH.'),{code:'WSL_RUNTIME_UNAVAILABLE',status:409,outcome:'notExecuted'});
-     if(!['status','plan','connect','testConnection','modelStatus','saveModel','modelReminder'].includes(action))throw Object.assign(new Error('未知 DSH 连接操作'),{code:'INVALID_INPUT',status:400});
+     if(!['status','plan','connect','testConnection','modelStatus','saveModel','modelReminder','permissionStatus','savePermission','reviewerStatus','saveReviewer'].includes(action))throw Object.assign(new Error('未知 DSH 连接操作'),{code:'INVALID_INPUT',status:400});
      const result=await dshConnection[action](input);
+     if(action==='status'&&defaultDsh)result.defaultConnection=defaultDsh.status;
      if(action==='status'&&!demo&&!result.selectionRequired&&dshConnection.modelStatus)result.modelStatusAvailable=true;
      json(res,200,result);return;
+    }
+    if(url.pathname.startsWith('/api/dsh/providers/')){
+     const action=url.pathname.slice('/api/dsh/providers/'.length);
+     if(!['list','save','remove'].includes(action))throw Object.assign(new Error('未知 DSH 供应商操作'),{code:'INVALID_INPUT',status:400});
+     json(res,200,await dshProviders.execute(action,await body(req)));return;
     }
     if(url.pathname.startsWith('/api/dsh/config-sources/')){
      const action=url.pathname.slice('/api/dsh/config-sources/'.length),input=await body(req);
@@ -829,6 +962,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      json(res,200,await uploads.add(req,{filename}));return;
     }
     const input=await body(req,url.pathname==='/api/providers/import'?9*1024*1024:undefined);
+    privateReviews.guard(input?.threadId,input?.parentThreadId,input?.child,input?.params?.threadId,input?.params?.ancestorThreadId);
     if(url.pathname==='/api/mobile/task-target'){
      if(!validTaskId(input?.threadId)||Object.keys(input).length!==1)throw new Error('通知对话标识无效');
      json(res,200,{threadId:await mobileNotifications.routes.target(input.threadId)});return;
@@ -977,6 +1111,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname==='/api/session/permission'){
      const keys=Object.keys(input||{}).sort().join(',');
      if(!['threadId','mode,scope,threadId'].includes(keys))throw new Error('对话批准方式参数无效');
+     if(dshMain.has(input.threadId)){
+      const t=dshMain.history.threads.get(input.threadId);
+      if(!t||keys!=='threadId')throw Object.assign(new Error('DSH 使用创建会话时的权限预设。'),{code:'DSH_UNSUPPORTED'});
+      json(res,200,{scope:'dsh-main',mode:t.permission==='danger-full-access'?'full':'request',sandbox:t.permission});return;
+     }
      const identity=await permissionIdentity();
      const writing=keys!=='threadId';
      const saved=await sessionPermissions.access(identity,input.threadId,writing?input:null);
@@ -993,6 +1132,10 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname==='/api/session/reasoning'){
      if(!input || typeof input!=='object' || Array.isArray(input) || Object.keys(input).some(key=>!['threadId','scope','model','effort'].includes(key)))throw new Error('对话模型设置参数无效。');
      const {threadId,scope,...patch}=input;
+     if(dshMain.has(threadId)){
+      if(scope!==undefined)throw Object.assign(new Error('DSH 会话使用创建时选择的模型。'),{code:'DSH_UNSUPPORTED'});
+      const t=dshMain.history.threads.get(threadId);json(res,200,{scope:'dsh-main',model:t.model,effort:t.effort});return;
+     }
      const identity=await permissionIdentity(),generation=accountIdentityGeneration;
      const checkScope=()=>{if(generation!==accountIdentityGeneration || scope!==sessionPermissions.scope(identity))throw new Error('账户已变化，请重新打开此对话。');};
      if(scope===undefined){
@@ -1176,14 +1319,27 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname==='/api/statistics/session-speed'){
      if(!input || Object.keys(input).some(key=>key!=='threadId'&&key!=='liveOnly') || typeof input.threadId!=='string' || !input.threadId || input.threadId.length>256 || /[\x00-\x20\x7f]/.test(input.threadId) || (input.liveOnly!==undefined&&typeof input.liveOnly!=='boolean'))throw new Error('对话速度查询参数无效');
      const generation=accountIdentityGeneration;
-     if(!input.liveOnly)await readThreadContext(input.threadId,true);
+      if(dshMain.has(input.threadId)){
+       const {requests}=dshMain.statistics(input.threadId);
+       const timed=requests.filter(r=>r.performance?.requestTokensPerSecond>0&&r.tokens.outputTokens>0);
+       const count=timed.reduce((sum,r)=>sum+r.tokens.outputTokens,0),seconds=timed.reduce((sum,r)=>sum+r.tokens.outputTokens/r.performance.requestTokensPerSecond,0);
+       json(res,200,{replyMs:null,toolMs:null,ttftMs:requests.findLast(r=>r.performance?.firstTextLatencyMs!=null)?.performance.firstTextLatencyMs??null,tps:seconds?count/seconds:null,turnTps:null,partialHistory:timed.length!==requests.length});return;
+      }
+      if(!input.liveOnly)await readThreadContext(input.threadId,true);
      if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请重新打开对话。');
      json(res,200,statistics.sessionSpeed(input.threadId,timingCache.get(input.threadId)?.timings));return;
     }
     if(url.pathname==='/api/statistics/session-cost'){
      if(!input||Object.keys(input).some(key=>key!=='threadId'&&key!=='preferCachedHistory')||typeof input.threadId!=='string'||!input.threadId||input.threadId.length>256||(input.preferCachedHistory!==undefined&&typeof input.preferCachedHistory!=='boolean'))throw new Error('会话费用参数无效');
      const generation=accountIdentityGeneration;
-     const cached=timingCache.get(input.threadId);
+      if(dshMain.has(input.threadId)){
+       if(!demo)await pricing.ensureFresh();
+       const own=dshRootCost(dshMain.statistics(input.threadId),pricing),children=await childUsage.read(input.threadId);
+       if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请重新打开对话。');
+       const usd=children.usd==null?own.usd:(own.usd??0)+children.usd;
+       json(res,200,{...own,usd,coveredTokens:own.coveredTokens+children.coveredTokens,partial:own.partial||children.partial,childUsage:children});return;
+      }
+      const cached=timingCache.get(input.threadId);
      if(!input.preferCachedHistory||!cached?.cost||cached.file!==contextFiles.get(input.threadId)){
       await Promise.all([readThreadContext(input.threadId,true,true),demo?null:pricing.ensureFresh()]);
      }
@@ -1193,7 +1349,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       return entry?.file===contextFiles.get(input.threadId)?entry?.cost:null;
      };
      let cost=currentHistory(),own=statistics.sessionCost(input.threadId,cost?.groups,cost?.through);
-     if(input.preferCachedHistory && own.tokenPartial && cost && Date.now()-cost.at>=5000){
+     if(input.preferCachedHistory && own.tokenPartial && cost){
       await readThreadContext(input.threadId,true,true);
       if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请重新打开对话。');
       const refreshed=currentHistory();
@@ -1205,7 +1361,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      json(res,200,{...own,usd,coveredTokens:own.coveredTokens+children.coveredTokens,partial:own.partial||children.partial||(children.usd!=null&&own.usd==null),childUsage:children});return;
     }
     if(url.pathname==='/api/statistics/turns'){
-     const result=statistics.turnUsage(input);
+      const result=statistics.turnUsage(input,dshMain.has(input?.threadId)?dshMain.statistics(input.threadId):null);
      if(!demo&&!stopping&&requestAccess==='local'&&result.turns.some(turn=>!turn.model||!turn.tokensComplete))void recoverUsage();
      json(res,200,result);return;
     }
@@ -1213,7 +1369,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      // Account RPC must not stall local usage rendering while the engine is slow.
      await Promise.race([readStatisticsAccount(),new Promise(resolve=>{const timer=setTimeout(resolve,200);timer.unref?.();})]);
      const nameWarning=await statisticsProviderNames();
-     const result=statistics.query(input);
+     const result=await queryStatistics(input);
      if(nameWarning)result.coverage.notes.push(nameWarning);
      if(!demo&&!stopping&&requestAccess==='local'&&!input.cursor&&input.scope!=='local'&&(input.detailLevel==='request'||result.coverage?.unknownModelRows>0||result.coverage?.completeTokenRows<result.coverage?.observedTurns)){
       // Serve committed observations immediately. A completed reconciliation notifies the visible first page.
@@ -1233,7 +1389,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(demo)throw new Error('演示模式不读取本机历史');
      const scan=await importUsageDirectory(input.directory);
      if(url.pathname==='/api/statistics/import')await statisticsProviderNames();
-     json(res,200,url.pathname==='/api/statistics/import'?{imported:true,scan:{filesRead:scan.filesRead,bytesRead:scan.bytesRead,diskBytesRead:scan.diskBytesRead,cacheHits:scan.cacheHits,partial:scan.partial,diagnosticCounts:scan.diagnosticCounts},statistics:statistics.query({scope:'local'})}:scan);return;
+     json(res,200,url.pathname==='/api/statistics/import'?{imported:true,scan:{filesRead:scan.filesRead,bytesRead:scan.bytesRead,diskBytesRead:scan.diskBytesRead,cacheHits:scan.cacheHits,partial:scan.partial,diagnosticCounts:scan.diagnosticCounts},statistics:await queryStatistics({scope:'local'})}:scan);return;
     }
     if(url.pathname==='/api/pricing/exchange-rates'){
      if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length)throw new Error('汇率查询参数无效');
@@ -1242,9 +1398,14 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     }
     if(url.pathname==='/api/pricing/ensure'){if(Object.keys(input).length)throw new Error('价格参数无效');json(res,200,demo?pricing.status():await pricing.ensureFresh());return;}
     if(url.pathname==='/api/pricing/status'){if(Object.keys(input).length)throw new Error('价格参数无效');json(res,200,pricing.status());return;}
-    if(url.pathname==='/api/pricing/refresh'){if(Object.keys(input).length)throw new Error('价格参数无效');if(demo)throw new Error('演示模式不请求真实价格服务');json(res,200,await pricing.refresh());return;}
+    if(url.pathname==='/api/pricing/refresh'){
+     if(Object.keys(input).length)throw new Error('价格参数无效');if(demo)throw new Error('演示模式不请求真实价格服务');
+     const result=await pricing.refresh();broadcast({method:'bridge/pricingChanged',params:{}});json(res,200,result);return;
+    }
     if(url.pathname==='/api/pricing/model'){if(Object.keys(input).some(k=>!['model','provider'].includes(k)))throw new Error('价格参数无效');json(res,200,{...pricing.get(input.model,input.provider??null),candidates:pricing.candidates(input.model)});return;}
-    if(url.pathname==='/api/pricing/configure'){json(res,200,await pricing.configure(input));return;}
+    if(url.pathname==='/api/pricing/configure'){
+     const result=await pricing.configure(input);broadcast({method:'bridge/pricingChanged',params:{}});json(res,200,result);return;
+    }
     if(url.pathname.startsWith('/api/title-summary/')){
      if(requestAccess!=='local')throw Object.assign(new Error('标题设置仅限本机访问'),{status:403});
      const action=url.pathname.slice('/api/title-summary/'.length);
@@ -1343,47 +1504,61 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname==='/api/rpc'){
      if(localManagement(input?.method))requireLocalManagement(requestAccess);
      if(stopping)throw Object.assign(new Error('Light 正在关闭，此请求未发送'),{code:'CLIENT_CLOSING',outcome:'notExecuted',status:409});
-     if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['method','params','requestId','attachmentIds','fileAttachmentIds','confirmedFileAttachmentIds','confirmed','permissionMode','historyImages'].includes(key)))throw new Error('RPC 请求格式无效');
+     if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['method','params','requestId','attachmentIds','fileAttachmentIds','confirmedFileAttachmentIds','confirmed','permissionMode','historyImages','engine','dshModel'].includes(key)))throw new Error('RPC 请求格式无效');
      if(input.historyImages!==undefined&&(input.historyImages!=='deferred'||!['thread/read','thread/items/list','thread/turns/list'].includes(input.method)))throw new Error('历史图片读取方式无效');
+     dshStartChoice(input);
      const historyGeneration=accountIdentityGeneration;
      if(input.permissionMode!==undefined&&(input.method!=='thread/start'||!validPermissionMode(input.permissionMode)))throw new Error('对话批准方式无效');
+     if(input.engine==='dsh'&&input.permissionMode!==undefined&&input.permissionMode!==(input.params?.sandbox==='danger-full-access'?'full':'request'))throw new Error('DSH 批准方式与实际权限预设不一致。');
      if(MUTATING_METHODS.has(input.method))operations.validate(input.requestId);
-     let params,titleInput;
+     let params,titleInput,humanText;
      try {
       if(input.method==='thread/delete'&&input.confirmed!==true)throw new Error('删除对话需要明确确认');
       if(requestAccess==='lan' && input.method==='account/rateLimitResetCredit/consume' && input.confirmed!==true)throw new Error('使用重置卡需要明确确认');
       if((input.attachmentIds!==undefined||input.fileAttachmentIds!==undefined||input.confirmedFileAttachmentIds!==undefined) && !['turn/start','turn/steer'].includes(input.method))throw new Error('此操作不接受附件');
-      const {inputs:attachmentInputs}=await resolveMessageAttachments(input);
-      params=REMOTE_METHODS.has(input.method)?validateRemote(input.method,input.params||{},{confirmed:input.confirmed,activeEnvironmentId:remoteEnvironment,allowedClientIds:remoteClients}):validateRpc(input.method,input.params||{},{hasAttachments:attachmentInputs.length>0});
-      if(input.method==='turn/start')titleInput=params.input.filter(item=>item.type==='text').map(item=>({type:'text',text:item.text}));
+      const hostPaths=dshMain.has(input.params?.threadId)&&dshMain.history.threads.get(input.params.threadId)?.dshTarget!=='native-wsl';
+      const {inputs:attachmentInputs}=await resolveMessageAttachments(input,{hostPaths});
+      const savedRoot=input.method==='turn/start'&&input.params?.cwd===undefined?dshMain.history.threads.get(input.params?.threadId):null;
+      const rpcParams=savedRoot?{...input.params,cwd:savedRoot.cwd}:input.params||{};
+      params=REMOTE_METHODS.has(input.method)?validateRemote(input.method,rpcParams,{confirmed:input.confirmed,activeEnvironmentId:remoteEnvironment,allowedClientIds:remoteClients}):validateRpc(input.method,rpcParams,{hasAttachments:attachmentInputs.length>0});
+      if(input.method==='turn/start'||input.method==='turn/steer'){
+       const textItems=params.input.filter(item=>item.type==='text').map(item=>({type:'text',text:item.text}));
+       humanText=textItems.map(item=>item.text).join('\n');
+       if(input.method==='turn/start')titleInput=textItems;
+      }
       if(input.method==='remoteControl/pairing/status'&&(!remotePairing||!Object.entries(params).some(([key,value])=>value&&remotePairing[key]===value)))throw new Error('配对码不属于本界面当前请求或已过期，请重新创建配对码');
       if(attachmentInputs.length)params={...params,input:[...params.input.filter(item=>item.text.trim()),...attachmentInputs]};
      } catch(error) {
       if(operations.entries.has(input.requestId))Object.assign(error,{outcome:'unknown',code:'REQUEST_ID_CONFLICT'});
       throw error;
      }
+     const rootCall=input.engine==='dsh'||dshMain.has(params.threadId);
+     const rootList=['thread/list','thread/loaded/list'].includes(input.method)&&(rpc.connected||dshMain.history.threads.size||dshMain.status().available);
      const run=async(currentThread)=>{
       if(params.cwd){try{
-       if(wslCandidate&&isProjectless(params.cwd))await projectlessWslCommand('/bin/test','-d',hostPathToWsl(params.cwd,wslCandidate.distribution));
+       if(wslCandidate&&isProjectless(params.cwd)&&!/^\w:[\\/]/.test(params.cwd))await projectlessWslCommand('/bin/test','-d',hostPathToWsl(params.cwd,wslCandidate.distribution));
        else if(!(await stat(params.cwd)).isDirectory())throw new Error('工作目录不是文件夹');
       }catch(error){error.outcome='notExecuted';throw error;}}
-      if(!rpc.connected)throw Object.assign(new Error(rpc.lastError || 'Codex 正在连接，请稍后重试'),{code:'NOT_CONNECTED',outcome:'notExecuted'});
+      if(!rootCall&&!rootList&&!rpc.connected)throw Object.assign(new Error(rpc.lastError || 'Codex 正在连接，请稍后重试'),{code:'NOT_CONNECTED',outcome:'notExecuted'});
       let effective=params;
-      if(input.method==='thread/fork'&&params.lastTurnId){
+      if(!rootCall&&input.method==='thread/fork'&&params.lastTurnId){
        const toEnginePath=wslCandidate?dir=>wslRuntime.toLinux(dir,wslCandidate):undefined;
        if(!await rpc.supportsTurnFork?.(toEnginePath))throw Object.assign(new Error('当前引擎未提供按回合分支，请更新 Codex 引擎后重试。'),{code:'TURN_FORK_UNSUPPORTED',outcome:'notExecuted'});
       }
       if(input.method==='thread/start'&&!params.cwd){
-       try{effective={...params,cwd:await newProjectlessDirectory()};}
+       try{const host=rootCall&&wslActive&&await dshMain.launcher.target?.()==='windows';effective={...params,cwd:await newProjectlessDirectory(host)};}
        catch{throw Object.assign(new Error('无法创建无项目对话的独立工作目录。'),{outcome:'notExecuted'});}
       }
       if(input.method==='remoteControl/pairing/start')clearPairing();
-      if(['turn/start','review/start','thread/compact/start'].includes(input.method))await readStatisticsAccount();
-      await titleSummary.beforeRpc(input.method,titleInput?{...params,input:titleInput}:params);
-      const identity=input.permissionMode?await permissionIdentity():null;
+      if(!rootCall&&['turn/start','review/start','thread/compact/start'].includes(input.method))await readStatisticsAccount();
+      if(!rootCall)await titleSummary.beforeRpc(input.method,titleInput?{...params,input:titleInput}:params);
+      const identity=input.permissionMode&&!rootCall?await permissionIdentity():null;
       const identityGeneration=accountIdentityGeneration;
-      const forward=()=>input.method==='thread/summary'?titleSummary.summarizeSavedThread(currentThread):input.method==='account/read'?readCurrentAccount():sessions.call(input.method,effective);
-      const output=input.method==='thread/list'?await threadList.http(req,res,params):MUTATING_METHODS.has(input.method)?await threadList.mutate(forward):await forward();statistics.acknowledge(input.method,effective,output);if(output?.thread){artifacts.bindThread(output.thread);files.bindThread(output.thread);}
+      const confirmSteer=!rootCall&&input.method==='turn/steer'?dshWakeup?.beginHumanSteer(params.threadId,params.expectedTurnId):null;
+      const forward=()=>rootCall?(input.method==='thread/start'?dshMain.start(effective,input.dshModel):dshMain.call(input.method,effective,{userEvidence:humanText})):input.method==='thread/loaded/list'?routeRead(input.method,effective):input.method==='thread/summary'?titleSummary.summarizeSavedThread(currentThread):input.method==='account/read'?readCurrentAccount():sessions.call(input.method,effective);
+      const output=input.method==='thread/list'?await dshMain.list(params,rpc.connected?p=>threadList.http(req,res,p):null):MUTATING_METHODS.has(input.method)?await threadList.mutate(forward):await forward();
+      privateReviews.guardResult(output);
+      if(!rootCall)statistics.acknowledge(input.method,effective,output);if(output?.thread){artifacts.bindThread(output.thread);files.bindThread(output.thread);}
       if(identityGeneration===accountIdentityGeneration){
        if(output?.thread)childUsage.remember(output.thread);
        if(input.method==='thread/name/set')mobileNotifications.routes.rename(params.threadId,params.name);
@@ -1391,15 +1566,18 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
        if(input.method==='thread/list'&&!params.archived)for(const thread of output?.data||[])mobileNotifications.rememberThread(thread,true);
        else if(output?.thread)mobileNotifications.rememberThread(output.thread,['thread/start','thread/fork'].includes(input.method));
       }
-      if(output?.thread?.id&&identityGeneration===accountIdentityGeneration)rememberContext(contextFiles,output.thread.id,output.thread.path||contextFiles.get(output.thread.id)||null);
+      if(output?.thread?.id&&identityGeneration===accountIdentityGeneration)bindContextFile(output.thread.id,output.thread.path||contextFiles.get(output.thread.id)||null);
       if(input.method==='account/read'&&identityGeneration===accountIdentityGeneration)observedPermissionIdentity=accountIdentityKey(output);
-      if(input.permissionMode&&output?.thread?.id){
+      if(input.permissionMode&&rootCall)output.sessionPermission={scope:'dsh-main',mode:input.permissionMode};
+      if(input.permissionMode&&!rootCall&&output?.thread?.id){
        const choice={scope:sessionPermissions.scope(identity),mode:input.permissionMode};
        try{output.sessionPermission=await sessionPermissions.access(identity,output.thread.id,choice);}
        catch{output.sessionPermission={...choice,warning:'对话已创建，但批准方式未能保存。'};}
       }
-      titleSummary.acknowledge(input.method,params,output);
+      if(!rootCall)titleSummary.acknowledge(input.method,params,output);
       if(['turn/start','turn/steer'].includes(input.method))artifacts.observe(params.threadId,{type:'userMessage',content:params.input});
+      if(!rootCall&&identityGeneration===accountIdentityGeneration&&input.method==='turn/start'&&output?.turn?.id)dshWakeup?.recordHumanTurn(params.threadId,output.turn.id,humanText);
+      if(confirmSteer&&identityGeneration===accountIdentityGeneration&&output?.turnId===params.expectedTurnId)confirmSteer(humanText);
       if((input.method==='turn/start'&&output?.turn?.id)||(input.method==='turn/steer'&&output?.turnId)){
        const submittedAt=Date.now();let activityWarning;
        try{await projectHistory.recordSubmission(params.threadId,submittedAt);}
@@ -1416,8 +1594,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      };
      const dshGeneration=dsh.generation;
      const result = MUTATING_METHODS.has(input.method)
-       ? await operations.execute(input.requestId,input.method,input.permissionMode?{...params,permissionMode:input.permissionMode}:params,()=>{
-        if(['thread/name/set','thread/archive','thread/delete','thread/summary'].includes(input.method))return sessions.manage(params.threadId,run,{allowActive:input.method==='thread/name/set'});
+       ? await operations.execute(input.requestId,input.method,{...params,...(input.permissionMode?{permissionMode:input.permissionMode}:{}),...(input.engine?{engine:input.engine}:{}),...(input.dshModel?{dshModel:input.dshModel}:{})},()=>{
+        if(!rootCall&&['thread/name/set','thread/archive','thread/delete','thread/summary'].includes(input.method))return sessions.manage(params.threadId,run,{allowActive:input.method==='thread/name/set'});
         return run();
        })
        : await run();
@@ -1439,15 +1617,17 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(demo)throw new Error('演示模式不读取真实 DSH 任务');
      if(!rpc.connected)throw new Error('Codex 尚未连接');
      const snapshot=await dsh.read(input);
-     if(input.kind!=='history'&&input.kind!=='toolDetail')broadcast({method:'bridge/dshSnapshot',params:snapshot});json(res,200,snapshot);return;
+     if(input.kind==='events'||input.kind==='status')broadcast({method:'bridge/dshSnapshot',params:snapshot});json(res,200,snapshot);return;
     }
     if(url.pathname==='/api/respond'){
      if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['id','bridgeRequestToken','result','error'].includes(key))||!validServerRequestId(input.id)||Object.hasOwn(input,'error')===Object.hasOwn(input,'result'))throw new Error('审批响应参数无效');
-     const request=findServerRequest(rpc.requests,input.id);
+     const owner=dshMain.requests.has(input.id)?dshMain:dshWakeup?.approvals.requests.has(input.id)?dshWakeup.approvals:rpc;
+     const request=findServerRequest(owner.requests,input.id);
+     if(request)privateReviews.guard(serverRequestThread(request));
       if(localManagement(request?.method))requireLocalManagement(requestAccess);
       if(!request||typeof input.bridgeRequestToken!=='string'||input.bridgeRequestToken!==presentRequest(request).bridgeRequestToken)throw Object.assign(new Error('该审批已结束或已更新，请刷新待处理请求'),{code:'STALE_APPROVAL',status:409});
-     if(input.error){if(typeof input.error!=='object'||Array.isArray(input.error)||Object.keys(input.error).some(key=>!['code','message'].includes(key))||input.error.code!==-32601||(input.error.message!==undefined&&typeof input.error.message!=='string'))throw new Error('仅支持拒绝未知请求');rpc.respond(input.id,null,{code:-32601,message:'This GUI does not support this request.'});}
-     else rpc.respond(input.id,validateResponse(request,input.result));
+     if(input.error){if(typeof input.error!=='object'||Array.isArray(input.error)||Object.keys(input.error).some(key=>!['code','message'].includes(key))||input.error.code!==-32601||(input.error.message!==undefined&&typeof input.error.message!=='string'))throw new Error('仅支持拒绝未知请求');await owner.respond(input.id,null,{code:-32601,message:'This GUI does not support this request.'});}
+     else await owner.respond(input.id,validateResponse(request,input.result));
      json(res,200,{ok:true});return;
     }
     if(url.pathname==='/api/shutdown'){
@@ -1505,20 +1685,27 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   }
   if(method==='remoteControl/pairing/status'&&result?.claimed)clearPairing();
  }
- function broadcast(message,{localOnly=false}={}){localOnly=localOnly||localManagement(message.method);const exposed=message.id!==undefined&&typeof message.method==='string'?presentRequest(message):message;const event=`data: ${JSON.stringify(exposed)}\n\n`;for(const [res,access] of streams){if(res.destroyed){streams.delete(res);continue;}if(localOnly&&access!=='local')continue;if(res.writableLength>4*1024*1024){streams.delete(res);res.destroy();}else res.write(event);}}
- function resetThreadReads(){threadReads.reset();resetCompanionTurnScan();mobileNotifications.reset();broadcast({method:'bridge/threadReads',params:threadReads.snapshot()});refreshCompanionTurns();}
+ function broadcast(message,{localOnly=false}={}){if(message.method==='bridge/threadSessions')message={...message,params:threadSnapshot()};localOnly=localOnly||localManagement(message.method);const exposed=message.id!==undefined&&typeof message.method==='string'?presentRequest(message):message;const event=`data: ${JSON.stringify(exposed)}\n\n`;for(const [res,access] of streams){if(res.destroyed){streams.delete(res);continue;}if(localOnly&&access!=='local')continue;if(res.writableLength>4*1024*1024){streams.delete(res);res.destroy();}else res.write(event);}}
+ function resetThreadReads(){dshMain.pages.clear();threadReads.reset();resetCompanionTurnScan();mobileNotifications.reset();broadcast({method:'bridge/threadReads',params:threadReads.snapshot()});refreshCompanionTurns();}
  providerLogin.on('event',event=>broadcast(event,{localOnly:true}));
  accountLogin.on('event',event=>{if(['starting','loggingOut','completed','loggedOut','unknown','closed'].includes(event.params.state))clearStatisticsAccount();if(['completed','failed','canceled','loggedOut','unknown','closed'].includes(event.params.state)){for(const entry of operations.entries.values())if(entry.method==='account/start'&&entry.result){delete entry.result.authUrl;delete entry.result.verificationUrl;delete entry.result.userCode;entry.result.redacted=true;}}broadcast(event);if(event.params.state==='loggedOut'){resetSideAccount();resetThreadReads();}});
  terminal.on('event',broadcast);
- function clearDsh(){desktopSleep?.clearChildren();dsh.clear().then(()=>{dshResetError=null;},error=>{dshResetError=error?.message||'子代理读取会话清理失败';});}
+ function clearDsh(){runSources.clear();desktopSleep?.clearChildren();dsh.clear().then(()=>{dshResetError=null;},error=>{dshResetError=error?.message||'子代理读取会话清理失败';});}
  if(windowsMcp?.active)releaseWindowsMcpOnCompletion(rpc,
   ()=>broadcast({method:'bridge/warning',params:{message:'未确认电脑控制已交还。如仍显示蓝色边框，请移动鼠标或按 Ctrl + Alt + Shift + Backspace 接管。'}}));
- rpc.on('event',message=>{
+ rpc.on('event',observeEngine);
+ function observeEngine(message){
+  if(privateReviews.remember(message.params?.thread)||privateReviews.has(serverRequestThread(message))){
+   if(message.id!==undefined && findServerRequest(rpc.requests,message.id))
+    rpc.respond(message.id,null,{code:-32600,message:'Interactive actions are unavailable in private review threads.'});
+   return;
+  }
+  const rootEvent=message.params?.engine==='dsh';
   if(message.method==='account/updated')sideAccountNeedsRead=true;
   if(message.method==='bridge/providerChanged'||(message.method==='account/login/completed'&&message.params?.success===true)||(message.method==='bridge/status'&&message.params?.connected===false))resetSideAccount();
   if(sideChats.observe(message)){sessions.observe(message);statistics.observe(message);return;}
-  if(message.method==='bridge/providerChanged'){resetThreadReads();quotaEstimateRead=null;}
-  if(titleSummary.observe(message))return;
+  if(message.method==='bridge/providerChanged'){clearStatisticsAccount();resetThreadReads();quotaEstimateRead=null;}
+  if(!rootEvent&&titleSummary.observe(message))return;
   if(message.method==='account/updated'||(message.method==='bridge/status'&&message.params?.connected===false))clearStatisticsAccount();
   const threadId=message.params?.threadId||message.params?.thread?.id;
   if(message.method==='account/rateLimits/updated')quotaEstimateRead=null;
@@ -1534,7 +1721,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   threadReads.observe(message);
   mobileNotifications.observe(message);
    if(message.method==='bridge/status'){
-    if(message.params?.connected===true)refreshCompanionTurns();
+    if(message.params?.connected===true){refreshCompanionTurns();defaultDsh?.start();}
     else resetCompanionTurnScan();
    }
    if(threadId&&message.method==='thread/status/changed'){
@@ -1543,14 +1730,16 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    }
    if(threadId&&['turn/completed','turn/interrupted','thread/closed'].includes(message.method))companionTurnScan?.announced.delete(threadId);
   const priorStatistics=statistics.revision;
-  statistics.observe(message);sessions.observe(message);threadList.observe(message);
+  if(!rootEvent){statistics.observe(message);sessions.observe(message);}else if(['turn/started','turn/completed','thread/status/changed'].includes(message.method)){broadcast({method:'bridge/threadSessions'});desktopSleep?.update();}
+  threadList.observe(message);
   // Only the first visible delta changes turn latency. Stream chunks after it
   // should not cause another statistics query on an open dashboard.
   if(message.method==='item/agentMessage/delta' && statistics.revision!==priorStatistics)
    broadcast({method:'bridge/statisticsUpdated',params:{}});
+  if(message.method==='bridge/providerChanged'||message.method==='bridge/status'&&message.params?.connected===false)dshWakeup?.revokeApprovals();
   if(message.method==='bridge/status'&&message.params?.connected===true)void dshWakeup?.refreshAccount();
   if(message.method==='account/updated'||message.method==='account/login/completed'){void dshWakeup?.refreshAccount({changed:true});}
-  if(['item/started','item/completed'].includes(message.method)){try{dshWakeup?.observe(threadId,message.params?.item);}catch{dshWakeup?.close();dshWakeupError='Callback binding persistence failed; automatic wakeup disabled.';}}
+  if(['item/started','item/completed'].includes(message.method)){try{dshWakeup?.observe(threadId,message.params?.item,message.params?.turnId);}catch{dshWakeup?.close();dshWakeupError='Callback binding persistence failed; automatic wakeup disabled.';}}
   if(message.method==='account/updated'||(message.method==='bridge/status'&&message.params?.connected===false)){pluginActions.clear();configSettings.clear();clearDsh();}
   accountLogin.observe(message);
   if(message.method==='account/login/completed'){clearDsh();return;}
@@ -1563,6 +1752,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(['thread/archived','thread/deleted'].includes(message.method)){
    contextFiles.delete(message.params?.threadId);contextLive.delete(message.params?.threadId);timingCache.delete(message.params?.threadId);
   }
+  if(threadId&&['thread/deleted','thread/archived'].includes(message.method)&&dshWakeup)
+   for(const b of dshWakeup.approvals.bindings.values())if(b.threadId===threadId)dshWakeup.approvals.revoke(b);
   if(message.method==='remoteControl/status/changed')observeRemote('remoteControl/status/read',{},message.params);
   if(['item/started','item/completed'].includes(message.method)){
    const item=message.params?.item;
@@ -1572,7 +1763,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     broadcast({method:'bridge/questionIgnored',params:{threadId,itemId:item.id}});
   }
   broadcast(message);
- });
+ }
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
  origin=`http://127.0.0.1:${server.address().port}`;
  if(nodeUpdates&&!client){
@@ -1596,9 +1787,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(serviceShutdown)return serviceShutdown;
   stopping=true;desktopSleep?.close();stopAutomaticUpdates?.();stopNodeUpdates?.();runtimeAutomation?.close();dshWakeup?.close();configSettings.clear();gitActions.plans.clear();pluginActions.clear();
   for(const timer of loginTimers)clearTimeout(timer);loginTimers.clear();usageScan?.abort();clearPairing();
-  const stopEngine=(async()=>{try{await Promise.all([sessions.close(),dsh.close(),titleSummary.close()]);}finally{await rpc.close(options);engineStopped=true;}})();
+  const stopEngine=(async()=>{try{runSources.clear();await defaultDsh?.close();await dshMain.close();await Promise.all([sessions.close(),dsh.close(),titleSummary.close()]);}finally{await rpc.close(options);engineStopped=true;}})();
   const closeTunnel=async()=>{await tunnel.close();await tunnelQueue;await sshRelay?.close();};
-  serviceShutdown=Promise.all([lan.close(),closeTunnel(),terminal.close(),accountLogin.close(),providerLogin.close(),providerQuota.close(),Promise.resolve(runtime.close?.()),Promise.resolve(appUpdates.close?.()),stopEngine]).then(async()=>{
+  serviceShutdown=Promise.all([conversationMeter.clear(),lan.close(),closeTunnel(),terminal.close(),accountLogin.close(),providerLogin.close(),providerQuota.close(),Promise.resolve(runtime.close?.()),Promise.resolve(appUpdates.close?.()),stopEngine]).then(async()=>{
    await automaticStartup;await runtimeAutomation?.queue;await usageScanPromise?.catch(()=>{});
    await Promise.all([uploads.close(),fileUploads.close(),statistics.close(),pricing.close(),artifacts.close(),files.close()]);
    await desktopState?.queue;await projects.queue;
@@ -1627,6 +1818,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(!stopping)return rpc.start();
   return null;
  })().catch(error=>{rpc.lastError=error.message;return null;});
+ void started.then(()=>{if(!stopping&&rpc.connected)defaultDsh?.start();});
  void windowsMcp?.prepare(reloadComputerTools);
  return {runtimeDescriptor,server,lan,rpc,sessions,statistics,artifacts,operations,uploads,fileUploads,dsh,terminal,runtime,appUpdates,projectStore:projects,reopenEndpoint:reopener?.endpoint,origin,token,url:`${origin}/#token=${token}`,close,started};
 }
