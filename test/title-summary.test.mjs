@@ -12,7 +12,7 @@ function fixture(options={}){
  const rpc={connected:true,respond(id,result,error){calls.push({method:'respond',id,error});},async call(method,params){
   calls.push({method,params:structuredClone(params)});
   if(method==='model/list')return {data:[{model:'chosen-model',displayName:'Chosen',hidden:false}],nextCursor:null};
-  if(method==='config/read')return {config:{mcp_servers:{'safe-name':{secret:'PRIVATE_MCP_CONFIG'}}}};
+  if(method==='config/read')return {config:{mcp_servers:{'safe-name':{command:'bridge',args:['PRIVATE_MCP_CONFIG']},'remote.test':{url:'https://name:PRIVATE_MCP_CONFIG@example.test/PRIVATE_MCP_CONFIG?key=PRIVATE_MCP_CONFIG'}}}};
   if(method==='thread/read')return {thread:{id:params.threadId,name:names.get(params.threadId)||null}};
   if(method==='thread/items/list')return {data:options.savedItems||[],nextCursor:null};
   if(method==='thread/start'){const thread={id:'summary',cwd:params.cwd,ephemeral:options.unsafe?false:true};service.observe({method:'thread/started',params:{thread}});return {thread,sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never',instructionSources:[],...options.startResponse};}
@@ -52,7 +52,9 @@ test('one selected-model title inference uses an empty ephemeral cwd, restricted
  const h=fixture();await h.service.configure({enabled:true,model:'chosen-model'});h.first('original','用户原文'.repeat(2000));await h.service.queue;
  assert.equal(h.names.get('original'),'精简的测试标题');assert.equal(h.calls.filter(row=>row.method==='turn/start').length,1);
  const start=h.calls.find(row=>row.method==='thread/start').params,turn=h.calls.find(row=>row.method==='turn/start').params;
- assert.equal(start.ephemeral,true);assert.equal(start.sandbox,'read-only');assert.equal(start.model,'chosen-model');assert.equal(start.approvalPolicy,'never');assert.equal(start.config.features.shell_tool,false);assert.equal(start.config.features.hooks,false);assert.equal(start.config.features.goals,false);assert.equal(start.config.tools.experimental_request_user_input.enabled,false);assert.equal(start.experimentalRawEvents,true);assert.equal(start.config.web_search,'disabled');assert.deepEqual(start.config.mcp_servers,{'safe-name':{enabled:false}});assert.ok(!JSON.stringify(start).includes('PRIVATE_MCP_CONFIG'));assert.equal(start.config.project_doc_max_bytes,0);
+ assert.equal(start.ephemeral,true);assert.equal(start.sandbox,'read-only');assert.equal(start.model,'chosen-model');assert.equal(start.approvalPolicy,'never');assert.equal(start.config.features.shell_tool,false);assert.equal(start.config.features.hooks,false);assert.equal(start.config.features.goals,false);assert.equal(start.config.tools.experimental_request_user_input.enabled,false);assert.equal(start.experimentalRawEvents,true);assert.equal(start.config.web_search,'disabled');
+ assert.deepEqual(start.config.mcp_servers,{'safe-name':{command:'bridge',enabled:false},'remote.test':{url:'https://example.test',enabled:false}});
+ assert.ok(!JSON.stringify(start).includes('PRIVATE_MCP_CONFIG'));assert.equal(start.config.project_doc_max_bytes,0);
  assert.equal(turn.threadId,'summary');assert.equal(turn.model,'chosen-model');assert.deepEqual(turn.sandboxPolicy,{type:'readOnly',networkAccess:false});assert.equal(JSON.parse(turn.input[0].text).user_text.length,4000);assert.ok(!JSON.stringify(turn.input).includes('PRIVATE_FILE'));assert.equal(turn.outputSchema.additionalProperties,false);await assert.rejects(fs.stat(start.cwd),{code:'ENOENT'});
  h.service.beforeRpc('turn/start',{threadId:'original',input:[{type:'text',text:'second'}]});h.service.observe({method:'turn/completed',params:{threadId:'original',turn:{id:'second',status:'completed'}}});await h.service.queue;assert.equal(h.calls.filter(row=>row.method==='turn/start').length,1);await h.service.close();
 });

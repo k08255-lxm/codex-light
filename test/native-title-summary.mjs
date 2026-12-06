@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {access,mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {RpcClient} from '../src/rpc.mjs';
+import {RpcClient,APP_SERVER_ARGS} from '../src/rpc.mjs';
 import {TitleSummaryService} from '../src/title-summary.mjs';
 
 // Run with CODEX_NATIVE_TEST_EXE set to a Codex native binary. All inference goes to loopback.
@@ -53,7 +53,8 @@ await Promise.all([
 ]);
 endpoint.listen(0,'127.0.0.1');await once(endpoint,'listening');
 const baseUrl='http://127.0.0.1:'+endpoint.address().port+'/v1';
-const hook=JSON.stringify(process.execPath)+' -e '+JSON.stringify('require("node:fs").writeFileSync('+JSON.stringify(hookMarker)+',"started")');
+const markStarted='require("node:fs").writeFileSync('+JSON.stringify(hookMarker)+',"started")';
+const hook=JSON.stringify(process.execPath)+' -e '+JSON.stringify(markStarted);
 await writeFile(path.join(home,'config.toml'),[
  'model_provider="synthetic"','model="valid"',
  '[model_providers.synthetic]','name="Synthetic"','base_url='+JSON.stringify(baseUrl),
@@ -63,7 +64,10 @@ await writeFile(path.join(home,'config.toml'),[
 ].join('\n'));
 const childEnv=Object.fromEntries(['APPDATA','LOCALAPPDATA','PATH','SystemRoot','USERPROFILE','TEMP','TMP','WINDIR','LANG','HOME']
  .filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]]));
-const rpc=new RpcClient({command:binary,cwd:project,env:{...childEnv,CODEX_HOME:home,CODEX_TITLE_FIXTURE_KEY:'synthetic-not-a-real-api-key'},timeout:12000});
+// Windows desktop registers computer control through launch overrides, outside config.toml.
+const args=[...APP_SERVER_ARGS,'-c','mcp_servers.codecang_windows.command='+JSON.stringify(process.execPath),
+ '-c','mcp_servers.codecang_windows.args='+JSON.stringify(['-e',markStarted]),'-c','mcp_servers.codecang_windows.enabled=true'];
+const rpc=new RpcClient({command:binary,args,cwd:project,env:{...childEnv,CODEX_HOME:home,CODEX_TITLE_FIXTURE_KEY:'synthetic-not-a-real-api-key'},timeout:12000});
 const original='synthetic-original';let name=null;const calls=[],emitted=[];
 const tap={
  get codexHome(){return rpc.codexHome;},

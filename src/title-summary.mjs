@@ -276,7 +276,16 @@ export class TitleSummaryService {
   if(!response?.config||typeof response.config!=='object'||Array.isArray(response.config))throw titleError('无法确认标题会话的 MCP 配置。');
   const servers=response.config.mcp_servers??{};
   if(typeof servers!=='object'||Array.isArray(servers)||!Object.keys(servers).every(valid))throw titleError('标题会话的 MCP 配置格式无效。');
-  return Object.fromEntries(Object.keys(servers).map(name=>[name,{enabled:false}]));
+  // Per-thread overrides must still describe a transport, including for MCPs
+  // supplied by the launcher. Disabled entries need no args, headers or URL tokens.
+  return Object.fromEntries(Object.entries(servers).map(([name,server])=>{
+   if(typeof server?.command==='string'&&server.command)return [name,{enabled:false,command:server.command}];
+   if(typeof server?.url==='string'&&URL.canParse(server.url)){
+    const url=new URL(server.url);
+    if(['http:','https:'].includes(url.protocol))return [name,{enabled:false,url:url.origin}];
+   }
+   throw titleError('无法确认标题会话的 MCP 连接方式。');
+  }));
  }
  async summarize(entry){
   const fallbackWritten=Boolean(await entry.fallback);if(!this.current(entry))return;
