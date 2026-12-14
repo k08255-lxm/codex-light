@@ -62,7 +62,7 @@ lines.on('line',async line=>{
  starting=true;clearTimeout(timer);storageBridge.enable(message.storageNative===true);
  try{
   // The host assigns this process to its kill-on-close Job before sending start.
-  app=await createServer({nativeStorage:storageBridge,demo:args.includes('--demo'),reopen:false,desktop:true,desktopUpdateTransport:message.updateTransport??'msi',onDesktopKeepAwake:setKeepAwake,onDesktopPickFolder:pickFolder,onDesktopLaunchInstaller:(file,metadata)=>installers.launch(file,metadata),onDesktopTheme:(theme,visualStyle)=>{
+  app=await createServer({nativeStorage:storageBridge,demo:args.includes('--demo'),reopen:false,desktop:true,desktopBrowser:true,desktopUpdateTransport:message.updateTransport??'msi',onDesktopKeepAwake:setKeepAwake,onDesktopPickFolder:pickFolder,onDesktopLaunchInstaller:(file,metadata)=>installers.launch(file,metadata),onDesktopTheme:(theme,visualStyle)=>{
    if(!['light','dark'].includes(theme)||(visualStyle!==undefined&&!VISUAL_STYLES.includes(visualStyle)))throw new Error('无效原生主题');
    if(!stopping)process.stdout.write(JSON.stringify({type:'theme',theme,...(visualStyle===undefined?{}:{visualStyle})})+'\n');
   },cwd:'',command:args.includes('--demo')?'demo-unused':'codex'});

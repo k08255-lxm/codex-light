@@ -1,6 +1,7 @@
 // Usage & performance analytics. Strictly follows STATISTICS-CONTRACT: POST /api/statistics/query|import.
 // Light (observed by this app) and Local (imported Codex logs) are separate scopes and never summed.
 import { el, compact, integer, percent, usd, seconds, rate, localTime, windowLabel, UNKNOWN } from './format.js';
+import {formatBalance} from '../account-quota.js';
 import { barChart } from './chart.js';
 import {currencies} from '../preferences.js';
 import {createCostCurrency} from './cost-currency.js';
@@ -248,7 +249,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
   overview.append(kpis,breakdown,trend);
 
   const perf = el(document, 'section', 'perf-strip'); perf.setAttribute('aria-label', '性能');
-  const balance=el(document,'section','subscription-balance');balance.hidden=!readQuota;
+  const balance=el(document,'section','subscription-balance');balance.hidden=true;
   const balanceTitle=el(document,'h2','','预估订阅总额'),balanceRows=el(document,'div','balance-windows'),balanceNote=el(document,'p','balance-note');
   balance.append(balanceTitle,balanceRows,balanceNote);
   balanceNote.textContent='正在读取订阅额度…';
@@ -276,6 +277,16 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     try{
       const result=await readQuota();
       if(generation!==quotaGeneration||!active)return;
+      if(result.balances?.length){
+        quotaWindows=[];balance.hidden=false;balanceTitle.textContent='API 余额';
+        balanceRows.replaceChildren(el(document,'strong','',formatBalance(result.balances)));
+        balanceNote.textContent='供应商返回 · '+localTime(result.checkedAt);
+        range.updateReset();return;
+      }
+      balanceTitle.textContent='预估订阅总额';
+      if(result.applicable===false){
+        balance.hidden=true;quotaWindows=[];balanceRows.replaceChildren();balanceNote.textContent='';range.updateReset();return;
+      }
       const windows=result.windows||[];
       quotaWindows=windows;
       renderBalanceRows(windows);
@@ -687,7 +698,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
     scopeSummary.textContent = '数据口径 · ' + (ui.scope === 'local' ? 'Codex 日志' : '本应用观测') + (c?.partial ? ' · 部分覆盖' : '');
   }
 
-  costCurrency.watch(()=>{render();renderBalanceRows(quotaWindows);});
+  costCurrency.watch(()=>{render();if(quotaWindows.length)renderBalanceRows(quotaWindows);});
   render();
   return {
     usageUpdated,
@@ -709,7 +720,7 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
         else if(info?.available&&info.fetchedAt!==data?.pricing?.fetchedAt)load('',true);
       }).catch(()=>{});
     },
-    deactivate() { filters.close();range.close();costPopup.close();active = false;quotaGeneration++;quotaRead=null;clearTimeout(liveRefresh);liveRefresh=null;syncRangeClock();generation++; loading = false;setWaiting(false);host.removeAttribute('aria-busy'); },
-    reset() { filters.close();data = null;quotaGeneration++;quotaRead=null;quotaWindows=[];balance.hidden=!readQuota;balanceRows.replaceChildren();balanceNote.textContent='正在读取订阅额度…';range.close();range.updateReset();resetPaging();render(); },
+    deactivate() { filters.close();range.close();costPopup.close();active = false;quotaGeneration++;quotaRead=null;balance.hidden=true;clearTimeout(liveRefresh);liveRefresh=null;syncRangeClock();generation++; loading = false;setWaiting(false);host.removeAttribute('aria-busy'); },
+    reset() { filters.close();data = null;quotaGeneration++;quotaRead=null;quotaWindows=[];balance.hidden=true;balanceRows.replaceChildren();balanceNote.textContent='正在读取订阅额度…';range.close();range.updateReset();resetPaging();render(); },
   };
 }

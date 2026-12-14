@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import {validServerRequestId,serverRequestKey,findServerRequest,removeServerRequest,serverRequestThread} from './server-requests.mjs';
 
@@ -21,6 +21,17 @@ function historyReply(parts, tail, pending) {
   const id=/^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(\d+)\s*,\s*"result"\s*:/.exec(prefix)?.[1];
   const request=id && pending.get(Number(id));
   return request && ['thread/items/list','thread/turns/list','thread/read'].includes(request.method) ? request : null;
+}
+// A desktop launched by an installer may inherit the machine TEMP. Codex
+// then tries to grant its workspace sandbox access to Windows\Temp.
+export function windowsEngineEnv(env, platform=process.platform) {
+  if(platform!=='win32'||!env?.LOCALAPPDATA||!(env.SystemRoot||env.SYSTEMROOT))return env;
+  const system=path.win32.join(env.SystemRoot||env.SYSTEMROOT,'Temp');
+  const user=path.win32.join(env.LOCALAPPDATA,'Temp');
+  const inherited=Object.keys(env).filter(k=>/^(temp|tmp|tmpdir)$/i.test(k)&&
+    typeof env[k]==='string'&&path.win32.relative(system,env[k])==='');
+  if(!inherited.length||!path.win32.isAbsolute(user)||!statSync(user,{throwIfNoEntry:false})?.isDirectory())return env;
+  return {...env,...Object.fromEntries(inherited.map(key=>[key,user]))};
 }
 export class RpcClient extends EventEmitter {
   constructor({ command = process.env.CODEX_LIGHT_CODEX || 'codex', args = [...APP_SERVER_ARGS], cwd = process.cwd(), timeout = 60000, closeTimeout = 1500, spawnProcess = spawn, env, mapRequest, mapResponse } = {}) {
@@ -59,7 +70,7 @@ export class RpcClient extends EventEmitter {
     this.started = true;
     try {
       if (/\.(cmd|bat)$/i.test(this.command)) throw failure('请选择 Codex 原生 .exe 路径，不要选择 .cmd/.bat 包装器。', 'INVALID_COMMAND');
-      const child = this.child = this.spawnProcess(this.command, this.args, { cwd:this.cwd, ...(this.env?{env:this.env}:{}), windowsHide:true, shell:false, stdio:['pipe','pipe','pipe'] });
+      const child = this.child = this.spawnProcess(this.command, this.args, { cwd:this.cwd, env:windowsEngineEnv(this.env??process.env), windowsHide:true, shell:false, stdio:['pipe','pipe','pipe'] });
       child.stdout.setEncoding('utf8'); child.stdout.on('data', data => this.consume(data));
       child.stderr.setEncoding('utf8'); child.stderr.on('data', () => {}); // Never send raw stderr/config/credentials to UI or disk.
       child.on('error', error => this.fail(failure(`无法启动 Codex：${error.code || error.message}`, 'SPAWN_FAILED')));

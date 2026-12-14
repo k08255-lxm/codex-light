@@ -1,11 +1,11 @@
 {
   "component": "codex-light-dsh-bridge",
-  "version": "0.8.0-light.7",
+  "version": "0.8.0-light.8",
   "upstreamVersion": "0.8.0",
   "entry": "src/light-entry.mjs",
-  "dshRuntime": "0.2.2 / 0.2.3-alpha.1 / 0.2.3-alpha.2 / 0.2.3-alpha.3",
+  "dshRuntime": "0.2.2 / 0.2.3-alpha.1 / 0.2.3-alpha.2 / 0.2.3-alpha.3 / 0.2.3-alpha.4 / 0.3.0-alpha.1 / 0.3.0-rc.2",
   "nodeRuntime": "DSH-version-matched Node with SQLite",
   "dependencyCount": 96,
-  "lockSha256": "53bcf929b4a08623cc9b62751eb87b1ca0056d8f15dddf9574ed53ae4163deb3",
+  "lockSha256": "74fc77c995f7fdfb393a8cfdd8adb613b10e17cad93e18a9eb3d8291e6ba4e55",
   "licenses": "licenses/manifest.json"
 }

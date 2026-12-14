@@ -236,7 +236,7 @@ public class CodexLightBridge {
 
     @JavascriptInterface
     public String getAppVersion() {
-        return "1.0.0";
+        return "1.0.1";
     }
 
     @JavascriptInterface

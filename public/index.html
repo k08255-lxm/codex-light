@@ -115,6 +115,7 @@
     <header class="stage-bar">
       <div class="crumbs"><span id="project-name" class="crumb-project">工作区</span><span class="crumb-sep" aria-hidden="true">/</span><span class="thread-identity"><strong id="thread-title">新对话</strong><span id="thread-engine" class="engine-label" hidden title="主引擎"></span></span><span id="thread-load-indicator" aria-hidden="true"></span><span id="thread-open-status" class="sr-only" role="status"></span></div>
       <div class="stage-actions">
+        <button id="open-browser" hidden class="btn ghost small" aria-pressed="false" aria-label="网页预览" title="打开浏览器，选取网页元素"><span data-icon="globe"></span><span class="label">浏览器</span></button>
         <button id="toggle-details" class="btn ghost small" aria-pressed="false" aria-controls="details" aria-label="子代理" title="子代理"><span data-icon="branch"></span><span class="label">子代理</span></button>
         <button id="thread-menu-button" class="btn icon-only ghost" aria-label="对话操作" aria-haspopup="menu" aria-expanded="false" title="对话操作"><span data-icon="more"></span></button>
       </div>
@@ -151,6 +152,7 @@
     <section id="approvals" class="tray approvals" aria-label="待处理请求" aria-live="polite"></section>
     <footer class="composer-dock">
       <section id="cwd-setup" class="cwd-setup hidden" aria-label="选择工作目录"><label for="cwd-inline-input">项目文件夹的绝对路径</label><div><input id="cwd-inline-input" placeholder="例如 C:\Users\USER\Projects\my-app" autocomplete="off"><button id="cwd-inline-save" type="button" class="btn primary">使用此目录</button><button id="cwd-inline-cancel" type="button" class="btn">取消</button></div></section>
+      <div id="turn-recovery" class="hidden" role="status"><span></span><button type="button" class="btn small"></button></div>
       <div id="send-state" class="send-state hidden" role="status"><span id="send-state-text"></span><button id="send-state-action" type="button" class="btn small hidden"></button></div>
       <div id="activity" class="activity" role="status"></div>
       <section id="queue" class="queue hidden" aria-label="排队消息" aria-live="polite"></section>
@@ -166,7 +168,7 @@
         <div class="composer-row">
           <div class="composer-tools">
             <button id="add-attachment" type="button" class="tool" title="添加图片" aria-label="添加图片"><span data-icon="image"></span></button>
-            <button id="add-file" type="button" class="tool" title="添加文件（发送路径引用）" aria-label="添加文件"><span data-icon="file"></span></button>
+            <button id="add-file" type="button" class="tool" title="添加文件或音频" aria-label="添加文件"><span data-icon="file"></span></button>
             <input id="file-attachment-input" class="sr-only" type="file" multiple tabindex="-1"><input id="attachment-input" class="sr-only" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif" multiple tabindex="-1">
             <button type="button" id="permissions-info" class="tool" title="权限策略：继承 Codex 当前配置"><span data-icon="shield"></span><span class="label">权限</span></button>
           </div>
@@ -178,7 +180,7 @@
               <div id="reasoning-controls">
                 <div class="reasoning-heading"><label class="reasoning-fast" title="Fast 模式"><span data-icon="bolt"></span><span class="sr-only">Fast 模式</span><input id="fast-toggle" type="checkbox" role="switch"></label><button type="button" id="speed-list-open" class="speed-entry hidden" aria-haspopup="menu" aria-expanded="false" aria-controls="speed-options"><span data-icon="bolt"></span><span class="sr-only">响应速度，<span id="speed-current">标准</span></span></button><output id="reasoning-label" for="reasoning-range">默认</output><button type="button" id="reasoning-reset" aria-label="恢复模型默认思考强度" title="恢复模型默认思考强度"><span data-icon="reset"></span></button></div>
                 <button type="button" id="model-list-open" aria-label="选择模型"><span id="reasoning-model-name">默认模型</span><span><span data-icon="right"></span></span></button>
-                <div id="reasoning-track" class="reasoning-track"><div id="reasoning-ticks" aria-hidden="true"></div><span class="effort-thumb" aria-hidden="true"></span><input id="reasoning-range" type="range" min="0" max="0" step="1" value="0" aria-label="思考强度"></div>
+                <div class="effort-row"><div id="reasoning-track" class="reasoning-track"><div id="reasoning-ticks" aria-hidden="true"></div><span class="effort-thumb" aria-hidden="true"></span><input id="reasoning-range" type="range" min="0" max="0" step="1" value="0" aria-label="思考强度"></div><button id="persistent-effort" type="button" hidden aria-label="持续思考" title="持续工作，使用额度消耗更快">∞</button></div>
               </div>
               <div id="reasoning-model-list" class="reasoning-model-list hidden" role="group" aria-label="可用模型"><div class="model-list-head"><button type="button" id="model-list-back" aria-label="返回思考强度"><span data-icon="left"></span></button><strong>选择模型</strong></div><div id="model-options"></div></div>
               <div id="reasoning-speed-list" class="hidden">
@@ -395,7 +397,7 @@
                 <fieldset class="provider-setting"><legend>思考强度</legend><div class="provider-setting-meta"><small data-source="reasoningEfforts"></small><button type="button" data-auto="reasoningEfforts">恢复自动</button></div><div id="provider-efforts"></div></fieldset>
                 <div class="provider-capability-grid">
                   <div class="provider-setting"><label for="provider-default-effort">默认思考强度</label><small data-source="defaultReasoningEffort"></small><button type="button" data-auto="defaultReasoningEffort">恢复自动</button><select id="provider-default-effort"></select></div>
-                  <div class="provider-setting"><label for="provider-images">图片输入</label><small data-source="inputModalities"></small><button type="button" data-auto="inputModalities">恢复自动</button><select id="provider-images"><option value="unknown" disabled>未声明</option><option value="text">仅文本</option><option value="text,image">支持识图</option><option value="image" hidden>仅图片</option><option value="empty" hidden>未提供输入类型</option></select></div>
+                  <div class="provider-setting"><label for="provider-images">输入能力</label><small data-source="inputModalities"></small><button type="button" data-auto="inputModalities">恢复自动</button><select id="provider-images"><option value="unknown" disabled>未声明</option><option value="text">仅文本</option><option value="text,image">支持识图</option><option value="text,audio">文本和音频</option><option value="text,image,audio">文本、图片和音频</option><option value="audio" hidden>仅音频</option><option value="image,audio" hidden>图片和音频</option><option value="image" hidden>仅图片</option><option value="empty" hidden>未提供输入类型</option></select></div>
                 </div>
                 <div class="provider-setting"><label for="provider-model-window">上下文窗口</label><small data-source="contextWindow"></small><button type="button" data-auto="contextWindow">恢复自动</button><div class="provider-window-field"><input id="provider-model-window" type="text" inputmode="numeric" autocomplete="off" placeholder="未声明"><span>tokens</span></div></div>
               </div>

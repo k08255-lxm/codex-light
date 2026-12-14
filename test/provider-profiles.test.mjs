@@ -61,6 +61,14 @@ test('discovers the supplied auth file, preserves rotated tokens and separates u
   const store = new ProviderProfiles({authPath:() => authPath});
   const original = credentials('one');
   await writeFile(authPath, JSON.stringify(original));
+  assert.equal(await store.active(), null);
+  await writeFile(authPath, JSON.stringify(credentials('two')));
+  const {profiles:[saved, current]} = await store.list();
+  assert.equal(saved.email, 'one@example.test');
+  assert.equal(saved.currentLogin, false);
+  assert.equal(current.currentLogin, true);
+  await store.remove(current.id);
+  await writeFile(authPath, JSON.stringify(original));
   const {profiles:[one]} = await store.list();
   assert.equal(one.currentLogin, true);
   assert.equal(one.email, 'one@example.test');
@@ -72,6 +80,7 @@ test('discovers the supplied auth file, preserves rotated tokens and separates u
   assert.equal(await store.captureAuth(one.id, credentials('one', 3), privateOne.credentialVersion), true);
   assert.equal(await store.captureAuth(one.id, credentials('one', 4), privateOne.credentialVersion), false);
   assert.equal((await store.resolve(one.id)).auth.tokens.refresh_token, 'synthetic-refresh-3');
+  await store.importData(credentials('two'));
   await writeFile(authPath, JSON.stringify(credentials('two')));
   const both = await store.list();
   assert.deepEqual(both.profiles.map(p => p.currentLogin), [false,true]);

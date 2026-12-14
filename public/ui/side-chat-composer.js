@@ -1,5 +1,6 @@
-import {AttachmentDraft,FileAttachmentDraft,validateFileSelection,validateImageSelection,fileAttachmentCard} from '../attachments.js';
-import {permissionChoices,permissionForMode} from '../session-controls.js';
+import {AttachmentDraft,FileAttachmentDraft,validateFileSelection,validateImageSelection,fileAttachmentCard,mediaLabel} from '../attachments.js';
+import {mountEffortSlider} from './effort-slider.js';
+import {permissionChoices,permissionForMode,supportsTier} from '../session-controls.js';
 import {effortLabel,reasoningChoices,switchedReasoning} from '../reasoning.js';
 import {icon} from '../icons.js';
 import {pastedFiles,isImageFile} from './paste.js';
@@ -40,7 +41,67 @@ export function mountSideChatComposer({document,form,field,send,current,getModel
   return trigger;
  }
  const addImage=pick(true),addFile=pick(false);
- tools.append(permission,send);
+ tools.append(permission);
+ const picker=mountPicker();
+ tools.append(send);
+ function mountPicker(){
+  const source=document.getElementById?.('reasoning-controls');
+  if(!source)return;
+  preferences.hidden=true;
+  const root=make('div','model-control'),trigger=make('button','tool side-model-trigger'),popup=make('section','reasoning-popover hidden');
+  trigger.type='button';trigger.setAttribute('aria-haspopup','dialog');trigger.setAttribute('aria-expanded','false');
+  popup.setAttribute('role','dialog');popup.setAttribute('aria-label','侧边聊天模型与思考强度');
+  const controls=source.cloneNode(true),list=document.getElementById('reasoning-model-list').cloneNode(true);
+  popup.append(controls,list);root.append(trigger,popup);tools.append(root);
+  for(const node of popup.querySelectorAll('[id]'))node.id='side-'+node.id;
+  const find=id=>root.querySelector('#side-'+id);
+  find('reasoning-label').setAttribute('for','side-reasoning-range');
+  const fast=find('fast-toggle'),speed=find('speed-list-open');
+  speed.removeAttribute('aria-controls');speed.removeAttribute('aria-haspopup');
+  const select=(input,value)=>{input.value=value;input.dispatchEvent(new Event('change'));};
+  const slider=mountEffortSlider(document,value=>select(effort,value),root);
+  function pane(showList){
+   list.classList.toggle('hidden',!showList);controls.classList.toggle('hidden',showList);popup.classList.toggle('models-open',showList);
+  }
+  function close(){slider.cancel();popup.classList.add('hidden');trigger.setAttribute('aria-expanded','false');}
+  trigger.addEventListener('click',()=>{
+   if(!popup.classList.contains('hidden'))return close();
+   pane(false);popup.classList.remove('hidden');trigger.setAttribute('aria-expanded','true');
+   find('model-list-open').focus({preventScroll:true});
+  });
+  find('model-list-open').addEventListener('click',()=>{pane(true);find('model-list-back').focus();});
+  find('model-list-back').addEventListener('click',()=>{pane(false);find('model-list-open').focus();});
+  find('reasoning-reset').addEventListener('click',()=>select(effort,''));
+  fast.addEventListener('change',()=>edit(chat=>{chat.settings.serviceTier=fast.checked?'fast':'default';}));
+  speed.addEventListener('click',()=>edit(chat=>{
+   const options=supportsTier(modelEntry(chat),'fast')?['default','fast','ultrafast']:['default','ultrafast'];
+   chat.settings.serviceTier=options[(options.indexOf(chat.settings.serviceTier||'default')+1)%options.length];
+  }));
+  document.addEventListener('pointerdown',event=>{if(!root.contains(event.target))close();});
+  root.addEventListener('keydown',event=>{if(event.key==='Escape'&&!popup.classList.contains('hidden')){event.preventDefault();event.stopPropagation();close();trigger.focus();}});
+  function render(chat,choices){
+   const row=modelEntry(chat),name=row?.displayName||chat.settings.model||'默认模型',value=chat.settings.effort||row?.defaultReasoningEffort;
+   const label=effortLabel(value),tier=chat.settings.serviceTier;
+   trigger.title=name+' · '+label;
+   const caption=make('span','model-trigger-label');caption.textContent=trigger.title;
+   trigger.replaceChildren(caption,icon(document,'down',{size:13}));
+   find('reasoning-model-name').textContent=name;find('reasoning-label').textContent=label;
+   fast.checked=tier==='fast';fast.parentElement.classList.toggle('hidden',!supportsTier(row,'fast')||supportsTier(row,'ultrafast'));
+   speed.classList.toggle('hidden',!supportsTier(row,'ultrafast'));
+   speed.title=tier==='fast'?'快速':tier==='ultrafast'?'超快':'标准';
+   find('reasoning-track').dataset.speed=tier||'default';
+   slider.render(JSON.stringify([chat.threadId,chat.settings.model]),{choices,effective:value,index:choices.indexOf(value)},false,label);
+   const buttons=[...model.options].map(option=>{
+    const button=make('button','model-option'),text=make('span');button.type='button';text.textContent=option.textContent;
+    button.setAttribute('aria-pressed',String(option.value===model.value));button.append(text);
+    if(option.value===model.value)button.append(icon(document,'check',{size:15}));
+    button.addEventListener('click',()=>{select(model,option.value);pane(false);find('model-list-open').focus();});
+    return button;
+   });
+   find('model-options').replaceChildren(...buttons);
+  }
+  return {render,close,lock(locked){trigger.disabled=locked;if(locked)close();}};
+ }
  function edit(change){
   const chat=current();if(!chat||chat.pending||chat.sending||chat.uploading)return;
   try{change(chat);chat.error='';}catch(error){chat.error=error.message;}
@@ -71,11 +132,12 @@ export function mountSideChatComposer({document,form,field,send,current,getModel
   if(chat.settings.effort&&!choices.includes(chat.settings.effort))effort.append(option(chat.settings.effort,effortLabel(chat.settings.effort)));
   effort.value=chat.settings.effort||'';
   permission.value=chat.settings.permissionMode||'';
+  picker?.render(chat,choices);
  }
  function renderAttachments(chat){
   const rows=document.createDocumentFragment();
   for(const [draft,image] of [[chat.images,true],[chat.files,false]])for(const file of draft.values()){
-   const chip=image?make('div','attachment-chip'):fileAttachmentCard(document,file,file.riskWarning?'发送前需确认风险':undefined);
+   const chip=image?make('div','attachment-chip'):fileAttachmentCard(document,file,file.riskWarning?'发送前需确认风险':mediaLabel(file,modelEntry(chat))||undefined);
    if(image){const thumbnail=make('img');thumbnail.src=chat.previews.get(file.id);thumbnail.alt=file.name;thumbnail.title=file.name;chip.append(thumbnail);}
    const remove=make('button','icon-btn');remove.type='button';remove.title='取消附带 '+file.name;remove.setAttribute('aria-label',remove.title);remove.append(icon(document,'close'));
    remove.addEventListener('click',async()=>{
@@ -95,6 +157,7 @@ export function mountSideChatComposer({document,form,field,send,current,getModel
  }
  function lock(chat,locked){
   for(const el of [model,permission,addImage,addFile,...attachments.querySelectorAll('button')])el.disabled=locked;
+  picker?.lock(locked);
   effort.disabled=locked||effort.options.length<2;
   const modalities=modelEntry(chat)?.inputModalities;
   if(Array.isArray(modalities)&&!modalities.includes('image'))addImage.disabled=true;
@@ -125,5 +188,5 @@ export function mountSideChatComposer({document,form,field,send,current,getModel
   event.preventDefault();event.stopPropagation();
   if(type==='drop')void upload([...event.dataTransfer.files],file=>isImageFile(file)||file.type.startsWith('image/'));
  });
- return {renderSettings,renderAttachments,lock,modelEntry};
+ return {renderSettings,renderAttachments,lock,modelEntry,closePicker:()=>picker?.close()};
 }

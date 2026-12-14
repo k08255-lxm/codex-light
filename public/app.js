@@ -1,4 +1,5 @@
 import {threadDisplayTitle} from './annotation-message.js';
+import {mountBrowserPreview} from './ui/browser-preview.js';
 import { confirmApp } from './app-confirm-dialog.js';
 import { createBackHandler, dismissBackLayer } from './ui/back-navigation.js';
 import { createNavigationHistory, createEngineHistory } from './ui/navigation-history.js';
@@ -66,7 +67,7 @@ import { compactTimelineMedia } from './ui/turn-timeline.js';
 import { mountRuntimePanel, mountNodeRuntimePanel } from './runtime-panel.js';
 import { mountWslRuntimePanel } from './wsl-runtime-panel.js';
 import { mountEngineOnboarding } from './engine-onboarding.js';
-import { AttachmentDraft, FileAttachmentDraft, validateFileSelection, validateImageSelection, desktopFileReference, fileAttachmentCard, fileSizeLabel, confirmRiskyFiles, discardImageUploads } from './attachments.js';
+import { AttachmentDraft, FileAttachmentDraft, mediaLabel, validateFileSelection, validateImageSelection, desktopFileReference, fileAttachmentCard, fileSizeLabel, confirmRiskyFiles, discardImageUploads } from './attachments.js';
 import { mountConversation, renderDiff } from './activity-feed.js';
 import { TurnLedger, buildTurns, FollowUpQueue, contextSnapshot, HistoryPager, historyCapabilities, threadEngine, readEngineChoice, saveEngineChoice, normalizeEngine } from './state.js';
 import { projectPathKey, projectThreadGroups, threadProjectPath } from './projects.js';
@@ -130,6 +131,7 @@ const engineStorage = () => { try { return localStorage; } catch { return null; 
 let modelCatalogLoading = true;
 let renderedModelOptions=null;
 const sessionDefaults = new SessionDefaultsBridge(body => api('/api/session/defaults', body), {onChange:snapshot=>{populateEfforts();updateControls();if(snapshot.error)notice('无法读取 Codex 配置默认模型/强度：'+snapshot.error+'。没有改用模型目录默认值；可打开模型列表显式重试，发送时不会强行写入默认值。',true);}});
+const turnIssues=new Map(),lastProgress=new Map();
 const state = { connected: false, demo: false, desktop: false, reasoning: restoredReasoning(null), cwd: '', thread: null, threads: [], nextThreads: null, nextItems: null, models: [], modelGeneration: 0, turnId: null, sending: false, busy: false, openGeneration: 0, searchGeneration: 0, requests: new Map(), store: new ItemStore(Infinity, { preserveBodies: true }), nodes: new Map(), rendering: false, historyFallback: false, activeTurns: new Map(), terminalTurns: new Set(), shuttingDown: false, eventController: null, dshConnection: null, dshRefreshing: false, serverInstance: null, pendingQueries: new Set(), interruptingTurns: new Set(), uploadingImages: false, loadingThread: false, dshReads: new Map(), dshReadErrors: new Map(), dshReadSequence: 0, dshReadGeneration: 0, dshOpenDetails: new Set(), settingsPage: 'general', archivedThreads: [], archivedCursor: null, archivedGeneration: 0, accountLoading: false, usageLoading: false, renameTarget: null, cliVersion: null, ledger: new TurnLedger(), nextTurns: null, contexts: new Map(), threadSessions: [], engineChoice: readEngineChoice(engineStorage()), dshMain: { available: false, reason: '' } };
 // Follow-up messages typed while a task runs. Per thread, survives navigation, never persisted.
 const followUps = new FollowUpQueue();
@@ -207,6 +209,7 @@ async function restoreEngine(engine){
 }
 for(const button of projectEngineButtons)button.addEventListener('click',()=>void restoreEngine(button.dataset.projectEngine));
 state.sidebarEngine=currentEngine();
+const projectViews=new Map();
 let projectScopeGeneration=0;
 function syncProjectSidebar(){
   const engine=currentEngine(),name=engine==='dsh'?'DSH':'Codex';
@@ -220,19 +223,29 @@ function syncProjectSidebar(){
   if(badge.textContent!==name)badge.replaceChildren(icon(document,'engine-'+engine),name);
   if(badge.hidden!==!state.thread)badge.hidden=!state.thread;
   if(engine===state.sidebarEngine)return;
+  if(projectsLoaded){
+    const {projects,selectedId,draftCwd,canPickFolder}=projectsState;
+    projectViews.set(state.sidebarEngine,{projects,selectedId,draftCwd,canPickFolder,threads:state.threads,
+      next:state.nextThreads,query:$('search').value,navigationDepth,restoredOrder,normalThreadsLoaded,
+      navigation:projectNavigation.snapshot()});
+  }
+  const previous=projectViews.get(engine);
+  projectViews.delete(engine);
   state.sidebarEngine=engine;state.projectScopeError='';
   state.archivedGeneration++;state.archivedThreads=[];state.archivedCursor=null;
   const generation=++projectScopeGeneration;
   state.searchGeneration++;threadSearchController?.abort();clearTimeout(searchTimer);
-  threadAutoLoad.reset();threadSearchCache.clear();state.nextThreads=null;state.threads=[];
+  threadAutoLoad.reset();threadSearchCache.clear();state.nextThreads=previous?.next??null;state.threads=previous?.threads??[];
+  $('search').value=previous?.query??'';
   projectsState.generation++;projectsState.dialogGeneration++;
-  Object.assign(projectsState,{projects:[],selectedId:null,draftCwd:'',error:''});
+  Object.assign(projectsState,{projects:previous?.projects??[],selectedId:previous?.selectedId??null,
+    draftCwd:previous?.draftCwd??'',canPickFolder:previous?.canPickFolder??false,error:''});
   if($('project-dialog').open)$('project-dialog').close();
-  projectsLoaded=false;normalThreadsLoaded=false;animateProjectOrder=false;
-  restoredOrder=null;navigationDepth=30;
-  searchStatus={text:'',busy:false};projectNavigation.resetScope();
-  state.projectScopeLoading=!state.thread;
-  if(!state.thread)setCwd('');
+  projectsLoaded=!!previous;normalThreadsLoaded=previous?.normalThreadsLoaded??false;animateProjectOrder=false;
+  restoredOrder=previous?.restoredOrder??null;navigationDepth=previous?.navigationDepth??30;
+  searchStatus={text:'',busy:false};projectNavigation.resetScope(previous?.navigation);
+  state.projectScopeLoading=!state.thread&&!previous;
+  if(!state.thread)setCwd(projectsState.draftCwd);
   void loadProjects({restore:true}).then(()=>{
     if(generation!==projectScopeGeneration)return;
     state.projectScopeLoading=false;updateControls();
@@ -266,6 +279,7 @@ async function saveProjectOrder(order) {
 }
 const recentThreads = new Map();
 const desktopWebView = window.chrome?.webview;
+const browserPreview=mountBrowserPreview({button:$('open-browser'),host:desktopWebView,state,api,confirm,notice,prompt:$('prompt')});
 const desktopCompanion = createDesktopCompanion(desktopWebView && (message => desktopWebView.postMessage(message)));
 const taskbarBadge = createTaskbarBadge(message => window.chrome?.webview?.postMessage(message));
 const threadCompletion = createThreadCompletion(taskbarBadge.setCompleted);
@@ -466,6 +480,7 @@ function releaseThread(threadId) {
   rpc('thread/unsubscribe', { threadId }).catch(error => notice('离开对话时未能释放会话订阅：' + error.message + '。关闭应用时会统一释放。', true));
 }
 function resetThreadView() {
+  browserPreview.revoke();
   renderedThreadReads = null;
   historyAutoLoad?.reset(); state.store.clear(); state.ledger.clear(); conversation.clear(); state.nextItems = null; state.nextTurns = null; state.historyFallback = false; state.pager = null;
   liveChanges.update(fileEvidence.active?.id===state.thread?.id?fileEvidence.last():pillChanges([]),state.thread?.id||null);
@@ -635,7 +650,8 @@ async function recoverPendingResult(marker,result,current){
   return;
  }
  if(marker.method==='turn/steer'){
-  if(envelope)clearSubmittedDraft({...envelope,preserveText:true});
+  if(!recoveredId(result?.turnId)||marker.turnId&&result.turnId!==marker.turnId)
+    throw new Error('原补充消息缺少匹配的任务标识，继续保留待同步记录。');
   if(result?.submittedAt)recordThreadSubmission(marker.threadId,result.submittedAt,result.activityWarning);
   if(state.thread?.id===marker.threadId){const generation=state.openGeneration;await loadItems(false,generation,()=>current()&&state.thread?.id===marker.threadId);}
   return;
@@ -677,6 +693,10 @@ async function handlePendingReconcileResult(marker,response,decision){
  }
  const skillPath=marker.method==='skills/config/write'?pendingMutations.envelope(marker.requestId)?.params?.path:undefined;
  composer.resolveOptimistic(marker,response,resolved);
+ if(resolved==='succeeded'&&marker.method==='turn/steer'){
+   const envelope=pendingMutations.envelope(marker.requestId);
+   if(envelope)clearSubmittedDraft({...envelope,preserveText:true});
+ }
  pendingMutations.settle(marker.requestId);
  mutationContexts.delete(marker.requestId);
  if(resolved==='failed')notice('原操作已确认失败：'+(response?.error||'服务返回失败，请检查实际结果。'),true);
@@ -696,12 +716,14 @@ function handlePendingReconcileError(marker,error){
 }
 pendingReconciler=new PendingReconciler({records:reconcilableRecords,query:marker=>api('/api/operations?requestId='+encodeURIComponent(marker.requestId)),onResult:handlePendingReconcileResult,onError:handlePendingReconcileError,interval:5000,maxBackoff:30000});
 pendingReconciler.setActive(false);
-const providersView = mountProvidersView($('settings-providers'), { api, paired: access.lan });
+const providersView = mountProvidersView($('settings-providers'), { api, paired: access.lan,
+  onBalance:id=>{if(id===state.activeApiId){void accountQuota.refresh();void statsView.refreshBalance();}} });
 // Activation also reads the login-operation snapshot. Only authoritative account events
 // invalidate account-scoped views; a read-only snapshot merely refreshes this page.
 const accountLoginPanel=mountAccountLoginPanel($('account-login-controls'),{api:accountApi,readOnly:access.lan,onAccountChanged:async()=>{if(currentRoute==='account')await refreshAccount();}});
-const statsView = mountStatistics($('stats-root'), { api, notice, costCurrency,saveCurrency:value=>preferencesView.setCostCurrency(value), readQuota:()=>api('/api/statistics/quota-estimate',{}), onPickFolder: async () => { if (!projectsState.canPickFolder) return null; const result = await api('/api/desktop/pick-folder', {}, { timeoutMs: 310000 }); return result.path || null; } });
-const accountQuota = mountAccountQuota($('account-quota'), { rpc, onOpen: () => route('account'), onChange: desktopCompanion.quota });
+const statsView = mountStatistics($('stats-root'), { api, notice, costCurrency,saveCurrency:value=>preferencesView.setCostCurrency(value), readQuota:()=>currentEngine()==='dsh'?{applicable:false}:state.activeApiId?readActiveBalance().catch(()=>({applicable:false})):api('/api/statistics/quota-estimate',{}), onPickFolder: async () => { if (!projectsState.canPickFolder) return null; const result = await api('/api/desktop/pick-folder', {}, { timeoutMs: 310000 }); return result.path || null; } });
+const readActiveBalance=()=>api('/api/providers/active-balance',{});
+const accountQuota = mountAccountQuota($('account-quota'), { rpc, readBalance:readActiveBalance,onBalanceOpen:()=>openSettings('providers'), onOpen: () => route('account'), onChange: desktopCompanion.quota });
 const accountIdentity = createAccountIdentityController({
   rpc,
   onChange: () => resetAccountScopedViews('账户已改变'),
@@ -763,7 +785,8 @@ $('dismiss-dsh-model').addEventListener('click', async () => {
 const dshConnectionView = mountDshConnection($('dsh-connection-root'), { api, runtimeTarget:()=>state.runtimeTarget, onChange: () => refreshDsh(), onModelSaved:() => { dshModelReminder.hidden = true; } });
 function resetUsage(){statsView.reset();accountView.reset();if(currentRoute==='usage')statsView.activate();if(currentRoute==='account')accountView.activate();}
 function resetAccountScopedViews(reason='账户已改变'){
-  engineHistory.clear();
+  engineHistory.clear();projectViews.clear();
+  turnIssues.clear();lastProgress.clear();browserPreview.revoke();
   clearFileEvidence();
   selectionActions.reset();
   void providersView.refresh();
@@ -808,14 +831,14 @@ function setConnected(connected, label) {
     historyAutoLoad.reset();
     if (searchStatus.busy) searchStatus = {text:'',busy:false};
   }
-  if(!connected){taskNotifications?.disconnected();sessionControls.invalidate();resetContext();} if(state.connected !== connected){accountIdentity.reset();deactivatePendingReconciler();pluginPanel.reset();configPanel.reset();resetUsage();if(!connected)accountLoginPanel.update({state:'unknown'});state.dshReadGeneration++;state.dshReads.clear();state.dshReadErrors.clear();} state.connected = connected; renderThreads(); if(connected)accountQuota.start(state.serverInstance);else accountQuota.stop(); if(!connected){for(const id of followUps.threadIds()) if(engineForId(id)!=='dsh') followUps.pause(id,'连接已断开');renderQueue();state.searchGeneration++;resetRuntimePanel();remoteReset({statusMessage:'连接已断开，无法读取远控状态。',pairMessage:'连接已断开，配对码已隐藏。',devicesMessage:'连接已断开，设备列表显示已清除；未撤销旧环境设备。'});}$('connection-dot').className = connected ? 'ok' : 'bad'; $('connection-text').textContent = label || (connected ? '本地 Codex 已连接' : '连接已断开'); $('status-info').textContent = $('connection-text').textContent; updateControls(); renderDshConnection(); remoteControls(); syncSessionDefaults(); syncDshLiveContext(); syncDelegationMonitor(); syncPendingReconciler(); syncRuntimePanelActivity(); connectionBootstrap.update(connected,state.serverInstance);
+  if(!connected){taskNotifications?.disconnected();sessionControls.invalidate();resetContext();} if(state.connected !== connected){accountIdentity.reset();deactivatePendingReconciler();pluginPanel.reset();configPanel.reset();resetUsage();if(!connected)accountLoginPanel.update({state:'unknown'});state.dshReadGeneration++;state.dshReads.clear();state.dshReadErrors.clear();} state.connected = connected; renderThreads(); if(connected)accountQuota.start(state.serverInstance,state.activeApiId);else accountQuota.stop(); if(!connected){for(const id of followUps.threadIds()) if(engineForId(id)!=='dsh') followUps.pause(id,'连接已断开');renderQueue();state.searchGeneration++;resetRuntimePanel();remoteReset({statusMessage:'连接已断开，无法读取远控状态。',pairMessage:'连接已断开，配对码已隐藏。',devicesMessage:'连接已断开，设备列表显示已清除；未撤销旧环境设备。'});}$('connection-dot').className = connected ? 'ok' : 'bad'; $('connection-text').textContent = label || (connected ? '本地 Codex 已连接' : '连接已断开'); $('status-info').textContent = $('connection-text').textContent; updateControls(); renderDshConnection(); remoteControls(); syncSessionDefaults(); syncDshLiveContext(); syncDelegationMonitor(); syncPendingReconciler(); syncRuntimePanelActivity(); connectionBootstrap.update(connected,state.serverInstance);
  if(connected&&providerRefreshPending)refreshProviderViews();
 }
 function syncSessionDefaults(){sessionDefaults.sync({connected:state.connected,serverInstance:state.serverInstance,cwd:state.cwd,enabled:!state.demo});}
 function formatModelDisplayName(value){const text=typeof value==='string'?value.trim():'';if(!text)return '';return text.replace(/^GPT-(\d+(?:\.\d+)?)-([A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*)/,'GPT-$1 $2');}
 function effectiveModel(){const id=activeModelId($('model').value,sessionDefaults.snapshot().value);return {id,model:id?state.models.find(entry=>entry.model===id)||null:null};}
 function imageCapabilityLabel(model) {
- return Array.isArray(model?.inputModalities) ? (model.inputModalities.includes('image')?'支持图片输入':'不支持图片输入') : '图片输入能力未知';
+ return Array.isArray(model?.inputModalities) ? (model.inputModalities.includes('image')?'支持图片输入':'不支持图片输入')+(model.inputModalities.includes('audio')?' · 支持音频':'') : '图片输入能力未知';
 }
 function updateAttachmentControls() {
  // The Codex catalog cannot describe the model a DSH conversation runs on, so it must not gate images there.
@@ -844,7 +867,7 @@ function currentSendAvailability(){
  }
  return availability;
 }
-function updateControls() { syncSettingsFolderPicker();const availability=currentSendAvailability();const running=!!availability.running;const canSteer=running&&runningInputAvailable();
+function updateControls() { renderTurnIssue();syncSettingsFolderPicker();const availability=currentSendAvailability();const running=!!availability.running;const canSteer=running&&runningInputAvailable();
  $('send').disabled=availability.disabled||(running&&!canSteer);$('send').title=running?'立即补充到当前任务 (Enter)':availability.reason||'发送 (Enter)';$('send').setAttribute('aria-label',running?'立即补充到当前任务':'发送消息');$('send').dataset.mode=running?'steer':'send';
  $('queue-send').classList.toggle('hidden',!running);$('queue-send').disabled=!running||!hasDraft();
  $('composer-hint').textContent=running?(canSteer?'Tab 排队 · Shift Enter 换行':'该任务不在本窗口运行，结束后自动刷新 · Tab 排队'):'Enter 发送 · Shift Enter 换行 · / 命令';
@@ -986,7 +1009,7 @@ function renderThreads() {
   }
   const searching=!!$('search').value.trim();
   renderedProjectBusy = projectsState.busy || state.sending;
-  const order=projectNavigation.render({projects:projectsState.projects,threads:state.threads,selectedPath:state.cwd,activeThreadId:state.thread?.id||'',runningThreadIds,unreadThreadIds:threadCompletion.unread,searchStatus,searching,busy:renderedProjectBusy,error:projectsState.error,
+  const order=projectNavigation.render({projects:projectsState.projects,threads:state.threads,selectedPath:state.cwd,activeThreadId:state.thread?.id||'',runningThreadIds,turnIssues,unreadThreadIds:threadCompletion.unread,searchStatus,searching,busy:renderedProjectBusy,error:projectsState.error,
     restoredOrder:!normalThreadsLoaded&&!searching?restoredOrder:null,animateOrder:animateProjectOrder&&!searching});
   if(!searching&&projectsLoaded&&normalThreadsLoaded){
     animateProjectOrder=true;
@@ -1310,40 +1333,107 @@ function pauseQueueForOutcome(threadId,status){
   if(status!=='completed')followUps.pause(threadId,status==='interrupted'?'任务已停止':'任务未正常完成');
 }
 
-// Other clients' turns do not always emit completion events here. Follow each observed
-// thread until it settles, including after the reader switches conversations.
+// Verify both owned and external turns. A quiet engine can still be working.
 const externalChecks = new Map();
-function watchExternalTurn() {
-  for(const [threadId,turnId] of state.activeTurns){
-    if(!state.connected||!turnId||externalChecks.has(threadId)||sessionFor(threadId)?.activeTurnId===turnId)continue;
-    const server=state.serverInstance;
-    const current=()=>state.connected&&state.serverInstance===server&&state.activeTurns.get(threadId)===turnId&&sessionFor(threadId)?.activeTurnId!==turnId;
-    const timer=setTimeout(async()=>{
-      try {
-        if(!current())return;
-        const result=await rpc('thread/turns/list',{threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'});
-        const latest=result.data?.[0];
-        if(!current()||!latest?.id||!['inProgress','completed','failed','interrupted'].includes(latest.status))return;
-        if(latest.id===turnId&&latest.status==='inProgress')return;
-        pauseQueueForOutcome(threadId,latest.id===turnId?latest.status:null);
-        clearRunningTurn(threadId,turnId);
-        if(latest.status==='inProgress'&&!state.terminalTurns.has(latest.id))state.activeTurns.set(threadId,latest.id);
-        if(state.thread?.id===threadId){
-          state.ledger.merge(latest);
-          state.turnId=state.activeTurns.get(threadId)||null;
-          state.busy=!!state.turnId;
-          const generation=state.openGeneration;
-          void loadSavedContext(threadId,generation);
-          void loadItems(false,generation).catch(error=>notice('无法刷新已结束的对话：'+error.message,true));
-        }
-        updateControls();renderThreads();renderQueue();drainQueue(threadId);
-      }catch{/* Retry transient failures against the same live turn. */}
-      finally{
-        externalChecks.delete(threadId);
-        watchExternalTurn();
-      }
-    },5000);
-    externalChecks.set(threadId,timer);
+function renderTurnIssue(){
+  const row=$('turn-recovery'),issue=turnIssues.get(state.thread?.id);
+  row.classList.toggle('hidden',!issue);
+  if(!issue)return;
+  const text=row.querySelector('span'),button=row.querySelector('button');
+  if(text.textContent!==issue.text)text.textContent=issue.text;
+  button.textContent=issue.terminal?'重试':'重新检查';
+  button.disabled=!!issue.checking||state.loadingThread||state.sending||!engineAvailable(currentEngine())||issue.terminal&&state.busy;
+}
+function setTurnIssue(threadId,turnId,label,text,terminal=false){
+  if(!threadId||!turnId||state.activeTurns.has(threadId)&&state.activeTurns.get(threadId)!==turnId)return;
+  turnIssues.set(threadId,{turnId,label,text:boundedText(text,500),terminal});
+  if(turnIssues.size>300)turnIssues.delete(turnIssues.keys().next().value);
+}
+function rememberOutcome(threadId,turn){
+  if(!turn?.id||state.activeTurns.has(threadId)&&state.activeTurns.get(threadId)!==turn.id)return;
+  if(turn.status==='failed'||turn.status==='interrupted'){
+    const label=turn.status==='failed'?'失败':'已停止';
+    setTurnIssue(threadId,turn.id,label,turn.error?.message||turnIssues.get(threadId)?.detail||'上一轮'+label+'。可从已有进度继续。',true);
+  }else if(turn.status==='completed')turnIssues.delete(threadId);
+  if(turn.status!=='inProgress'){
+    lastProgress.delete(threadId);
+    for(const thread of [state.thread,...state.threads])if(thread?.id===threadId&&thread.status?.type==='active')thread.status={type:'idle'};
+  }
+}
+$('turn-recovery').querySelector('button').addEventListener('click',async()=>{
+  const id=state.thread?.id,issue=turnIssues.get(id),generation=state.openGeneration;
+  if(!issue||issue.checking||state.sending)return;
+  if(!issue.terminal){void checkLiveTurn(id,issue.turnId);return;}
+  if(state.busy||hasDraft()||chatPendingRecords().length){notice('请先处理当前草稿或待确认的消息。');return;}
+  issue.checking=true;renderTurnIssue();
+  try{
+    const latest=await readLatestTurn(id);
+    if(turnIssues.get(id)!==issue||state.openGeneration!==generation||state.thread?.id!==id||state.busy||state.sending||hasDraft()||chatPendingRecords().length)return;
+    if(latest.id!==issue.turnId||!['failed','interrupted'].includes(latest.status)){
+      notice('任务状态已变化，未重复发送。');await openThread(state.thread,{refresh:true});return;
+    }
+    $('prompt').value='请从上一轮中断处继续完成原请求，先检查已有进度，避免重复执行已完成的操作。';
+    autosizePrompt();await send('start');
+  }catch(error){notice('重试前核对任务失败：'+error.message,true);}
+  finally{issue.checking=false;renderTurnIssue();}
+});
+async function readLatestTurn(threadId){
+  const result=await rpc('thread/turns/list',{threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'},{timeoutMs:15000});
+  const latest=result.data?.[0];
+  if(!latest?.id||!['inProgress','completed','failed','interrupted'].includes(latest.status))throw new Error('引擎未返回本轮状态');
+  return latest;
+}
+function watchExternalTurn(){
+  for(const [id,turnId] of state.activeTurns){
+    if(!state.connected||!turnId||externalChecks.has(id))continue;
+    if(!lastProgress.has(id))lastProgress.set(id,Date.now());
+    const delay=sessionFor(id)?.activeTurnId===turnId?15000:5000;
+    externalChecks.set(id,setTimeout(()=>{
+      externalChecks.delete(id);
+      if(state.activeTurns.get(id)===turnId)void checkLiveTurn(id,turnId);
+      else watchExternalTurn();
+    },delay));
+  }
+}
+async function checkLiveTurn(id,turnId){
+  const server=state.serverInstance;
+  const current=()=>state.connected&&server===state.serverInstance&&state.activeTurns.get(id)===turnId;
+  if(!current()||externalChecks.get(id)==='checking')return;
+  clearTimeout(externalChecks.get(id));externalChecks.set(id,'checking');
+  const issue=turnIssues.get(id);
+  if(issue){issue.checking=true;renderTurnIssue();}
+  try{
+    const latest=await readLatestTurn(id);
+    if(!current())return;
+    if(latest.id===turnId&&latest.status==='inProgress'){
+      const waiting=[...state.requests.values()].some(r=>requestThread(r)===id);
+      if(!waiting&&Date.now()-(lastProgress.get(id)??Date.now())>=60000&&!issue?.detail)
+        setTurnIssue(id,turnId,'无进展','已超过 1 分钟没有新进度。引擎仍报告运行中，可重新检查或停止任务。');
+      else if(issue?.label==='待确认')turnIssues.delete(id);
+      return;
+    }
+    pauseQueueForOutcome(id,latest.id===turnId?latest.status:null);
+    clearRunningTurn(id,turnId);turnIssues.delete(id);
+    if(latest.status==='inProgress'&&!state.terminalTurns.has(latest.id))state.activeTurns.set(id,latest.id);
+    else {
+      rememberOutcome(id,latest);
+      state.terminalTurns.add(latest.id);
+      if(state.terminalTurns.size>1000)state.terminalTurns.delete(state.terminalTurns.values().next().value);
+      composer.finishSteers(id,latest.id);
+    }
+    if(state.thread?.id===id){
+      state.ledger.merge(latest);
+      state.turnId=state.activeTurns.get(id)||null;state.busy=!!state.turnId;
+      const generation=state.openGeneration;
+      renderMessages(false);void loadSavedContext(id,generation);
+      void loadItems(false,generation).catch(error=>notice('无法刷新对话：'+error.message,true));
+    }
+    renderQueue();drainQueue(id);
+  }catch(error){
+    if(current())setTurnIssue(id,turnId,'待确认','状态检查失败，正在自动重试。'+(error.name==='AbortError'?'读取超时':error.message));
+  }finally{
+    if(issue)issue.checking=false;
+    externalChecks.delete(id);renderThreads();renderTurnIssue();updateControls();watchExternalTurn();
   }
 }
 /** Turn metadata (status, duration) without items. Returns the in-progress turn, if any. */
@@ -1359,6 +1449,7 @@ async function loadTurns(earlier, generation, pager = null) {
   if (result.nextCursor && turnPageCursors.has(result.nextCursor)) throw new Error('回合分页游标未前进，请重试。');
   if (result.nextCursor) turnPageCursors.add(result.nextCursor);
   const rows = Array.isArray(result.data) ? result.data : [];
+  if(!earlier&&rows[0])rememberOutcome(id,rows[0]);
   for (const turn of rows) {
     state.ledger.merge(turn);
     if(['completed','failed','interrupted'].includes(turn.status)&&(state.activeTurns.get(id)===turn.id||state.turnId===turn.id)){
@@ -1490,7 +1581,7 @@ function renderAttachments() {
     remove.addEventListener('click', () => void discardDraftImage(file.id)); chip.append(remove); fragment.append(chip);
   }
   for (const file of regularFiles) {
-    const kind = file.category === 'text' ? '文本文件引用' : '文件引用';
+    const kind = mediaLabel(file,currentEngine()==='codex'?effectiveModel().model:null)||(file.category === 'text' ? '文本文件引用' : '文件引用');
     const chip = fileAttachmentCard(document,file,`${fileSizeLabel(file.size)} · ${kind}${file.riskWarning ? ' · 发送前需确认风险' : ''}`);
     const remove = el('button','icon-btn'); remove.type='button'; remove.append(icon(document,'close')); remove.setAttribute('aria-label','取消附带 '+file.name); remove.disabled=state.sending; remove.addEventListener('click',()=>{fileAttachmentDraft.remove(file.id);renderAttachments();updateControls();}); chip.append(remove); fragment.append(chip);
   }
@@ -1613,6 +1704,7 @@ async function performMutation(method, params, extras = {}) {
       const marker=pendingMutations.values().find(row=>row.requestId===envelope.requestId);
       if(!marker||lookupDecision(marker,{serverInstance:state.serverInstance,method,state:'succeeded',result})!=='succeeded')throw Object.assign(new Error('未收到完整的更新结果，正在同步更新状态。'),{outcome:'unknown'});
     }
+    if(method==='turn/steer'&&result?.turnId!==envelope.params.expectedTurnId)throw Object.assign(new Error('引擎尚未确认补充消息对应的任务。'),{outcome:'unknown'});
     if(method==='thread/delete'&&result?.threadId!==envelope.params.threadId)throw Object.assign(new Error('删除结果缺少目标对话标识'),{outcome:'unknown'});
     if(method==='thread/summary'&&!validSummaryResult(envelope.params.threadId,result))throw Object.assign(new Error('标题结果缺少目标对话标识或标题'),{outcome:'unknown'});
     if(['thread/archive','thread/delete'].includes(method))unindexedThreads.delete(envelope.params.threadId);
@@ -1636,7 +1728,7 @@ async function performMutation(method, params, extras = {}) {
 // ---------- Composer: send, steer, queue ----------
 // Also runs whenever a newly created conversation becomes current: request cards re-scope (drafts kept).
 function resetThreadDsh(threadId) { bindFileEvidence(state.thread?.id===threadId?state.thread:null); dshTasks.reset(threadId); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); renderRequests(); }
-const selectionSideChat=createSelectionSideChat({document,api,getServerInstance:()=>state.serverInstance,
+const selectionSideChat=createSelectionSideChat({document,api,getCwd:()=>state.thread?.cwd||state.cwd,getEngine:currentEngine,onLocalLink:previewLocalFile,getServerInstance:()=>state.serverInstance,
   getModels:()=>state.models,getDefaults:()=>sessionDefaults.snapshot().value,prepareAttachment,
   confirmFiles:files=>confirmRiskyFiles(files,confirm),
   getSettings:()=>({...sessionControls.snapshot(),permissionMode:sessionControls.mode(state.thread?.id),model:effectiveModel().id,
@@ -1939,6 +2031,7 @@ function populateEfforts() {
 }
 function renderReasoning() {
   updateAttachmentControls();
+  if(fileAttachmentDraft.values().some(file=>file.category==='audio'))renderAttachments();
   const defaults=sessionDefaults.snapshot(), active=effectiveModel(), view=configuredReasoningView(active.model,state.reasoning,defaults.value,active.id), modelView=defaultModelView(state.models,$('model').value,defaults.value);
   const name=formatModelDisplayName(modelView.displayName)||(defaults.loading?'正在读取模型…':'选择模型'), effortText=view.effective?effortLabel(view.effective):'';
   const label=view.effective?effortLabel(view.effective):(defaults.loading?'读取中…':'默认');
@@ -2075,11 +2168,14 @@ function trackRequest(message) {
 }
 function dropRequests(match) { let changed = false; for (const [key, request] of state.requests) if (match(request)) { state.requests.delete(key); changed = true; } if (changed) renderRequests(); }
 function onEvent(message) {
+  if(message.method==='item/tool/call'&&browserPreview.handle(message))return;
   if(message.method==='bridge/selectionSideChat'){selectionSideChat.observe(message);return;}
   if(message.method==='bridge/selectionSideChatReset'){selectionSideChat.reset(false);return;}
   if(message.method==='bridge/providerChanged'){
     // A process switch emits disconnected → providerChanged → connected.
     // Account-scoped thread controls can only rehydrate once the engine is ready.
+    state.activeApiId=!state.lan&&message.params?.activeId?.startsWith('api-')?message.params.activeId:null;
+    accountQuota.stop();if(state.connected)accountQuota.start(state.serverInstance,state.activeApiId);
     providerRefreshPending=true;
     if(state.connected){refreshProviderViews();connectionBootstrap.retry();}
     return;
@@ -2122,7 +2218,8 @@ function onEvent(message) {
     if(typeof threadId!=='string')return;
     for(const thread of [...state.threads,state.thread,unindexedThreads.get(threadId)])if(thread?.id===threadId)thread.status=status;
     if(['idle','systemError'].includes(status?.type)){
-      clearRunningTurn(threadId,state.activeTurns.get(threadId));
+      const turnId=state.activeTurns.get(threadId);
+      if(turnId)void checkLiveTurn(threadId,turnId);
       if(state.thread?.id===threadId)scheduleRender();
     }
     renderThreads();updateControls();return;
@@ -2168,13 +2265,30 @@ function onEvent(message) {
     dropRequests(request => requestThread(request) === p.threadId);
     renderThreads();updateControls();
   }
-  if (message.method === 'error' && (!p.threadId || p.threadId === state.thread?.id)) { notice(p.error?.message || p.message || 'Codex 返回错误', true); return; }
+  if(message.method==='error'){
+    const detail=p.error?.message||p.message||'引擎返回错误';
+    if(p.turnId&&state.activeTurns.get(p.threadId)===p.turnId){
+      setTurnIssue(p.threadId,p.turnId,p.willRetry?'重试中':'出错',(p.willRetry?'引擎正在重试。':'正在核对任务状态。')+detail);
+      turnIssues.get(p.threadId).detail=detail;
+      renderTurnIssue();renderThreads();
+      if(!p.willRetry)void checkLiveTurn(p.threadId,p.turnId);
+    }else if(!p.threadId||p.threadId===state.thread?.id)notice(detail,true);
+    return;
+  }
+  if(message.method==='turn/interrupted'&&(p.turnId||p.turn?.id))return onEvent({method:'turn/completed',params:{...p,turn:{...p.turn,id:p.turnId||p.turn.id,status:'interrupted'}}});
+  if(message.method?.startsWith('item/')&&p.turnId&&state.activeTurns.get(p.threadId)===p.turnId){
+    lastProgress.set(p.threadId,Date.now());
+    const issue=turnIssues.get(p.threadId);
+    if(issue&&!issue.terminal){turnIssues.delete(p.threadId);renderThreads();renderTurnIssue();}
+  }
   if (message.method === 'turn/started') {
     if(!p.threadId||!p.turn?.id||state.terminalTurns.has(p.turn.id))return;
+    turnIssues.delete(p.threadId);lastProgress.set(p.threadId,Date.now());renderTurnIssue();
     state.activeTurns.set(p.threadId, p.turn?.id);
     renderThreads();watchExternalTurn();
   }
-  if (message.method === 'turn/completed') { const completedId=p.turn?.id||p.turnId;if(!completedId)return;dropRequests(request => p.threadId && requestThread(request) === p.threadId && (request.params?.turnId ? request.params.turnId === completedId : request.method !== 'mcpServer/elicitation/request'));clearRunningTurn(p.threadId,completedId);state.interruptingTurns.delete(completedId);state.terminalTurns.add(completedId);if(state.terminalTurns.size>1000)state.terminalTurns.delete(state.terminalTurns.values().next().value);
+  if (message.method === 'turn/completed') { const completedId=p.turn?.id||p.turnId;if(!completedId)return;rememberOutcome(p.threadId,p.turn);dropRequests(request => p.threadId && requestThread(request) === p.threadId && (request.params?.turnId ? request.params.turnId === completedId : request.method !== 'mcpServer/elicitation/request'));clearRunningTurn(p.threadId,completedId);state.interruptingTurns.delete(completedId);state.terminalTurns.add(completedId);if(state.terminalTurns.size>1000)state.terminalTurns.delete(state.terminalTurns.values().next().value);
+    const checkSteerHistory=composer.finishSteers(p.threadId,completedId);
     // The queue only advances after a normal completion; anything else waits for the user.
     pauseQueueForOutcome(p.threadId,p.turn?.status);
     if(state.thread?.id===p.threadId){
@@ -2183,7 +2297,9 @@ function onEvent(message) {
       activity(p.turn?.status==='failed'?'任务未完成':'');
       if(p.turn?.error)notice(p.turn.error.message||JSON.stringify(p.turn.error),true);
       renderMessages();renderQueue();updateControls();
+      if(checkSteerHistory)void loadItems().catch(error=>notice('无法核对补充消息：'+error.message,true));
     }
+    renderTurnIssue();
     const viewed=p.threadId===readableThreadId()&&(conversationScroll.atBottom||visibleLatestReply()===completedId);
     threadCompletion.observe(message,viewed?p.threadId:null);
     renderThreads(); loadThreads().catch(error => notice('无法刷新对话列表：' + error.message, true)); setTimeout(() => drainQueue(p.threadId), 0);return; }
@@ -2192,7 +2308,14 @@ function onEvent(message) {
   if (message.method === 'item/started' || message.method === 'item/completed') {
     const extra = { _complete: message.method === 'item/completed' };
     if (turnId) extra._turnId = turnId;
+    if (Number.isFinite(p.durationMs)&&p.durationMs>0) extra.durationMs=p.durationMs;
     if (Number.isFinite(p.startedAtMs)) extra._startedAtMs = p.startedAtMs;
+    if (p.item?.type==='reasoning') {
+      const prior=state.store.items.get(p.item.id);
+      if(!extra._complete&&!Number.isFinite(extra._startedAtMs))extra._startedAtMs=p.item.startedAtMs??prior?._startedAtMs??Date.now();
+      if(extra._complete&&!Number.isFinite(p.completedAtMs)&&prior?._complete===false)extra._completedAtMs=p.item.completedAtMs??Date.now();
+      if(!p.item.summary?.length&&prior?.summary?.length)extra.summary=prior.summary;
+    }
     if (Number.isFinite(p.completedAtMs)) extra._completedAtMs = p.completedAtMs;
     // ItemStore reconciles confirmed steer echoes for both events and history, one acknowledgement at a time.
     state.store.upsert({ ...p.item, ...extra }); dshTasks.ingest(p.threadId, { ...p.item, ...extra }); scheduleRender(); if (p.item?.type === 'fileChange' && fileApprovalPending()) renderRequests();
@@ -2201,7 +2324,7 @@ function onEvent(message) {
   else if (message.method === 'turn/diff/updated') { state.ledger.setDiff(p.turnId, p.diff); scheduleRender(); }
   else if (message.method === 'item/fileChange/patchUpdated') { const item = state.store.items.get(p.itemId); state.store.upsert({ ...(item || { id: p.itemId, type: 'fileChange', status: 'inProgress' }), changes: p.changes, _turnId: p.turnId, _complete: false }); scheduleRender(); if (fileApprovalPending()) renderRequests(); }
   else if (message.method === 'item/agentMessage/delta') { state.store.delta(p.itemId, p.delta); tagTurn(p.itemId, turnId); scheduleRender(p.itemId); }
-  else if (message.method === 'item/reasoning/summaryTextDelta') { const item = state.store.items.get(p.itemId) || { id: p.itemId, type: 'reasoning', summary: [] }; const summary = Array.isArray(item.summary) ? [...item.summary] : []; const index = Number.isSafeInteger(p.summaryIndex) && p.summaryIndex >= 0 && p.summaryIndex < 64 ? p.summaryIndex : summary.length; summary[index] = boundedText((summary[index] || '') + p.delta, 16000); state.store.upsert({ ...item, summary, _turnId: item._turnId || turnId, _complete: false }); scheduleRender(); }
+  else if (message.method === 'item/reasoning/summaryTextDelta') { const item = state.store.items.get(p.itemId) || { id: p.itemId, type: 'reasoning', summary: [], _startedAtMs:Date.now() }; const summary = Array.isArray(item.summary) ? [...item.summary] : []; const index = Number.isSafeInteger(p.summaryIndex) && p.summaryIndex >= 0 && p.summaryIndex < 64 ? p.summaryIndex : summary.length; summary[index] = boundedText((summary[index] || '') + p.delta, 16000); state.store.upsert({ ...item, summary, _turnId: item._turnId || turnId, _complete: false }); scheduleRender(); }
   else if (message.method === 'item/commandExecution/outputDelta') { state.store.delta(p.itemId, p.delta, 'commandExecution', 'aggregatedOutput'); tagTurn(p.itemId, turnId); scheduleRender(); }
   else if (message.method === 'turn/started') { state.ledger.merge(p.turn, { observedStartMs: Date.now() }); state.turnId = p.turn?.id; state.busy = true; activity(''); renderMessages(); updateControls(); }
   else if (message.method === 'turn/plan/updated') { state.store.upsert({ id: `plan-${p.turnId}`, type: 'plan', text: p.explanation || '', content: p.plan, _turnId: p.turnId, _complete: true }); scheduleRender(); }
@@ -2219,12 +2342,13 @@ function applyThreadSessions(params) {
 }
 async function syncStatus() {
   const updateRevision=desktopAbout.revision,nodeRevision=nodeRuntimePanel.revision;
-  const status = await api('/api/status'); applyAccessMode(state.lan || status.access === 'lan'); state.cliVersion = typeof status.version==='string'&&status.version ? boundedText(status.version,300) : null; state.desktop = status.desktop === true; state.canSyncNativeTheme = status.canSyncNativeTheme ?? state.desktop; state.canImportSkill = status.canImportSkill === true; const previousRuntime=state.runtimeTarget;state.runtimeTarget=status.runtimeTarget==='wsl'?'wsl':'native';if(previousRuntime&&previousRuntime!==state.runtimeTarget)clearFileEvidence();applyRuntimeTarget(); if($('version-info'))$('version-info').textContent=state.cliVersion||'未知'; document.body.classList.toggle('native-desktop',state.desktop); $('runtime-close-info').textContent='停止服务会中断正在运行的本应用任务。'; $('reopen-info').textContent=state.desktop?'重新打开窗口可查看对话历史。':status.reopenAvailable===true?'可通过启动器重新打开本地界面。':status.reopenAvailable===false?'关闭后可能需要重新运行启动器。':''; if(!state.desktop&&status.reopenError)$('reopen-info').textContent+=' '+boundedText(status.reopenError,800); if(state.serverInstance !== (status.serverInstance || null)){clearFileEvidence();resetContext();sessionControls.reset();deactivatePendingReconciler();historyCaps.unsupported.clear();pluginPanel.reset();configPanel.reset();resetUsage();resetRuntimePanel();dshLive.reset();if(state.serverInstance)remoteReset({statusMessage:'本地服务已切换。',pairMessage:'服务已切换，旧配对码已隐藏。',devicesMessage:'刷新后可查看当前服务的设备。'});}state.serverInstance = status.serverInstance || null; state.dshMain = { available: status.dshMain?.available === true, reason: typeof status.dshMain?.reason === 'string' ? status.dshMain.reason : '' }; state.demo = !!status.demo; setConnected(status.connected, status.demo ? '演示模式 · 不调用模型' : undefined); if(state.desktop){await loadDesktopState();preferencesView.syncHostTheme();} preferencesView.offerFirstTheme(); $('mode-info').textContent = status.demo ? '演示模式，不消耗额度' : '本地 Codex app-server';
+  const status = await api('/api/status'); applyAccessMode(state.lan || status.access === 'lan'); state.activeApiId=state.lan?null:status.activeApiId??null; if(state.connected)accountQuota.start(state.serverInstance,state.activeApiId); state.cliVersion = typeof status.version==='string'&&status.version ? boundedText(status.version,300) : null; state.desktop = status.desktop === true; state.canSyncNativeTheme = status.canSyncNativeTheme ?? state.desktop; state.canImportSkill = status.canImportSkill === true; const previousRuntime=state.runtimeTarget;state.runtimeTarget=status.runtimeTarget==='wsl'?'wsl':'native';if(previousRuntime&&previousRuntime!==state.runtimeTarget)clearFileEvidence();applyRuntimeTarget(); if($('version-info'))$('version-info').textContent=state.cliVersion||'未知'; document.body.classList.toggle('native-desktop',state.desktop); $('runtime-close-info').textContent='停止服务会中断正在运行的本应用任务。'; $('reopen-info').textContent=state.desktop?'重新打开窗口可查看对话历史。':status.reopenAvailable===true?'可通过启动器重新打开本地界面。':status.reopenAvailable===false?'关闭后可能需要重新运行启动器。':''; if(!state.desktop&&status.reopenError)$('reopen-info').textContent+=' '+boundedText(status.reopenError,800); if(state.serverInstance !== (status.serverInstance || null)){clearFileEvidence();resetContext();sessionControls.reset();deactivatePendingReconciler();historyCaps.unsupported.clear();pluginPanel.reset();configPanel.reset();resetUsage();resetRuntimePanel();dshLive.reset();if(state.serverInstance)remoteReset({statusMessage:'本地服务已切换。',pairMessage:'服务已切换，旧配对码已隐藏。',devicesMessage:'刷新后可查看当前服务的设备。'});}state.serverInstance = status.serverInstance || null; state.dshMain = { available: status.dshMain?.available === true, reason: typeof status.dshMain?.reason === 'string' ? status.dshMain.reason : '' }; state.demo = !!status.demo; setConnected(status.connected, status.demo ? '演示模式 · 不调用模型' : undefined); if(state.desktop){await loadDesktopState();preferencesView.syncHostTheme();} preferencesView.offerFirstTheme(); $('mode-info').textContent = status.demo ? '演示模式，不消耗额度' : '本地 Codex app-server';
   // Replace with the server's current set; unchanged instances keep their card and draft.
   if(aboutView===mobileAbout)mobileAbout.setHostVersion(status.appVersion);
   if(aboutView===desktopAbout&&nodeRuntimePanel.revision===nodeRevision&&!nodeRuntimePanel.checking)updateNodeRuntime(status.nodeUpdate);
   if(status.appUpdate&&aboutView===desktopAbout&&desktopAbout.revision===updateRevision)applyAutomaticUpdate(status.appUpdate);
-  applyThreadSessions(status.threadSessions); const pending = new Map(); for (const request of status.pendingRequests || []) if (validRequestId(request?.id)) { const key = requestKey(request.id), known = state.requests.get(key); pending.set(key, known && known.bridgeRequestToken === request.bridgeRequestToken ? known : request); } state.requests = pending; renderRequests();
+  $('open-browser').hidden=!window.codeCangBrowser||!state.desktop||state.lan;
+  applyThreadSessions(status.threadSessions); const pending = new Map(); for (const request of status.pendingRequests || []) if (validRequestId(request?.id)&&!browserPreview.handle(request)) { const key = requestKey(request.id), known = state.requests.get(key); pending.set(key, known && known.bridgeRequestToken === request.bridgeRequestToken ? known : request); } state.requests = pending; renderRequests();
   if (status.demo) notice('当前是演示模式：仅测试界面和协议，不会调用真实模型。'); engineOnboarding.start(); return status;
 }
 async function events() {

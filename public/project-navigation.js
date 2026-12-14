@@ -27,7 +27,7 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
   const document = host.ownerDocument;
   const navigationId = ++nextNavigationId;
   let nextGroupId = 0;
-  let previousSelectedKey;
+  let previousSelectedKey,restoreScroll;
   let busy = false;
   const views = new Map();
   const openGroups = new Map();
@@ -192,10 +192,12 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
         spinner.setAttribute('aria-hidden', 'true');
         const unreadIndicator = element(document, 'span', 'thread-unread-indicator');
         unreadIndicator.setAttribute('aria-hidden', 'true');
-        button.append(title, spinner, unreadIndicator);
+        const issue=element(document,'span','thread-issue');
+        issue.hidden=true;
+        button.append(title, spinner, unreadIndicator, issue);
         const node = element(document, 'div', 'project-thread-row');
         node.append(button);
-        row = { node, button, title, spinner, unreadIndicator, thread, view };
+        row = { node, button, title, spinner, unreadIndicator, thread, view, issue };
         button.addEventListener('click', () => onOpenThread(row.thread.id));
         if (onThreadAction) {
           const more = element(document, 'button', 'project-thread-action');
@@ -224,9 +226,12 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
       const title = threadDisplayTitle(thread) || '未命名对话';
       setText(row.title, title);
       row.more?.setAttribute('aria-label', `${title}的对话操作`);
-      const running = view.runningThreadIds.has(thread.id);
-      const unread = !running && view.unreadThreadIds.has(thread.id);
-      const description = running ? `${title} · 运行中` : unread ? `${title} · 新一轮已完成，未读` : title;
+      const issue=view.turnIssues?.get(thread.id);
+      row.issue.hidden=!issue;
+      setText(row.issue,issue?.label||'');
+      const running = !issue&&view.runningThreadIds.has(thread.id);
+      const unread = !issue&&!running && view.unreadThreadIds.has(thread.id);
+      const description = issue ? title+' · '+issue.text : running ? `${title} · 运行中` : unread ? `${title} · 新一轮已完成，未读` : title;
       row.button.title = description;
       row.button.setAttribute('aria-label', description);
       row.button.classList.toggle('running', running);
@@ -251,10 +256,11 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
     }
   }
 
-  function render({ projects = [], threads = [], selectedPath = '', activeThreadId = '', runningThreadIds = new Set(), unreadThreadIds = new Set(), recent = {}, searching = false, searchStatus = '', restoredOrder = null, animateOrder = true, busy: isBusy = false, error = '' }) {
+  function render({ projects = [], threads = [], selectedPath = '', activeThreadId = '', runningThreadIds = new Set(), turnIssues, unreadThreadIds = new Set(), recent = {}, searching = false, searchStatus = '', restoredOrder = null, animateOrder = true, busy: isBusy = false, error = '' }) {
     const focused = document.activeElement;
     const keepFocus = focused && host.contains(focused);
-    const scrollTop = host.scrollTop;
+    const scrollTop = restoreScroll ?? host.scrollTop;
+    restoreScroll=undefined;
     busy = isBusy;
     const selectedKey = projectPathKey(selectedPath);
     const selectionChanged = selectedKey !== previousSelectedKey;
@@ -277,7 +283,7 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
       let view = views.get(group.key);
       if (!view) { view = createGroup(group); views.set(group.key, view); }
       view.group = group;
-      view.searching = searching; view.activeThreadId = activeThreadId; view.runningThreadIds = runningThreadIds; view.unreadThreadIds = unreadThreadIds;
+      view.searching = searching; view.activeThreadId = activeThreadId; view.runningThreadIds = runningThreadIds; view.turnIssues=turnIssues; view.unreadThreadIds = unreadThreadIds;
       const selectable=!!group.path||group.projectless===true;
       view.compose.hidden = !selectable; view.compose.disabled = busy;
       view.more.disabled = busy;
@@ -328,11 +334,17 @@ export function mountProjectNavigation(host, { onSelect, onOpenThread, onRemove,
     return groups.map(navigationKey);
   }
 
-  function resetScope(){
+  function snapshot(){
+    return {open:new Map(openGroups),expanded:new Set(expandedGroups),scrollTop:host.scrollTop,previousSelectedKey};
+  }
+  function resetScope(saved){
     closeMenu();
     openGroups.clear();expandedGroups.clear();views.clear();
-    previousOrder='';previousSelectedKey=undefined;
+    previousOrder='';previousSelectedKey=saved?.previousSelectedKey;
+    for(const [key,value] of saved?.open||[])openGroups.set(key,value);
+    for(const key of saved?.expanded||[])expandedGroups.add(key);
+    restoreScroll=saved?.scrollTop;
     list.replaceChildren();host.scrollTop=0;
   }
-  return { render, resetScope };
+  return { render, resetScope, snapshot };
 }

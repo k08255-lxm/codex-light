@@ -520,6 +520,7 @@ export function historyEntry(entry) {
   const item = entry?.item || entry; if (!item?.id) return null;
   const extra = { _complete: true };
   if (typeof entry.turnId === 'string') extra._turnId = entry.turnId;
+  if (Number.isFinite(entry.durationMs) && entry.durationMs>0) extra.durationMs=entry.durationMs;
   if (Number.isFinite(entry.startedAtMs)) extra._startedAtMs = entry.startedAtMs;
   if (Number.isFinite(entry.completedAtMs)) extra._completedAtMs = entry.completedAtMs;
   return { ...item, ...extra };

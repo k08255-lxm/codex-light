@@ -35,7 +35,7 @@ test('legacy CLI retains original preset and old-session compositions', t=>{
   assert.doesNotMatch(readFileSync(file,'utf8'),/dsh-agent-preset-registry/);
  }
 });
-for(const version of ['0.2.3-alpha.2','0.2.3-alpha.3'])test(version+' composes presets over its own SDK host',t=>{
+for(const version of ['0.2.3-alpha.2','0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.2'])test(version+' composes presets over its own SDK host',t=>{
  const {home,cli}=fixture(t,split,version);
  const dir=join(home,'node_modules','@deepseek-ai','dsh-web-app','presets');
  mkdirSync(dir,{recursive:true});
@@ -59,7 +59,7 @@ test('desktop and native probes apply the Node floor of the selected DSH release
   ['0.2.3-alpha.2','25.9.0',false],['0.2.3-alpha.2','26.13.0',false],
   ['0.2.3-alpha.2','26.13.1',true],['0.2.3-alpha.2','27.0.0',true],
   ['0.2.3-alpha.3','24.22.2',false],['0.2.3-alpha.3','24.22.3',true],
-  ['0.2.3-alpha.3','26.13.1',true],['0.2.3-alpha.4','26.13.1',false],['0.2.3-alpha.2','',false]
+  ['0.2.3-alpha.3','26.13.1',true],['0.2.3-alpha.4','26.13.1',true],['0.3.0-alpha.1','24.22.3',true],['0.3.0-rc.2','24.22.2',false],['0.3.0-rc.2','24.22.3',true],['0.3.0-rc.2','26.13.1',true],['0.3.0-alpha.2','26.13.1',false],['0.2.3-alpha.2','',false]
  ])assert.equal(versions.supportsNode(dsh,node),ok,`${dsh} on ${node}`);
 });
 test('native alpha.1 reports an incomplete Cordis loader before registering',async t=>{

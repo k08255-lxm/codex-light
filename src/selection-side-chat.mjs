@@ -19,27 +19,28 @@ export class SelectionSideChats {
   Object.assign(this,{rpc,sessions,contextWindows,changed,toEnginePath});
   this.chats=new Map(); this.generation=0;
  }
- async start({threadId,model,effort,serviceTier,permission}) {
-  validate('thread/read',{threadId});
+ async start({threadId,cwd,model,effort,serviceTier,permission}) {
+  const standalone=threadId===null;
+  if(!standalone)validate('thread/read',{threadId});
   const settings=turnSettings({model,effort,serviceTier,permission});
   const policy=permission?{approvalPolicy:permission.approvalPolicy,approvalsReviewer:permission.approvalsReviewer}:{};
   const generation=this.generation;
-  const {thread:parent}=await this.rpc.call('thread/read',{threadId,includeTurns:false});
+  const {thread:parent}=standalone?{thread:{id:null,cwd}}:await this.rpc.call('thread/read',{threadId,includeTurns:false});
   if(parent?.id!==threadId||!parent.cwd)throw fail('无法确认选中文字所属的对话。','SIDE_CHAT_PARENT');
   const forkSettings=validate('thread/start',{cwd:parent.cwd,...(model&&{model}),...(serviceTier&&{serviceTier}),...policy,...(permission&&{sandbox:permission.sandbox})});
-  validate('turn/start',{threadId,cwd:parent.cwd,input:[{type:'text',text:'?'}],...settings});
-  let params={threadId,excludeTurns:true,ephemeral:true,threadSource:chatSource,...forkSettings,...(effort&&{config:{model_reasoning_effort:effort}})};
+  validate('turn/start',{threadId:threadId??'side-chat',cwd:parent.cwd,input:[{type:'text',text:'?'}],...settings});
+  let params={...(!standalone&&{threadId,excludeTurns:true}),ephemeral:true,threadSource:chatSource,...forkSettings,...(effort&&{config:{model_reasoning_effort:effort}})};
   params=await this.contextWindows.sessionParams(this.rpc,params);
-  if(!await this.rpc.supportsTurnFork?.(this.toEnginePath,'ephemeral'))throw fail('当前 Codex 引擎未提供临时辅助对话，请更新引擎。','SIDE_CHAT_UNSUPPORTED');
-  const {thread,model:effectiveModel}=await this.rpc.call('thread/fork',params);
+  if(!standalone&&!await this.rpc.supportsTurnFork?.(this.toEnginePath,'ephemeral'))throw fail('当前 Codex 引擎未提供临时辅助对话，请更新引擎。','SIDE_CHAT_UNSUPPORTED');
+  const {thread,model:effectiveModel}=await this.rpc.call(standalone?'thread/start':'thread/fork',params);
   if(!thread?.id||thread.id===threadId)throw fail('引擎未创建独立的辅助对话。','SIDE_CHAT_UNSUPPORTED');
   const child=thread.id;
   try{
    if(thread.ephemeral!==true)throw fail('当前 Codex 引擎未提供临时辅助对话，请更新引擎。','SIDE_CHAT_UNSUPPORTED');
    if(generation!==this.generation)throw fail('当前连接已切换，请重新打开辅助对话。','SIDE_CHAT_EXPIRED');
-   await this.rpc.call('thread/inject_items',{threadId:child,items:[{type:'message',role:'user',content:[{type:'input_text',text:boundary}]}]});
+   if(!standalone)await this.rpc.call('thread/inject_items',{threadId:child,items:[{type:'message',role:'user',content:[{type:'input_text',text:boundary}]}]});
    if(generation!==this.generation)throw fail('当前连接已切换，请重新打开辅助对话。','SIDE_CHAT_EXPIRED');
-   const chat={child,cwd:parent.cwd,settings,store:new ItemStore(),questions:new Map(),status:'idle',error:'',revision:0};
+   const chat={child,cwd:parent.cwd,settings,store:new ItemStore(),turns:new Map(),questions:new Map(),status:'idle',error:'',revision:0};
    this.chats.set(child,chat);
    Object.assign(this.sessions.entry(child),{loaded:true,keepSideChat:true,model:effectiveModel||model,contextWindow:params.config?.model_context_window});
    this.touch(chat);
@@ -86,13 +87,19 @@ export class SelectionSideChats {
  snapshot(child) {
   const chat=this.get(child);
   return {revision:chat.revision,status:chat.status,error:chat.error,turnId:chat.turnId,trimmed:chat.store.trimmed,
-   messages:chat.store.values().map(item=>{
+   turns:[...chat.turns.values()],items:chat.store.values().map(item=>{
+    const draft=chat.questions.get(item.id);
+    if(item.type==='userMessage')return {id:item.id,type:item.type,_turnId:item._turnId,_complete:true,
+      content:[{type:'text',text:draft?.question??itemText(item)}],_quotes:draft?.quotes,_localFiles:draft?.attachments};
+    return item;
+   }),
+   messages:chat.store.values().filter(item=>['agentMessage','userMessage'].includes(item.type)).map(item=>{
     const draft=chat.questions.get(item.id);
     return {id:item.id,type:item.type,text:draft?.question??itemText(item),...(draft&&{quotes:draft.quotes}),...(draft?.attachments.length&&{attachments:draft.attachments})};
    })};
  }
- rememberItem(chat,item,complete) {
-  if(!['agentMessage','userMessage'].includes(item?.type))return;
+ rememberItem(chat,item,complete,turnId=chat.turnId) {
+  if(!item?.id||!['agentMessage','userMessage','reasoning','commandExecution','fileChange','webSearch','plan','contextCompaction','mcpToolCall','dynamicToolCall'].includes(item.type))return;
   // Preserve the original quote boundaries separately. A normal typed question
   // can itself contain the exact Markdown or labels that we send to the model.
   if(item.type==='userMessage'&&chat.submitting&&itemText(item)===chat.submitting.text){
@@ -100,7 +107,10 @@ export class SelectionSideChats {
    chat.questions.set(item.id,{quotes,question,attachments});chat.submitting=null;
   }
   const display=chat.questions.get(item.id);
-  chat.store.upsert({...item,...(display&&{content:[{type:'text',text:display.question}]}),_complete:complete});
+  const previous=chat.store.items.get(item.id);
+  chat.store.upsert({...item,...(display&&{content:[{type:'text',text:display.question}]}),
+   ...(!item.summary?.length&&previous?.summary?.length&&{summary:previous.summary}),
+   _turnId:turnId||previous?._turnId,_complete:complete});
   for(const id of chat.questions.keys())if(!chat.store.items.has(id))chat.questions.delete(id);
  }
  updated(chat) {chat.revision++;this.changed(chat.child,chat.revision);}
@@ -115,12 +125,27 @@ export class SelectionSideChats {
   else if(method==='turn/completed'||method==='turn/interrupted'){
    chat.turnId=p.turn?.id||p.turnId;chat.status=p.turn?.status||'interrupted';chat.error=p.turn?.error?.message||chat.error;
    for(const item of p.turn?.items||[])this.rememberItem(chat,item,true);
-  }else if(method==='item/agentMessage/delta')chat.store.delta(p.itemId,p.delta);
-  else if(['item/started','item/completed'].includes(method)&&['agentMessage','userMessage'].includes(p.item?.type))this.rememberItem(chat,p.item,method==='item/completed');
+  }else if(method==='item/agentMessage/delta'){
+   chat.store.delta(p.itemId,p.delta);
+   const item=chat.store.items.get(p.itemId);if(item&&!item._turnId)item._turnId=p.turnId||chat.turnId;
+  }else if(method==='item/reasoning/summaryTextDelta'){
+   const item=chat.store.items.get(p.itemId),summary=[...(item?.summary||[])];
+   const index=Number.isInteger(p.summaryIndex)&&p.summaryIndex>=0&&p.summaryIndex<64?p.summaryIndex:0;
+   summary[index]=((summary[index]||'')+p.delta).slice(0,16000);
+   this.rememberItem(chat,{id:p.itemId,type:'reasoning',summary},false,p.turnId);
+  }else if(['item/started','item/completed'].includes(method)){
+   this.rememberItem(chat,{...p.item,...(Number.isFinite(p.startedAtMs)&&{_startedAtMs:p.startedAtMs}),
+    ...(Number.isFinite(p.completedAtMs)&&{_completedAtMs:p.completedAtMs})},method==='item/completed',p.turnId);
+  }
   else if(method==='error'&&!p.willRetry)chat.error=p.error?.message||'引擎报告辅助对话出错。';
   else if(method==='thread/closed'){
    clearTimeout(chat.expiry);this.chats.delete(child);this.updated(chat);return true;
   }else return true;
+  if(method.startsWith('turn/')&&chat.turnId){
+   const {startedAt,completedAt,durationMs,error}=p.turn||{};
+   chat.turns.set(chat.turnId,{id:chat.turnId,status:chat.status==='running'?'inProgress':chat.status,startedAt,completedAt,durationMs,error});
+   if(chat.turns.size>100)chat.turns.delete(chat.turns.keys().next().value);
+  }
   this.updated(chat);return true;
  }
  async release(child) {

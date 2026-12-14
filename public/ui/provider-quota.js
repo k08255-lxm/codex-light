@@ -1,5 +1,5 @@
 import { PLAN } from '../account-quota.js';
-import { localTime } from './format.js';
+import { localTime, windowLabel } from './format.js';
 
 function countdown(at) {
   const minutes = Math.ceil((at * 1000 - Date.now()) / 60_000);
@@ -26,7 +26,7 @@ export function mountProviderQuotas({ make, read }) {
     const fragments = [];
     for (const window of data.windows) {
       const item = make('span', '', 'provider-quota-window');
-      const period = window.minutes === 10080 ? '每周' : window.minutes / 60 + ' 小时';
+      const period = window.minutes === 10080 ? '每周' : windowLabel(window.minutes).replace(/窗口$/, '');
       const label=make('span',period+'剩余','provider-quota-label');
       const value=make('strong',Math.round(window.remaining)+'%');
       const meter=make('meter','','provider-quota-meter');
@@ -40,7 +40,7 @@ export function mountProviderQuotas({ make, read }) {
       }
       fragments.push(item);
     }
-    if (!fragments.length) fragments.push(make('span', '暂无额度窗口'));
+    if (!fragments.length) fragments.push(make('span', '官方未返回额度窗口'));
     if (data.resetCredits !== null) fragments.push(make('span', '重置卡 '+data.resetCredits+' 张','provider-credit-count'));
     if (row.refreshed && data.checkedAt) fragments.push(make('small','已刷新 · '+localTime(data.checkedAt),'fine'));
     host.replaceChildren(...fragments);

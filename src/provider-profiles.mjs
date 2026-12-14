@@ -57,7 +57,7 @@ function modelMetadata(value,models,prune) {
       result.defaultReasoningEffort=level;
     }
     if(has(info,'inputModalities')){
-      if(!Array.isArray(info.inputModalities)||info.inputModalities.length>2||info.inputModalities.some(v=>v!=='text'&&v!=='image'))throw invalid();
+      if(!Array.isArray(info.inputModalities)||info.inputModalities.length>3||info.inputModalities.some(v=>!['text','image','audio'].includes(v)))throw invalid();
       result.inputModalities=[...new Set(info.inputModalities)];
     }
     if(has(info,'contextWindow')){
@@ -436,8 +436,9 @@ export class ProviderProfiles {
   }
   async active() {
     try {
-      const state = await this.read();
-      return privateProfile(state.profiles.find(p => p.id === state.activeId));
+      const selected = state => privateProfile(state.profiles.find(p => p.id === state.activeId));
+      // Capture a file-backed native login even if no settings page has been opened.
+      return this.authPath ? await this.transaction(selected) : selected(await this.read());
     } catch(e) { if(e.code==='PROVIDER_PROFILES')throw e;throw fail('无法读取当前供应商，请检查本地配置', 500); }
   }
   async apiModelIds() {

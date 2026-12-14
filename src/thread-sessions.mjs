@@ -85,6 +85,16 @@ export class ThreadSessions {
   if(this.closed)throw fail('Light 正在关闭，此请求未发送','CLIENT_CLOSING');
   const id=params.threadId;
   // Keep resume internal: legacy clients opening history cannot acquire locks.
+  if(method==='thread/turns/list'&&params.sortDirection==='desc'&&!params.cursor){
+   const entry=this.entries.get(id),turnId=entry?.activeTurnId;
+   const result=await this.rpc.call(method,params);
+   const latest=result?.data?.[0];
+   // A missed completion must not leave the local owner blocking all subsequent turns.
+   if(turnId&&latest?.id===turnId&&['completed','failed','interrupted'].includes(latest.status)
+      &&this.entries.get(id)===entry&&entry.activeTurnId===turnId&&!entry.keepSideChat)
+     await this.releaseVerifiedIdle(id,entry,'idle');
+   return result;
+  }
   if(method==='thread/resume')return this.rpc.call('thread/read',{threadId:id,includeTurns:!params.excludeTurns});
   if(method==='thread/unsubscribe')return this.serial(id,()=>this.release(id));
   if(method==='turn/settings/update')return this.serial(id,async()=>{

@@ -48,8 +48,8 @@ function harness(responses, { confirm = async () => true } = {}) {
 test('normalizeSnapshot keeps editable fields, records unknown field names only, and never carries a key value', () => {
   const data = normalizeSnapshot({ available: true, revision: 'r', supportedApis: ['a', { id: 'b', label: 'B 协议' }], targets: [desktop], activeTargetId: desktop.id, selectedTargetId: desktop.id, providers: [provider({ apiKey: 'sk-live-secret', models: [{ id: 'm', name: 'M', contextWindow: 1000 }] })] });
   assert.deepEqual(data.supportedApis, [{ id: 'a', label: 'a' }, { id: 'b', label: 'B 协议' }]);
-  assert.deepEqual(data.providers[0].models, [{ id: 'm', name: 'M' }]);
-  assert.deepEqual(data.providers[0].extra, ['apiKey', 'compat', 'models.contextWindow']);
+  assert.deepEqual(data.providers[0].models, [{ id: 'm', name: 'M', contextWindow:1000 }]);
+  assert.deepEqual(data.providers[0].extra, ['apiKey', 'compat']);
   assert.equal(JSON.stringify(data).includes('sk-live-secret'), false);
   const mapped = normalizeSnapshot({ providers: { p1: { api: 'openai-responses', models: [] } } });
   assert.deepEqual(mapped.providers.map(row => row.id), ['p1']);

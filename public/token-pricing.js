@@ -44,7 +44,9 @@ export function modelPriceFromCatalog(catalog,model,{provider='openai',fetchedAt
  const cost=entry?.cost;
  const segmented=!!(cost?.context_over_200k||(Array.isArray(cost?.tiers)&&cost.tiers.length));
  const referenceTier=alias?.referenceTier||(segmented&&publisher===catalogProvider?'base':null);
- const unsupportedReason=!cost?(candidates.length?'同名模型存在不同价格，请选择参考价格源或手填':'未找到精确模型价格，请手填参考单价'):segmented&&referenceTier!=='base'?'此模型有上下文分段价格，请明确选择基础参考档或手填':Object.keys(cost).some(key=>!['input','output','cache_read','cache_write','reasoning','tiers','context_over_200k'].includes(key))?'此模型包含额外计费维度，汇总 Token 无法确认，请手填参考单价':null;
+ // An aggregate input count suffices when media and text cost the same.
+ const sameInputRate=key=>['input_audio','input_video','input_image'].includes(key)&&price(cost.input)!==null&&cost[key]===cost.input;
+ const unsupportedReason=!cost?(candidates.length?'同名模型存在不同价格，请选择参考价格源或手填':'未找到精确模型价格，请手填参考单价'):segmented&&referenceTier!=='base'?'此模型有上下文分段价格，请明确选择基础参考档或手填':Object.keys(cost).some(key=>!sameInputRate(key)&&!['input','output','cache_read','cache_write','reasoning','tiers','context_over_200k'].includes(key))?'此模型包含额外计费维度，汇总 Token 无法确认，请手填参考单价':null;
  return Object.freeze({provider,model,catalogProvider:entry?catalogProvider:null,catalogModel,matchedBy:alias?'explicit-alias':publisherReference?'publisher-model-reference':modelReference?'consistent-model-reference':entry?'exact':'unmatched',referenceTier,segmented,input:price(cost?.input),output:price(cost?.output),cacheRead:price(cost?.cache_read),cacheWrite:price(cost?.cache_write),reasoning:price(cost?.reasoning),unsupportedReason,currency:'USD',unit:'per-million-tokens',source:'https://models.dev/api.json',fetchedAt,priceEffectiveAt:null,kind:'community-reference'});
 }
 export function estimateTokenCost(usage,pricing){

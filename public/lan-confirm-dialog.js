@@ -21,8 +21,9 @@ export function confirmLanPersistence(document, { signal, opener = document.acti
     }
     const actions = document.createElement('div'); actions.className = 'lan-confirm-actions';
     const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'btn'; cancel.textContent = '取消';
+    const temporary = document.createElement('button'); temporary.type = 'button'; temporary.className = 'btn'; temporary.textContent = '仅本次开启';
     const accept = document.createElement('button'); accept.type = 'button'; accept.className = 'btn primary'; accept.textContent = '开启并记住';
-    actions.append(cancel, accept); dialog.append(title, body, actions);
+    actions.append(cancel, temporary, accept); dialog.append(title, body, actions);
     let settled = false;
     const finish = accepted => {
       if (settled) return;
@@ -34,6 +35,7 @@ export function confirmLanPersistence(document, { signal, opener = document.acti
     };
     const abort = () => finish(false);
     cancel.addEventListener('click', abort);
+    temporary.addEventListener('click', () => finish(signal?.aborted ? false : 'temporary'));
     accept.addEventListener('click', () => finish(!signal?.aborted));
     dialog.addEventListener('cancel', event => { event.preventDefault(); finish(false); });
     dialog.addEventListener('close', abort);

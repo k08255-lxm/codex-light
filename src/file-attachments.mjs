@@ -61,7 +61,7 @@ export class FileAttachmentStore {
   if(!stat.isFile()||stat.isSymbolicLink()||stat.size!==metadata.size)throw new Error('Attachment file changed');
   const {category}=metadata;
   metadata.riskWarning=category==='archive'||category==='unknown';
-  metadata.warning=category==='archive'?'压缩文件，仅发送本地路径。':category==='unknown'?'无法确认文件格式，仅发送本地路径。':'仅发送本地路径，Codex 可按当前权限读取文件。';
+  metadata.warning=category==='audio'?'支持音频的模型可直接读取，其他模型仅收到文件路径。':category==='video'?'当前引擎仅发送视频路径。':category==='archive'?'压缩文件，仅发送本地路径。':category==='unknown'?'无法确认文件格式，仅发送本地路径。':'仅发送本地路径，Codex 可按当前权限读取文件。';
   this.owned.set(metadata.id,{metadata,cached,dev:stat.dev,ino:stat.ino,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs});
   return {...metadata};
  }

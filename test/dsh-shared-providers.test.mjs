@@ -69,7 +69,7 @@ test('authenticated desktop HTTP round trip feeds a new runtime, preserves YAML 
   };
   const [,list]=await post('list');
   assert.equal(list.activeTargetId,'host:desktop');assert.deepEqual(list.supportedApis,apis);
-  assert.deepEqual(list.providers[0].models,[{id:'model-a',name:'Model A'}]);
+  assert.deepEqual(list.providers[0].models,[{id:'model-a',name:'Model A',contextWindow:2048,maxTokens:512,input:['text','image'],reasoningEfforts:{off:null,high:'high'}}]);
   const update={...profile,models:[{id:'model-a',name:'Renamed'},{id:'new-model'}],targetId:list.selectedTargetId,expectedRevision:list.revision};
   const [savedStatus,saved]=await post('save',update);
   assert.equal(savedStatus,200);assert.equal(saved.available,true);assert.notEqual(saved.revision,list.revision);
@@ -130,7 +130,7 @@ test('desktop editor refuses links, contended native locks and syntax errors wit
   fs.writeFileSync(f.file,'- !!PRIVATE_MARKER {}\n');
   const bad=await f.service.execute('list',{});assert.equal(bad.available,false);assert.ok(!JSON.stringify(bad).includes('PRIVATE_MARKER'));
   fs.writeFileSync(f.file,'- insert:\n    - name: "@deepseek-ai/dsh-llm-pi-ai/provider"\n      config:\n        provider: gateway\n        headers: { Authorization: PRIVATE_MARKER }\n        models: [{id: first, maxTokens: 20}]\n');
-  const standalone=await f.service.execute('list',{});assert.deepEqual(standalone.providers[0].models,[{id:'first'}]);
+  const standalone=await f.service.execute('list',{});assert.deepEqual(standalone.providers[0].models,[{id:'first',maxTokens:20}]);
   assert.ok(!JSON.stringify(standalone).includes('PRIVATE_MARKER'));
   await f.service.execute('save',{...profile,models:[{id:'first',name:'edited'}],expectedRevision:standalone.revision,targetId:standalone.selectedTargetId});
   assert.match(fs.readFileSync(f.file,'utf8'),/maxTokens: 20/);assert.match(fs.readFileSync(f.file,'utf8'),/PRIVATE_MARKER/);

@@ -4,7 +4,7 @@ This bridge ships with Codex Light by default. DSH itself is optional and is **n
 
 Derived from `dsh-subagent-mcp` 0.8.0 under MIT (see LICENSE). The small desktop preset compatibility overlay derives from DeepSeek's MIT-licensed DSH; its notice is in `assets/DeepSeek-MIT-LICENSE`. No user configuration, sessions, credentials, private providers, or DSH binaries are included.
 
-The component uses the installed DSH desktop executable in `ELECTRON_RUN_AS_NODE=1` mode with SQLite and an independent `codex-light-bridge` profile. The validator accepts 0.2.2, 0.2.3-alpha.1 through 0.2.3-alpha.3. It checks each runtime's Node version. The main application supports Node.js 20+.
+The component uses the installed DSH desktop executable in `ELECTRON_RUN_AS_NODE=1` mode with SQLite and an independent `codex-light-bridge` profile. The validator accepts 0.2.2, 0.2.3-alpha.1 through 0.2.3-alpha.4, 0.3.0-alpha.1, and 0.3.0-rc.2. It checks each runtime's Node version. The main application supports Node.js 20+.
 
 Native CLI discovery accepts both dependency layouts: the older
 `@deepseek-ai/dsh-agent-presets` module, or the newer pair

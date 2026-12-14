@@ -200,7 +200,7 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
     try {
       if (wanted) {
         const address = select.value;
-        const persistent = address !== ALL_ADDRESSES && !!status?.persistenceAvailable;
+        let persistent = address !== ALL_ADDRESSES && !!status?.persistenceAvailable;
         if (persistent) {
           const controller = new AbortController();
           const mine = generation;
@@ -210,13 +210,17 @@ export function mountLanAccess(host, { api, notice = () => {} }) {
           render();
           if (active && !toggle.disabled) toggle.focus();
           if (!accepted || controller.signal.aborted || mine !== generation || !active) return;
+          persistent = accepted === true;
         }
         selectedEndpoint = address === ALL_ADDRESSES ? '' : address;
         await call('/api/lan/enable', { address, port: 0, persistent, ...(persistent ? { confirmed: true } : {}) });
         say(persistent ? '已保存。应用下次启动时会尝试在同一可信网络恢复。' : '已临时开启，应用退出后关闭。请选择手机所在网络的地址配对。');
       }
       else { await call('/api/lan/disable', {});render(); reveal = false; say('已关闭；旧链接已失效。'); }
-    } catch {}
+    } catch(error) {
+      if(wanted&&['LAN_PERSISTENCE_FAILED','LAN_NETWORK_UNVERIFIED'].includes(error.code)&&select.value!==ALL_ADDRESSES)
+        say(error.message+' 可再次开启并选择「仅本次开启」。',true);
+    }
   });
   show.addEventListener('click', () => { reveal = !reveal; render(); });
   copy.addEventListener('click', async () => {

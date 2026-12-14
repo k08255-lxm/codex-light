@@ -37,12 +37,12 @@ export function codexQuotaBucket(result) {
   const buckets = quotaBuckets(result);
   return buckets.find(item => item.id === 'codex' || item.limitId === 'codex') || (buckets.length === 1 ? buckets[0] : null);
 }
-export function sidebarQuotaWindows(result) {
+export function sidebarQuotaWindows(result, {allDurations=false}={}) {
   const bucket = codexQuotaBucket(result);
   if (!bucket) return [];
   return ['primary', 'secondary'].map(key => ({ window: bucket[key], key })).filter(({ window }) => {
     const mins = window?.windowDurationMins;
-    return Number.isFinite(window?.usedPercent) && (mins === 10080 || (Number.isInteger(mins) && mins >= 60 && mins < 1440 && mins % 60 === 0));
+    return Number.isFinite(window?.usedPercent) && (allDurations ? Number.isSafeInteger(mins)&&mins>0 : mins === 10080 || (Number.isInteger(mins) && mins >= 60 && mins < 1440 && mins % 60 === 0));
   }).map(({ window, key }) => ({ ...windowView(window), minutes: window.windowDurationMins, resetsAt: Number.isSafeInteger(window.resetsAt) && window.resetsAt > 0 ? window.resetsAt : null, key: `${bucket.id}:${key}:${window.windowDurationMins}`, shortLabel: window.windowDurationMins === 10080 ? '周' : `${window.windowDurationMins / 60}h`, bucket: bucket.limitName || bucket.id }));
 }
 
@@ -67,16 +67,34 @@ function quotaRing(document, view) {
   return svg;
 }
 
+export function formatBalance(balances,compact=false){
+  return balances.map(({balance,currency})=>new Intl.NumberFormat('zh-CN',{style:'currency',currency,
+    currencyDisplay:'narrowSymbol',notation:compact?'compact':'standard',maximumFractionDigits:compact?2:6,
+    minimumFractionDigits:compact?0:2}).format(balance)).join(' · ');
+}
 const startupRetryDelays = [1500, 5000, 15000];
 
 /** Start/stop are driven by connection state. Background reads never fetch credit details. */
-export function mountAccountQuota(host, { rpc, onOpen = () => {}, onChange = () => {}, pollMs = 300000 }) {
+export function mountAccountQuota(host, { rpc, readBalance, onBalanceOpen, onOpen = () => {}, onChange = () => {}, pollMs = 300000 }) {
   const document = host.ownerDocument;
   let epoch = 0, active = false, timer = null, inFlight = null, snapshot = null, startupAttempts = 0;
-  let button = null, serverInstance = null;
+  let button = null, serverInstance = null,apiId=null;
+  function showBalance(result){
+    snapshot=result;host.removeAttribute('data-stale');startupAttempts=startupRetryDelays.length;
+    host.replaceChildren();button=null;
+    host.hidden=!result?.balances?.length;
+    onChange([], false);
+    if(host.hidden)return;
+    button=el(document,'button','api-balance');button.type='button';
+    button.title='API 余额 '+formatBalance(result.balances);
+    button.setAttribute('aria-label',button.title);
+    for(const row of result.balances)button.append(el(document,'small','',row.currency),el(document,'strong','',formatBalance([row],true)));
+    button.addEventListener('click',onBalanceOpen);host.append(button);
+  }
   const rows = new Map();
   host.classList.add('account-quota-mini'); host.hidden = true;
   function update(result) {
+    if(apiId)return;
     snapshot = result;
     const windows = sidebarQuotaWindows(result);
     onChange(windows, false);
@@ -124,10 +142,16 @@ export function mountAccountQuota(host, { rpc, onOpen = () => {}, onChange = () 
     const mine = epoch, previous = snapshot;
     async function read() {
       try {
+        if(apiId){
+          const result=await readBalance();
+          if(active&&mine===epoch&&previous===snapshot)showBalance(result);
+          return;
+        }
         const result = await rpc('account/rateLimits/read', { excludeResetCreditDetails: true });
         // A complete account-page read or a push update may have won this race.
         if (active && mine === epoch && previous === snapshot) update(result);
       } catch {
+        if(apiId&&active&&mine===epoch&&previous===snapshot){showBalance(null);return;}
         if (active && mine === epoch && previous === snapshot && button) {
           if (!host.getAttribute('data-stale')) button.setAttribute('aria-label', `${button.getAttribute('aria-label')}；刷新失败，显示上次读取结果`);
           host.setAttribute('data-stale', 'true'); button.title = '额度刷新失败，显示上次读取结果';
@@ -144,14 +168,16 @@ export function mountAccountQuota(host, { rpc, onOpen = () => {}, onChange = () 
   }
   function reset() { epoch++; clearTimeout(timer); startupAttempts = 0; inFlight = null; snapshot = null; button = null; rows.clear(); host.hidden = true; host.replaceChildren(); host.removeAttribute('data-stale'); onChange([], false); }
   function stop() { active = false; reset(); }
-  function start(instance = null) {
-    if (active && serverInstance === instance) return;
+  function start(instance = null, nextApiId=null) {
+    if (active && serverInstance === instance&&apiId===nextApiId) return;
+    apiId=nextApiId;
     if (active) reset();
     serverInstance = instance;
     active = true;
     return refresh();
   }
   function handleEvent(message) {
+    if(apiId)return false;
     if (message.method === 'account/rateLimits/updated') {
       if (active) {
         // This notification is sparse, unlike the read response. Merge only supplied values.

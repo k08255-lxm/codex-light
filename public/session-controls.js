@@ -20,7 +20,7 @@ export function permissionForMode(mode,config){
 }
 const normalizeTier=tier=>tier==='priority'?'fast':tier;
 const speedNames={default:'标准',fast:'快速',ultrafast:'超快'};
-function supportsTier(model,tier){
+export function supportsTier(model,tier){
  if(normalizeTier(model?.defaultServiceTier)===tier)return true;
  if(model?.serviceTiers?.length)return model.serviceTiers.some(row=>normalizeTier(row?.id)===tier);
  if(Array.isArray(model?.additionalSpeedTiers))return model.additionalSpeedTiers.some(id=>normalizeTier(id)===tier);

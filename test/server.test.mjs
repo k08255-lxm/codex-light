@@ -62,6 +62,23 @@ test('all entry HTML assets and JavaScript imports are locally served',async t=>
  assert.match(htmlResponse.headers.get('content-security-policy'),/frame-ancestors 'none'/);
  assert.equal((await fetch(a.origin+'/src/server.mjs')).status,404);
 });
+test('static files can be compressed and revalidated while the document and API stay private',async t=>{
+ const app=await fixture(t);
+ const compressed=await fetch(app.origin+'/app.js',{headers:{'Accept-Encoding':'gzip'}});
+ const original=await fetch(app.origin+'/app.js',{headers:{'Accept-Encoding':'gzip; q=0'}});
+ assert.equal(compressed.headers.get('content-encoding'),'gzip');
+ assert.equal(original.headers.get('content-encoding'),null);
+ assert.equal(compressed.headers.get('vary'),'Accept-Encoding');
+ assert.equal(await compressed.text(),await original.text());
+ assert.notEqual(compressed.headers.get('etag'),original.headers.get('etag'));
+ const cached=await fetch(app.origin+'/app.js',{headers:{'Accept-Encoding':'gzip','If-None-Match':compressed.headers.get('etag')}});
+ assert.equal(cached.status,304);
+ const html=await fetch(app.origin+'/');
+ assert.equal(html.headers.get('etag'),null);
+ assert.equal(html.headers.get('cache-control'),'no-store');
+ const status=await fetch(app.origin+'/api/status',{headers:{Authorization:'Bearer '+app.token}});
+ assert.equal(status.headers.get('cache-control'),'no-store');
+});
 test('normal large SSE event survives stream backpressure intact',async t=>{
  const a=await fixture(t);const abort=new AbortController();const response=await fetch(a.origin+'/api/events',{headers:{Authorization:`Bearer ${a.token}`},signal:abort.signal});const reader=response.body.getReader();await reader.read();
  const payload='x'.repeat(128*1024);a.rpc.emit('event',{method:'large',params:{payload}});let buffer='';

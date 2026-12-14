@@ -53,6 +53,13 @@ const EXTENSION_RULES = new Map([
   ["yaml", rule("code", "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml")],
   ["yml", rule("code", "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml")],
 
+  ["wav", rule("audio", "audio/wav", "audio/wave", "audio/x-wav")],
+  ["mp3", rule("audio", "audio/mpeg", "audio/mp3")],
+  ["m4a", rule("audio", "audio/mp4", "audio/x-m4a", "audio/m4a")],
+  ["ogg", rule("audio", "audio/ogg", "application/ogg")],
+  ["webm", rule("audio", "audio/webm")],
+  ["mp4", rule("video", "video/mp4")],
+  ["mov", rule("video", "video/quicktime")],
   ["pdf", rule("pdf", "application/pdf")],
 
   ["doc", rule("office", "application/msword")],
@@ -205,6 +212,7 @@ function classify(name, mime) {
   if (!ruleForExtension) {
     return "unknown";
   }
+  if(extensionOf(name)==='webm'&&normalizeMime(mime)==='video/webm')return 'video';
   return ruleForExtension.mimeTypes.has(normalizeMime(mime))
     ? ruleForExtension.category
     : "unknown";

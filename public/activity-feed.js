@@ -99,6 +99,10 @@ function listText(value) {
   return '';
 }
 
+function reasoningSummary(item) {
+  return listText(item.summary).replace(/^\s*\*\*(.+?)\*\*\s*$/gm,'$1').trim();
+}
+
 // ---------- Item descriptions ----------
 
 export function itemState(item) {
@@ -207,7 +211,7 @@ export function describeItem(item,now=Date.now()) {
     case 'dynamicToolCall': return { icon: 'plug', verb: done ? '已调用' : '调用', target: firstLine(item.target || item.tool) || '工具', title: item.target ? firstLine(item.tool) : undefined };
     case 'webSearch': return { icon: 'globe', verb: done ? '已搜索' : '搜索', target: firstLine(item.query) };
     case 'reasoning': {
-      return {icon:'spark',verb:done?'已思考':'思考中',target:reasoningTimeLabel(item,{done,now})};
+      return {icon:'spark',verb:done?'已思考':reasoningSummary(item).split('\n').at(-1).replace(/^\*\*|\*{1,2}$/g,'').trim().slice(0,100)||'思考中',target:reasoningTimeLabel(item,{done,now})};
     }
     case 'plan': {
       // A plan item that reports its own state and carries its steps may say it was updated;
@@ -252,7 +256,7 @@ function activityDetail(item, artifacts, includeGenerated = false) {
     add('修改前',item.fileTool.before);add('修改后',item.fileTool.after);
     add('写入内容',item.fileTool.content);add('结果',item.result);
   } else if (item.type === 'reasoning') {
-    const summary=listText(item.summary);
+    const summary=reasoningSummary(item);
     add('', hasDetailValue(summary)?summary:listText(item.content));
   } else if (item.type === 'plan') {
     add('', item.text);
@@ -766,6 +770,10 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       view.node.classList.toggle('steer', steer);
       const parts = [];
       if (steer) parts.push(el(document, 'span', 'message-tag', '运行中补充'));
+      for(const part of item.content||[])if(['audio','localAudio'].includes(part?.type)){
+        const name=part.path?.split(/[\\/]/).pop();
+        parts.push(el(document,'span','media-chip',name?'音频 · '+name:'音频'));
+      }
       const media = (item.content || []).filter(part => ['image', 'localImage'].includes(part?.type));
       const bubble = el(document, 'div', 'message-bubble');
       if (text) {
@@ -774,9 +782,18 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
       }
       if (records.length) parts.push(annotationChips(document, records));
       if (text || !records.length) parts.push(bubble);
+      if(item._quotes?.length){
+        for(const passage of [...item._quotes].reverse()){
+          const quote=el(document,'blockquote','side-chat-citation',passage);
+          if(passage.length>140||passage.split('\n').length>3){
+            const details=el(document,'details','side-chat-cited');
+            details.append(el(document,'summary','','引用的原文'),quote);bubble.prepend(details);
+          }else bubble.prepend(quote);
+        }
+      }
       if(files.length){
         const row=el(document,'div','message-media message-files');
-        for(const file of files)row.append(fileAttachmentCard(document,file));
+        for(const file of files)row.append(fileAttachmentCard(document,file,file.type==='image'?'图片':undefined));
         parts.push(row);
       }
       view.media?.release?.();view.media=null;
@@ -1299,7 +1316,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
         if(!process){process=processView(key);view.segments.set(key,process);}
         const running=tail&&!turn.finished&&items.some(item=>itemState(item)==='running');
         updateProcess(process,items,{running,first:false});children.push(process.node);
-        if(running&&items.some(item=>item.type==='reasoning'&&itemState(item)==='running'&&Number.isFinite(item._startedAtMs)))clocks.push({process,items});
+        if(running&&items.some(item=>item.type==='reasoning'&&itemState(item)==='running'&&Number.isFinite(item._startedAtMs??item.startedAtMs)))clocks.push({process,items});
       };
       const lifecycleSeen=new Set(), agentNames = new Map();
       const batch = turnAgentBatch(chronological);

@@ -13,6 +13,8 @@ import {WslNativeDshBridge} from './dsh-wsl-native.mjs';
 import {WslWindowsDshBridge} from './dsh-wsl-windows.mjs';
 import {StorageMaintenance} from './storage-maintenance.mjs';
 import http from 'node:http';
+import {gzip} from 'node:zlib';
+import {promisify} from 'node:util';
 import {VISUAL_STYLES} from '../public/preferences.js';
 import {ConfigSettingsService} from './config-settings.mjs';
 import {ModelContextWindows,readModelWindowCatalog} from './model-context-windows.mjs';
@@ -23,7 +25,7 @@ import {DesktopState} from './desktop-state.mjs';
 import {DesktopSleep} from './desktop-sleep.mjs';
 import {ProjectStore,openProjectDirectory,projectListSnapshot} from './projects.mjs';
 import {projectPathKey} from '../public/projects.js';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat, mkdtemp, rm } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -79,6 +81,8 @@ import {validTaskId} from './mobile-task-routes.mjs';
 import {SelectionSideChats} from './selection-side-chat.mjs';
 import {ThreadListService} from './thread-list.mjs';
 import { DemoClient } from './demo.mjs';
+import {providerBalance} from './provider-balance.mjs';
+import {browserTool,browserResult,isBrowserRequest} from './browser-preview.mjs';
 import { validateRpc, validateResponse } from './security.mjs';
 import { OperationStore, MUTATING_METHODS } from './operations.mjs';
 import { UploadStore } from './uploads.mjs';
@@ -134,6 +138,15 @@ publicFiles['/ui/turn-actions.js']='ui/turn-actions.js';
 publicFiles['/ui/cost-currency.js']='ui/cost-currency.js';
 publicFiles['/ui/dsh-theme.css']='ui/dsh-theme.css';
 const types={'.mjs':'text/javascript; charset=utf-8','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webp':'image/webp'};
+const gzipStatic=promisify(gzip);
+function acceptsGzip(value) {
+ const encodings=new Map(String(value??'').toLowerCase().split(',').map(part=>{
+  const [encoding,...params]=part.trim().split(';');
+  const quality=params.map(param=>param.trim()).find(param=>param.startsWith('q='));
+  return [encoding.trim(),quality?Number(quality.slice(2)):1];
+ }));
+ return (encodings.get('gzip')??encodings.get('*')??0)>0;
+}
 publicFiles['/session-controls.js']='session-controls.js';publicFiles['/session-controls.css']='session-controls.css';
 publicFiles['/permission-mode.js']='permission-mode.js';
 publicFiles['/ui/agent-inspector.js']='ui/agent-inspector.js';
@@ -146,6 +159,7 @@ publicFiles['/wsl-runtime-panel.js']='wsl-runtime-panel.js';
 publicFiles['/reasoning-timing.js']='reasoning-timing.js';
 publicFiles['/async-answer.js']='async-answer.js';
 publicFiles['/ui/async-input.js']='ui/async-input.js';
+publicFiles['/ui/browser-preview.js']='ui/browser-preview.js';
 publicFiles['/ui/browser-activity.js']='ui/browser-activity.js';
 publicFiles['/ui/settings-cards.css']='ui/settings-cards.css';
 publicFiles['/ui/loading.css']='ui/loading.css';
@@ -163,7 +177,7 @@ publicFiles['/ui/panel-resize.js']='ui/panel-resize.js';publicFiles['/ui/panel-r
 for(const file of ['history-auto-load.js','format.js','chart.js','stats-view.js','account-view.js','live-changes.js','views.css','paste.js','artifacts.js','agents.js','access.js','lan-view.js','tunnel-view.js','access-pairing-view.js','viewport.js','approvals-view.js','composer.js','dsh-view.js','preferences-view.js','remote-view.js','slash-menu.js','dsh-config-view.js','dsh-connection-view.js'])publicFiles['/ui/'+file]='ui/'+file;
 for(const file of ['app-confirm-dialog.js','lan-confirm-dialog.js','history-viewport.js','engine-onboarding.js','engine-onboarding.css','activity-feed.js','activity-feed.css','agent-notices.js','projects.js','project-navigation.js','project-navigation.css'])publicFiles['/'+file]=file;
 async function body(req,limit=512*1024){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw new Error('请求太大');chunks.push(chunk);}try{return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw new Error('无效 JSON');}}
-export async function createServer({client,cwd='',command='codex',demo=false,port=0,reopen=false,desktop=false,desktopUpdateTransport='msi',onDesktopTheme,onDesktopKeepAwake,onDesktopPickFolder,onDesktopLaunchInstaller,desktopStateRoot,nativeStorage,storageMaintenance,storageRoot,projectStore,projectsRoot,openProjectFolder=openProjectDirectory,fileAttachmentRoot,token=randomBytes(32).toString('hex'),prReviewService,runtimeManager,appUpdateService,contextHistoryReader=readInlineHistoryContext,statisticsRoot,lanOptions,tunnelPreferenceStore,sshRelayService,dshConfigSourcesService,dshSharedProvidersService,dshConnectionService,dshMainLauncher,reviewChildApproval,dshCallbackRoot,wslRuntimeService,wslSelectionStore:providedWslSelectionStore,engineNativeCandidate}={}){
+export async function createServer({client,cwd='',command='codex',demo=false,port=0,reopen=false,desktop=false,desktopUpdateTransport='msi',onDesktopTheme,onDesktopKeepAwake,onDesktopPickFolder,desktopBrowser=false,onDesktopLaunchInstaller,desktopStateRoot,nativeStorage,storageMaintenance,storageRoot,projectStore,projectsRoot,openProjectFolder=openProjectDirectory,fileAttachmentRoot,token=randomBytes(32).toString('hex'),prReviewService,runtimeManager,appUpdateService,contextHistoryReader=readInlineHistoryContext,statisticsRoot,lanOptions,tunnelPreferenceStore,sshRelayService,dshConfigSourcesService,dshSharedProvidersService,dshConnectionService,dshMainLauncher,reviewChildApproval,dshCallbackRoot,wslRuntimeService,wslSelectionStore:providedWslSelectionStore,engineNativeCandidate}={}){
  let runtimeSource='configured',wslCandidate=null,wslLaunch=null,runtimeStartupError=null;
  const wslRuntime=wslRuntimeService||new WslRuntime();
  const wslSelectionStore=providedWslSelectionStore||new WslSelectionStore(desktopStateRoot?{root:desktopStateRoot}:{});
@@ -274,6 +288,18 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    return new RpcClient(providerLaunchOptions(windowsMcp?.launch(base)??base,profile,{wsl:wslActive}));
   }}));
  if(runtimeStartupError){if(client)rpc.connected=false;rpc.start=async()=>{throw runtimeStartupError;};}
+ let balanceRead=null;
+ async function activeBalance(fresh=false){
+  const profile=rpc.activeProfile;
+  if(profile?.kind!=='api'||!profile.apiKey)return {applicable:false};
+  if(!balanceRead||balanceRead.profile!==profile||!balanceRead.pending&&(fresh||Date.now()-balanceRead.at>60000)){
+   const entry={profile,pending:true,at:Date.now()};
+   balanceRead=entry;
+   entry.promise=providerBalance(profiles,profile.id).finally(()=>{entry.pending=false;});
+  }
+  const result=await balanceRead.promise;
+  return profile===rpc.activeProfile?{applicable:false,...result}:{applicable:false};
+ }
  const providerQuota=new ProviderQuota({store:profiles,rpc,openSession:()=>createAuthSession()});
  const metadataRoot=statisticsRoot??(!demo&&!client?defaultStatisticsRoot():null);
  const ignoredQuestions=new IgnoredQuestions(metadataRoot,runtimeProfile||['native',process.env.CODEX_HOME||os.homedir()]);
@@ -640,15 +666,21 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  let accountIdentityGeneration=0,accountIdentityPending=null;
  let quotaEstimateRead=null;
  async function readQuotaEstimate(){
+  if(rpc.activeProfile?.kind==='api')return {applicable:false};
   const generation=accountIdentityGeneration;
   if(quotaEstimateRead?.generation!==generation||Date.now()-quotaEstimateRead.at>=30000){
-   const promise=Promise.all([readCurrentAccount(),rpc.call('account/rateLimits/read',{excludeResetCreditDetails:true})]).then(([account,limits])=>({account,limits,at:Date.now()}));
+   const promise=readCurrentAccount().then(async account=>{
+    if(account?.account?.type!=='chatgpt'||generation!==accountIdentityGeneration)return {};
+    const limits=await rpc.call('account/rateLimits/read',{excludeResetCreditDetails:true});
+    return {account,limits,at:Date.now()};
+   });
    quotaEstimateRead={generation,at:Date.now(),promise};
   }
   const pending=quotaEstimateRead;
   try{
    const {account,limits,at}=await pending.promise;
    if(generation!==accountIdentityGeneration)throw new Error('账户已改变，请刷新用量。');
+   if(!account)return {applicable:false};
    return statistics.quotaEstimate(account,limits,at);
   }catch(error){if(quotaEstimateRead===pending)quotaEstimateRead=null;throw error;}
  }
@@ -775,7 +807,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const defaultDsh=desktop&&!demo&&!client&&process.platform==='win32'&&(!wslActive||wslCandidate)
   ?new DshDefaultConnection(dshConnection,{canRun:()=>!stopping&&!engineStopped&&rpc.connected&&!runtime.upgrading&&!storage.running&&!updateReservation.reserved}):null;
  const requestTokens=new WeakMap();
- function availableRequests(access){return [...rpc.requests,...dshMain.requests,...(dshWakeup?.approvals.requests??[])].filter(([,request])=>!privateReviews.has(serverRequestThread(request))&&(access==='local'||!localManagement(request.method)));}
+ function availableRequests(access){return [...rpc.requests,...dshMain.requests,...(dshWakeup?.approvals.requests??[])].filter(([,request])=>!privateReviews.has(serverRequestThread(request))&&(access==='local'||!localManagement(request.method)&&!isBrowserRequest(request)));}
  function presentRequest(request){let bridgeRequestToken=requestTokens.get(request);if(!bridgeRequestToken){bridgeRequestToken=randomBytes(24).toString('hex');requestTokens.set(request,bridgeRequestToken);}return {...request,bridgeRequestToken};}
  const prReview=prReviewService||new PrReviewService();
  const fileUploads=new FileAttachmentStore(fileAttachmentRoot?{root:fileAttachmentRoot}:{});
@@ -791,7 +823,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }}:{})});
  const uploads=new UploadStore();const streams=new Map();const operations=new OperationStore();const runtime=runtimeManager||new RuntimeManager({currentPath:runtimeStartupError?'':command,currentSource:runtimeSource,operations,rpc,...(process.platform==='win32'&&!client?{occupancy:windowsRuntimeOccupied}:{})});let origin;let stopping=false;let closing;let serviceShutdown;let shutdownError=null;let engineStopped=false;let reopener;let reopenError=null;let remoteEnvironment=null;const remoteClients=new Set();let remotePairing=null;let pairingTimer;let stopAutomaticUpdates;
  const desktopSleep=desktop&&onDesktopKeepAwake?new DesktopSleep({apply:onDesktopKeepAwake,sessions:{entries:sessions.entries,snapshot:threadSnapshot},streams,readDsh:(threadId,agentId)=>dsh.read({threadId,agentId,kind:'status'})}):null;
- async function resolveMessageAttachments(input,{hostPaths=false}={}){
+ async function resolveMessageAttachments(input,{hostPaths=false,model,threadId,dshThread=false}={}){
   const images=input.attachmentIds===undefined?[]:await uploads.resolveInline(input.attachmentIds);
   const files=input.fileAttachmentIds===undefined?[]:await fileUploads.resolve(input.fileAttachmentIds);
   if(files.length+images.length>5)throw new Error('每次最多五个图片和文件附件');
@@ -799,13 +831,30 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(!Array.isArray(accepted)||new Set(accepted).size!==accepted.length||accepted.some(id=>!files.some(file=>file.id===id)))throw new Error('附件风险确认无效');
   if(files.some(file=>file.riskWarning&&!accepted.includes(file.id)))throw new Error('请确认未知或压缩附件仅作为本地引用，不自动执行或解包');
   const inputs=[...images],descriptions=[];
+  let nativeAudio=false;
+  if(!dshThread&&files.some(file=>file.category==='audio')){
+   const selected=model||sessions.entries.get(threadId)?.model||providerSessionDefaults(rpc.activeProfile,await sessionDefaults.read({})).model;
+   if(selected){
+    let cursor;
+    const seen=new Set();
+    do{
+     const page=await rpc.call('model/list',{limit:100,...(cursor?{cursor}:{})});
+     const row=page.data?.find(row=>row.model===selected);
+     if(row){nativeAudio=row.inputModalities?.includes('audio')===true;break;}
+     cursor=page.nextCursor;
+     if(seen.has(cursor))break;
+     seen.add(cursor);
+    }while(cursor&&seen.size<20);
+   }
+  }
   for(const id of input.attachmentIds||[]){
    const {name,size,mime}=uploads.records.get(id);
    descriptions.push({type:'image',name,size,mime});
   }
   for(const file of files){
    const path=wslCandidate&&!hostPaths?await wslRuntime.toLinux(file.path,wslCandidate):file.path;
-   inputs.push({type:'text',text:FILE_ATTACHMENT_REFERENCE_PREFIX+JSON.stringify({name:file.name,path,category:file.category,size:file.size}),text_elements:[]});
+   if(nativeAudio&&file.category==='audio')inputs.push({type:'localAudio',path});
+   else inputs.push({type:'text',text:FILE_ATTACHMENT_REFERENCE_PREFIX+JSON.stringify({name:file.name,path,category:file.category,size:file.size}),text_elements:[]});
    descriptions.push({type:'file',name:file.name,size:file.size,mime:file.mime});
   }
   return {inputs,descriptions};
@@ -894,7 +943,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname==='/api/status' && req.method==='GET'){
      const identity=await remoteIdentity(requestAccess!=='local');
      if(identity.remoteHostId)res.setHeader('X-CodeCang-Remote-Host-Id',identity.remoteHostId);
-     json(res,200,{...identity,appVersion,connected:rpc.connected,dshMain:dshMain.status(),runtimeTarget:wslActive?'wsl':'native',runtimeUnsupported:wslActive?['gitWrite','dshConfigSources','runtimeUpgrade',...(!wslCandidate?['dshConnection','gitRead']:[])]:[],demo,desktop:requestDesktop,canSyncNativeTheme:requestDesktop&&typeof onDesktopTheme==='function',access:requestAccess,canImportSkill:requestDesktop&&!!skillImporter,stopping,engineStopped,shutdownError,threadSessions:threadSnapshot(),persistenceWarning:desktopState?.persistenceWarning||null,version:rpc.version||null,error:rpc.lastError||null,dshError:dsh.releaseError||dshResetError,dshWakeup:dshWakeup?.status()||{automaticWakeup:false,error:dshWakeupError},pendingRequests:availableRequests(requestAccess).map(([,request])=>presentRequest(request)),serverInstance:operations.serverInstance,operationRetentionMs:operations.retentionMs,reopenAvailable:requestAccess==='local'&&!!reopener,reopenError:requestAccess==='local'?reopenError:null,...(requestDesktop?{appUpdate:{...appUpdates.status(),demo},nodeUpdate:nodeUpdates?.status}:{})});return;
+     json(res,200,{...identity,appVersion,...(requestAccess==='local'&&rpc.activeProfile?.kind==='api'&&{activeApiId:rpc.activeProfile.id}),connected:rpc.connected,dshMain:dshMain.status(),runtimeTarget:wslActive?'wsl':'native',runtimeUnsupported:wslActive?['gitWrite','dshConfigSources','runtimeUpgrade',...(!wslCandidate?['dshConnection','gitRead']:[])]:[],demo,desktop:requestDesktop,canSyncNativeTheme:requestDesktop&&typeof onDesktopTheme==='function',access:requestAccess,canImportSkill:requestDesktop&&!!skillImporter,stopping,engineStopped,shutdownError,threadSessions:threadSnapshot(),persistenceWarning:desktopState?.persistenceWarning||null,version:rpc.version||null,error:rpc.lastError||null,dshError:dsh.releaseError||dshResetError,dshWakeup:dshWakeup?.status()||{automaticWakeup:false,error:dshWakeupError},pendingRequests:availableRequests(requestAccess).map(([,request])=>presentRequest(request)),serverInstance:operations.serverInstance,operationRetentionMs:operations.retentionMs,reopenAvailable:requestAccess==='local'&&!!reopener,reopenError:requestAccess==='local'?reopenError:null,...(requestDesktop?{appUpdate:{...appUpdates.status(),demo},nodeUpdate:nodeUpdates?.status}:{})});return;
     }
     if(url.pathname==='/api/lan/tunnel/status'&&req.method==='GET'){
      if(requestAccess!=='local')throw Object.assign(new Error('此操作仅限本机窗口'),{status:403});
@@ -971,7 +1020,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(Number(req.headers['content-length'])>uploads.maxFile)throw new Error('单张图片不能超过 6 MiB');
      json(res,200,await uploads.add(req,{filename}));return;
     }
-    const input=await body(req,url.pathname==='/api/providers/import'?9*1024*1024:undefined);
+    const input=await body(req,url.pathname==='/api/providers/import'?9*1024*1024:requestDesktop&&url.pathname==='/api/respond'?4*1024*1024:undefined);
     if(url.pathname==='/api/uploads/discard'){
      if(!input||Array.isArray(input)||Object.keys(input).length!==1||!Object.hasOwn(input,'ids'))throw new Error('待移除的图片标识无效');
      json(res,200,await uploads.discard(input.ids));return;
@@ -1285,11 +1334,18 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      else if(action==='models')result=await availableProviderModels(profiles,input,fetch,providerCatalogSources());
      else if(action==='test')result=input.mode==='account'&&fields==='id,mode'
        ? await providerQuota.read(input.id,{fresh:true}) : await testProviderConnection(profiles,input);
+     else if(action==='balance'&&fields==='id')result=input.id===rpc.activeProfile?.id?await activeBalance(true):await providerBalance(profiles,input.id);
+     else if(action==='active-balance'&&!fields)result=await activeBalance();
      else if(action==='quota'&&(fields==='id'||(fields==='fresh,id'&&input.fresh===true)))result=await providerQuota.read(input.id,{fresh:input.fresh===true});
      else if(action==='activate'&&fields==='id')result=await activateProvider(input.id);
      else if(action==='remove'&&fields==='id')result=await profiles.remove(input.id);
      else if(action==='import'&&fields==='data')result=await profiles.importData(parseProviderImport(input.data));
      else if(action==='import'&&fields==='data,type'&&['backup','official'].includes(input.type))result=await profiles.importData(input.data,input.type);
+     else if(action==='export'&&fields==='confirmed,id'&&input.confirmed===true){
+      const profile=await profiles.resolve(input.id);
+      if(profile?.kind!=='official')throw new Error('请选择已保存的官方账号。');
+      result=profile.auth;
+     }
      else if(action==='export'&&fields==='confirmed'&&input.confirmed===true)result=await profiles.exportData();
      else if(action==='login/start')result=await providerLogin.start(input);
      else if(action==='login/cancel')result=await providerLogin.cancel(input);
@@ -1305,7 +1361,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(action!=='snapshot'&&rpc.activeProfile)throw new Error('当前正在使用已保存的供应商。请在供应商页面管理账号，或先切换到本机配置。');
      if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('账号参数无效');if(demo)throw new Error('演示模式不更改真实账号');
      if(action==='snapshot'){if(Object.keys(input).length)throw new Error('账号参数无效');json(res,200,accountLogin.snapshot());return;}
-     const {requestId,...params}=input;const result=await operations.execute(requestId,`account/${action}`,params,()=>accountLogin[action](params));
+      const {requestId,...params}=input;
+      const result=await operations.execute(requestId,`account/${action}`,params,async()=>{
+       if(action==='start'||action==='logout'&&params.confirmed===true)await profiles.list();
+       return accountLogin[action](params);
+      });
      if(action==='start'){
       const scrub=()=>{const entry=operations.entries.get(requestId);if(entry?.result){delete entry.result.authUrl;delete entry.result.verificationUrl;delete entry.result.userCode;entry.result.redacted=true;}};
       if(accountLogin.snapshot().state!=='waiting')scrub();else{const timer=setTimeout(()=>{scrub();loginTimers.delete(timer);},600000);timer.unref();loginTimers.add(timer);}
@@ -1499,17 +1559,27 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname.startsWith('/api/side-chat/')){
      const action=url.pathname.slice('/api/side-chat/'.length);
      const settings=['model','effort','serviceTier','permission'];
-     const allowed={start:['requestId','threadId',...settings],send:['requestId','child','question','quotes',...settings,'attachmentIds','fileAttachmentIds','confirmedFileAttachmentIds'],read:['child'],close:['child']};
+     const allowed={start:['requestId','threadId','cwd',...settings],send:['requestId','child','question','quotes',...settings,'attachmentIds','fileAttachmentIds','confirmedFileAttachmentIds'],read:['child'],close:['child'],interrupt:['child','turnId']};
      if(!Object.hasOwn(allowed,action)||!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!allowed[action].includes(key)))throw new Error('辅助对话参数无效');
      const {requestId,...params}=input;
      if(action==='read'){await verifySideAccount();json(res,200,sideChats.snapshot(params.child));return;}
+     if(action==='interrupt'){
+      await verifySideAccount();
+      const chat=sideChats.get(params.child);
+      if(chat.status!=='running'||params.turnId!==chat.turnId)throw new Error('侧边聊天任务已变化，请刷新。');
+      await sessions.call('turn/interrupt',{threadId:chat.child,turnId:chat.turnId});json(res,200,{});return;
+     }
      if(action==='close'){await sideChats.release(params.child);json(res,200,{});return;}
      const result=await operations.execute(requestId,'sideChat/'+action,params,async()=>{
       if(!rpc.connected||runtime.upgrading)throw Object.assign(new Error('Codex 引擎尚未就绪。'),{outcome:'notExecuted'});
-      if(action==='start'){await verifySideAccount();return sideChats.start(params);}
+      if(action==='start'){
+       await verifySideAccount();
+       if(params.threadId===null&&!params.cwd)params.cwd=await newProjectlessDirectory(false);
+       return sideChats.start(params);
+      }
       const account=await readCurrentAccount();
       if(!demo)statistics.setAccount(account);
-      const attachments=await resolveMessageAttachments(params);
+      const attachments=await resolveMessageAttachments(params,{model:params.model||sideChats.get(params.child).settings.model,threadId:params.child});
       const sent=await sideChats.send(params,attachments);
       if(sent?.turnId)uploads.confirmSent(params.attachmentIds);
       return sent;
@@ -1544,7 +1614,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       if(requestAccess==='lan' && input.method==='account/rateLimitResetCredit/consume' && input.confirmed!==true)throw new Error('使用重置卡需要明确确认');
       if((input.attachmentIds!==undefined||input.fileAttachmentIds!==undefined||input.confirmedFileAttachmentIds!==undefined) && !['turn/start','turn/steer'].includes(input.method))throw new Error('此操作不接受附件');
       const hostPaths=dshMain.has(input.params?.threadId)&&dshMain.history.threads.get(input.params.threadId)?.dshTarget!=='native-wsl';
-      const {inputs:attachmentInputs}=await resolveMessageAttachments(input,{hostPaths});
+      const {inputs:attachmentInputs}=await resolveMessageAttachments(input,{hostPaths,model:input.params?.model,threadId:input.params?.threadId,dshThread:dshMain.has(input.params?.threadId)});
       const savedRoot=input.method==='turn/start'&&input.params?.cwd===undefined?dshMain.history.threads.get(input.params?.threadId):null;
       const rpcParams=savedRoot?{...input.params,cwd:savedRoot.cwd}:input.params||{};
       params=REMOTE_METHODS.has(input.method)?validateRemote(input.method,rpcParams,{confirmed:input.confirmed,activeEnvironmentId:remoteEnvironment,allowedClientIds:remoteClients}):validateRpc(input.method,rpcParams,{hasAttachments:attachmentInputs.length>0});
@@ -1576,6 +1646,10 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
        try{const host=rootCall&&wslActive&&await dshMain.launcher.target?.()==='windows';effective={...params,cwd:await newProjectlessDirectory(host)};}
        catch{throw Object.assign(new Error('无法创建无项目对话的独立工作目录。'),{outcome:'notExecuted'});}
       }
+      if(input.method==='thread/start'&&!rootCall&&requestDesktop&&desktopBrowser){
+       const [major,minor]=(parseCodexVersion(rpc.version)||'').split('.').map(Number);
+       if(major>0||minor>=177)effective={...effective,dynamicTools:[browserTool]};
+      }
       if(input.method==='remoteControl/pairing/start')clearPairing();
       if(!rootCall&&['turn/start','review/start','thread/compact/start'].includes(input.method))await readStatisticsAccount();
       if(!rootCall)await titleSummary.beforeRpc(input.method,titleInput?{...params,input:titleInput}:params);
@@ -1584,7 +1658,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       const confirmSteer=!rootCall&&input.method==='turn/steer'?dshWakeup?.beginHumanSteer(params.threadId,params.expectedTurnId):null;
       const forward=()=>rootCall?(input.method==='thread/start'?dshMain.start(effective,input.dshModel):dshMain.call(input.method,effective,{userEvidence:humanText})):input.method==='thread/loaded/list'?routeRead(input.method,effective):input.method==='thread/summary'?titleSummary.summarizeSavedThread(currentThread):input.method==='account/read'?readCurrentAccount():sessions.call(input.method,effective);
       const output=input.method==='thread/list'?await dshMain.list(params,rpc.connected?p=>threadList.http(req,res,p):null,input.engine):MUTATING_METHODS.has(input.method)?await threadList.mutate(forward):await forward();
-      if((input.method==='turn/start'&&output?.turn?.id)||
+       if(input.method==='turn/steer'&&output?.turnId!==params.expectedTurnId)
+        throw Object.assign(new Error('引擎尚未确认补充消息对应的任务。'),{code:'STEER_UNCONFIRMED',outcome:'unknown'});
+       if((input.method==='turn/start'&&output?.turn?.id)||
          (input.method==='turn/steer'&&output?.turnId&&output.turnId===params.expectedTurnId))uploads.confirmSent(input.attachmentIds);
       privateReviews.guardResult(output);
       if(!rootCall)statistics.acknowledge(input.method,effective,output);if(output?.thread){artifacts.bindThread(output.thread);files.bindThread(output.thread);}
@@ -1660,10 +1736,10 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      const owner=dshMain.requests.has(input.id)?dshMain:dshWakeup?.approvals.requests.has(input.id)?dshWakeup.approvals:rpc;
      const request=findServerRequest(owner.requests,input.id);
      if(request)privateReviews.guard(serverRequestThread(request));
-      if(localManagement(request?.method))requireLocalManagement(requestAccess);
+      if(localManagement(request?.method)||isBrowserRequest(request))requireLocalManagement(requestAccess);
       if(!request||typeof input.bridgeRequestToken!=='string'||input.bridgeRequestToken!==presentRequest(request).bridgeRequestToken)throw Object.assign(new Error('该审批已结束或已更新，请刷新待处理请求'),{code:'STALE_APPROVAL',status:409});
      if(input.error){if(typeof input.error!=='object'||Array.isArray(input.error)||Object.keys(input.error).some(key=>!['code','message'].includes(key))||input.error.code!==-32601||(input.error.message!==undefined&&typeof input.error.message!=='string'))throw new Error('仅支持拒绝未知请求');await owner.respond(input.id,null,{code:-32601,message:'This GUI does not support this request.'});}
-     else await owner.respond(input.id,validateResponse(request,input.result));
+     else await owner.respond(input.id,isBrowserRequest(request)&&desktopBrowser&&requestDesktop?browserResult(input.result):validateResponse(request,input.result));
      json(res,200,{ok:true});return;
     }
     if(url.pathname==='/api/shutdown'){
@@ -1677,7 +1753,26 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   }
   if(!['GET','HEAD'].includes(req.method)){json(res,405,{error:'不支持的操作'});return;}
   const filename=publicFiles[url.pathname];if(!filename){json(res,404,{error:'不存在'});return;}
-  try{let bytes=await readFile(path.join(publicDir,filename));if(filename==='index.html')bytes=Buffer.from(bytes.toString('utf8').replace(/<head>/i,`<head><meta name="codex-light-style-nonce" content="${styleNonce}"><meta name="codex-light-trusted-link-hosts" content="${trustedExternalHosts}">`));res.writeHead(200,{'Content-Type':types[path.extname(filename)]});res.end(bytes);}catch{json(res,404,{error:'资源未找到'});}
+   let bytes;
+   try { bytes=await readFile(path.join(publicDir,filename)); }
+   catch {json(res,404,{error:'资源未找到'});return;}
+   const extension=path.extname(filename),html=filename==='index.html';
+   const compressible=extension!=='.webp'&&bytes.length>=1024;
+   const compressed=compressible&&acceptsGzip(req.headers['accept-encoding']);
+   if(compressible)res.setHeader('Vary','Accept-Encoding');
+   if(html){
+    bytes=Buffer.from(bytes.toString('utf8').replace(/<head>/i,`<head><meta name="codex-light-style-nonce" content="${styleNonce}"><meta name="codex-light-trusted-link-hosts" content="${trustedExternalHosts}">`));
+   }else{
+    const tag=`"${createHash('sha256').update(bytes).digest('base64url')}${compressed?'-gzip':''}"`;
+    res.setHeader('Cache-Control','private, no-cache');
+    res.setHeader('ETag',tag);
+    if(String(req.headers['if-none-match']??'').split(',').map(value=>value.trim().replace(/^W\//,'')).some(value=>value===tag||value==='*')){
+     res.writeHead(304).end();return;
+    }
+   }
+   if(compressed){bytes=await gzipStatic(bytes,{level:4});res.setHeader('Content-Encoding','gzip');}
+   res.writeHead(200,{'Content-Type':types[extension],'Content-Length':bytes.length});
+   res.end(req.method==='GET'?bytes:undefined);
  };
  const server=http.createServer((req,res)=>handle(req,res));
  let sshRelay=sshRelayService,tunnelQueue=Promise.resolve();
@@ -1721,7 +1816,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   }
   if(method==='remoteControl/pairing/status'&&result?.claimed)clearPairing();
  }
- function broadcast(message,{localOnly=false}={}){if(message.method==='bridge/threadSessions')message={...message,params:threadSnapshot()};localOnly=localOnly||localManagement(message.method);const exposed=message.id!==undefined&&typeof message.method==='string'?presentRequest(message):message;const event=`data: ${JSON.stringify(exposed)}\n\n`;for(const [res,access] of streams){if(res.destroyed){streams.delete(res);continue;}if(localOnly&&access!=='local')continue;if(res.writableLength>4*1024*1024){streams.delete(res);res.destroy();}else res.write(event);}}
+ function broadcast(message,{localOnly=false}={}){if(message.method==='bridge/threadSessions')message={...message,params:threadSnapshot()};localOnly=localOnly||localManagement(message.method)||isBrowserRequest(message);const exposed=message.id!==undefined&&typeof message.method==='string'?presentRequest(message):message;const event=`data: ${JSON.stringify(exposed)}\n\n`;for(const [res,access] of streams){if(res.destroyed){streams.delete(res);continue;}if(localOnly&&access!=='local')continue;if(res.writableLength>4*1024*1024){streams.delete(res);res.destroy();}else res.write(event);}}
  function resetThreadReads(){dshMain.pages.clear();threadReads.reset();resetCompanionTurnScan();mobileNotifications.reset();broadcast({method:'bridge/threadReads',params:threadReads.snapshot()});refreshCompanionTurns();}
  providerLogin.on('event',event=>broadcast(event,{localOnly:true}));
  accountLogin.on('event',event=>{if(['starting','loggingOut','completed','loggedOut','unknown','closed'].includes(event.params.state))clearStatisticsAccount();if(['completed','failed','canceled','loggedOut','unknown','closed'].includes(event.params.state)){for(const entry of operations.entries.values())if(entry.method==='account/start'&&entry.result){delete entry.result.authUrl;delete entry.result.verificationUrl;delete entry.result.userCode;entry.result.redacted=true;}}broadcast(event);if(event.params.state==='loggedOut'){resetSideAccount();resetThreadReads();}});
@@ -1736,11 +1831,17 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     rpc.respond(message.id,null,{code:-32600,message:'Interactive actions are unavailable in private review threads.'});
    return;
   }
+  if(isBrowserRequest(message)&&(!desktopBrowser||!desktop)){
+   rpc.respond(message.id,{success:false,contentItems:[{type:'inputText',text:'网页预览仅在码舱桌面端可用。'}]});return;
+  }
   const rootEvent=message.params?.engine==='dsh';
   if(message.method==='account/updated')sideAccountNeedsRead=true;
+   if(profiles.authPath&&!rpc.activeProfile&&(message.method==='account/updated'||message.method==='account/login/completed'&&message.params?.success===true)){
+    void profiles.list().catch(()=>broadcast({method:'bridge/warning',params:{message:'无法保存本机官方账号配置，请检查本地供应商存储。'}},{localOnly:true}));
+   }
   if(message.method==='bridge/providerChanged'||(message.method==='account/login/completed'&&message.params?.success===true)||(message.method==='bridge/status'&&message.params?.connected===false))resetSideAccount();
   if(sideChats.observe(message)){sessions.observe(message);statistics.observe(message);return;}
-  if(message.method==='bridge/providerChanged'){clearStatisticsAccount();resetThreadReads();quotaEstimateRead=null;}
+  if(message.method==='bridge/providerChanged'){balanceRead=null;clearStatisticsAccount();resetThreadReads();quotaEstimateRead=null;}
   if(!rootEvent&&titleSummary.observe(message))return;
   if(message.method==='account/updated'||(message.method==='bridge/status'&&message.params?.connected===false))clearStatisticsAccount();
   const threadId=message.params?.threadId||message.params?.thread?.id;

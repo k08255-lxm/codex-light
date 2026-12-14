@@ -177,7 +177,7 @@ export class LanAccess {
    const network=persistent?await this.#networkIdentity(candidates[0].name):null;
    if(saved&&revision!==this.#revision)throw failure('恢复已取消','LAN_RESTORE_CANCELLED',409);
    if(saved&&saved.network!==network)throw failure('网络已变化；未恢复局域网访问，请重新确认并配对','LAN_NETWORK_CHANGED',409);
-   const networks=mode==='auto'?await this.#autoNetworks(candidates):null;
+   const networks=mode==='auto'||(!persistent&&this.#networkSnapshot)?await this.#autoNetworks(candidates):null;
    return {candidates,mode,port,persistent,network,networks};
  }
  async #listen(session,candidate,port,publicOrigin){
@@ -228,13 +228,13 @@ export class LanAccess {
     let preference=null;
     if(this.#tunnel&&this.#store)preference=saved??{version:1,publicOrigin,port:listenPort,token,ssh:false};
     else if(persistent)preference={version:1,address:candidates[0].address,port:listenPort,token,network};
-    if(this.#store&&!saved){await this.#store.write(preference);wrotePreference=true;}
+    if(this.#store&&!saved&&(preference||previousPreference)){await this.#store.write(preference);wrotePreference=true;}
     ensureCurrent();
     if(session.failed)throw new Error('LAN listener failed');
     session.token=token;
     this.#preference=preference;this.#restoreError=null;this.#session=session;
     this.#clearRetry();
-    if(persistent||mode==='auto')this.#startMonitor(session);
+    if(persistent||mode==='auto'||networks)this.#startMonitor(session);
     return this.status();
    }catch(error){
     if(this.#session===session)await this.#stop();
@@ -282,7 +282,7 @@ export class LanAccess {
    }
   }catch(error){
    if(revision===this.#revision){
-    this.#restoreError=error.code==='LAN_NETWORK_CHANGED'?'等待原可信网络恢复。':error.code==='LAN_ADDRESS_UNAVAILABLE'?'等待原网络地址恢复。':error.code==='LAN_LISTEN_FAILED'?'等待原监听端口可用。':this.#tunnel?'正在重试恢复已保存的公网连接。':'等待重新核验已保存的局域网设置。';
+    this.#restoreError=error.code==='LAN_NETWORK_CHANGED'?'等待原可信网络恢复。':error.code==='LAN_NETWORK_UNVERIFIED'?'等待 Windows 重新确认专用网络。':error.code==='LAN_ADDRESS_UNAVAILABLE'?'等待原网络地址恢复。':error.code==='LAN_LISTEN_FAILED'?'等待原监听端口可用。':this.#tunnel?'正在重试恢复已保存的公网连接。':'无法读取已保存的局域网恢复设置。';
     this.#scheduleRestore(revision);
    }
   }finally{this.#restoring=false;}
@@ -348,7 +348,13 @@ export class LanAccess {
   if(this.#closed||session.stopping)throw failure('访问已关闭','LAN_NOT_ENABLED',409);
   session.listeners[0].origin=origin;session.token=token;return this.status();
  }
- disable(){this.#revision++;this.#stopRevision++;this.#clearRetry();this.#invalidate();return this.#serial(async()=>{await this.#stop();this.#clearRetry();try{await this.#store?.write(null);this.#preference=null;this.#restoreError=null;}catch(error){this.#restoreError='当前访问已关闭，但恢复设置清除失败；重启前请重试关闭。';throw error;}return this.status();});}
+ disable(){this.#revision++;this.#stopRevision++;this.#clearRetry();this.#invalidate();return this.#serial(async()=>{
+  const temporary=!!this.#session&&!this.#preference&&!this.#tunnel;
+  await this.#stop();this.#clearRetry();
+  try{if(!temporary)await this.#store?.write(null);this.#preference=null;this.#restoreError=null;}
+  catch(error){this.#restoreError='当前访问已关闭，但恢复设置清除失败。请重试关闭。';throw error;}
+  return this.status();
+ });}
  close(){this.#revision++;this.#closed=true;this.#clearRetry();this.#invalidate();return this.#serial(async()=>{await this.#stop();return this.status();});}
  verifyRelayProof(nonce,proof){
   const token=this.#session?.token;

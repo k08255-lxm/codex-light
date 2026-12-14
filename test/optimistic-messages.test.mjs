@@ -25,15 +25,20 @@ async function composerHarness({ mutation } = {}) {
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 const rows=h=>h.host.querySelectorAll('.optimistic-message');
-test('a steer with a missing or previous-turn anchor stays after the restored prompt of its own turn',()=>{
+test('a steer waits for the engine to record its image before it enters the transcript',()=>{
  const item=(id,turn)=>({id,_turnId:turn,type:'userMessage',content:[{type:'text',text:id}]});
  const history=[item('old','previous'),item('prompt','active')];
- for(const afterItemId of [null,'unloaded','old']){
-  const messages=new OptimisticMessages();
-  const row=messages.begin({threadId:'t',generation:1,text:'follow-up',method:'turn/steer',afterItemId});
-  messages.patch(row.id,{status:'accepted',turnId:'active'});
-  assert.deepEqual(messages.timeline('t',history).map(item=>item.content[0].text),['old','prompt','follow-up']);
- }
+ const messages=new OptimisticMessages();
+ const row=messages.begin({threadId:'t',generation:1,text:'follow-up',images:[{id:'image',name:'photo.png'}],method:'turn/steer'});
+ messages.patch(row.id,{status:'accepted',turnId:'active'});
+ const partial=item('follow-up','active');
+ assert.deepEqual(messages.timeline('t',[...history,partial]).map(item=>item.id),['old','prompt','follow-up']);
+ assert.equal(messages.rows.get(row.id).status,'accepted');
+ assert.equal(messages.finishSteers('t','active'),true);
+ assert.equal(messages.rows.get(row.id).status,'unconfirmed');
+ partial.content.push({type:'image',imageRef:0,mimeType:'image/png'});
+ messages.reconcile('t',[...history,partial]);
+ assert.equal(messages.rows.size,0);
 });
 test('a stopped submission without a server echo stays in its own turn when another message is sent',()=>{
  const s=new OptimisticMessages(),a=s.begin({threadId:'t',generation:1,text:'A',afterItemId:'old'});
@@ -62,7 +67,7 @@ test('certain failure restores text and enables retry; unknown never offers retr
  for(const outcome of ['notExecuted','unknown','failed']){
   const h=await composerHarness({mutation:()=>{throw Object.assign(new Error('fixture'),{outcome})}});h.$('prompt').value='safe';await h.composer.send();
   assert.equal(rows(h)[0].dataset.status,outcome);const retry=rows(h)[0].querySelectorAll('button').find(x=>x.textContent==='重新发送');
-  assert.equal(Boolean(retry),outcome==='notExecuted');if(retry)assert.equal(retry.disabled,false);
+  assert.equal(Boolean(retry),outcome!=='unknown');if(retry)assert.equal(retry.disabled,false);
   assert.equal(h.$('prompt').value,outcome==='notExecuted'?'safe':'');assert.equal(h.calls.filter(x=>x[0]==='turn/start').length,1);
  }
 });
@@ -77,7 +82,7 @@ test('operation resolution uses ID and canonical turn, never similar text from a
  const s=new OptimisticMessages(),r=s.begin({threadId:'t',generation:1,text:'same',images:[{id:'i',name:'a.png',data:'secret'}]});s.patch(r.id,{requestId:'r',status:'unknown'});
  assert.deepEqual(r.images,[{id:'i',name:'a.png'}]);s.resolve('other','succeeded',{turn:{id:'wrong'}});assert.equal(r.status,'unknown');s.resolve('r','succeeded',{turn:{id:'right'}});
  s.reconcile('t',[{id:'a',type:'userMessage',_turnId:'wrong',content:[{type:'text',text:'same'}]}]);assert.equal(s.rows.size,1);
- s.reconcile('t',[{id:'b',type:'userMessage',_turnId:'right',content:[{type:'text',text:'same'}]}]);assert.equal(s.rows.size,0);
+ s.reconcile('t',[{id:'b',type:'userMessage',_turnId:'right',content:[{type:'text',text:'same'},{type:'image',imageRef:0}]}]);assert.equal(s.rows.size,0);
 });
 test('attachment-only echo and late thread creation are scoped without replay',()=>{
  const s=new OptimisticMessages(),file={name:'readme',size:103},r=s.begin({threadId:'t',generation:1,text:'',files:[{id:'f',...file}]});s.patch(r.id,{status:'accepted',turnId:'turn'});s.reconcile('t',[{id:'a',type:'userMessage',_turnId:'turn',content:[{type:'text',text:FILE_ATTACHMENT_REFERENCE_PREFIX+JSON.stringify({...file,path:'/private/readme',category:'text'})}]}]);assert.equal(s.rows.size,0);

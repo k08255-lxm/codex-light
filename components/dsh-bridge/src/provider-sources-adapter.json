@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "bridgeVersion": "0.8.0-light.7",
+  "bridgeVersion": "0.8.0-light.8",
   "files": {
-    "config.mjs": "293aa0a13dc1c49170e934630f83ad939b833c882987e2fd3f5b9b2519951514",
-    "manager.mjs": "3d2d93aec028f14ef8ef2255f34baab1e88bc8a7725827d3a9275ab375e585a5",
-    "server.mjs": "6d574af98706be3f6a067b9d49ab9d7d29f56d0ecb621647d8b13537f56fbe1f",
+    "config.mjs": "1dd14915ec67cec5cc9dd60b191af8a58d4d2fad447a2cbafe5a9611162271d3",
+    "manager.mjs": "32808c7f8213b05ef1cf872c11dfd64211944fa40b3431ca04801363dcc5a7e3",
+    "server.mjs": "12caecc64d79687f6af3f15f9f33c8139ff49439e527f97f00e4c96af27c2fd8",
     "provider-sources.mjs": "995664d01acc4d682eaef4932013168f76daec4a979534d6a806b82a84a6f87d"
   }
 }

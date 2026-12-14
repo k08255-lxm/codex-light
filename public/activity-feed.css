@@ -74,7 +74,7 @@ details.step[open] > summary::after { transform:rotate(45deg); }
 @media (pointer:coarse) { .step-agent-row > .step-agent-link { min-height:40px; } }
 .step-icon { display: inline-flex; flex: none; color: var(--muted); }
 .step-icon .ui-icon { width: 14px; height: 14px; }
-.step-verb { flex: none; color: var(--tertiary); }
+.step-verb { flex: 0 1 auto; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color: var(--tertiary); }
 .step-target { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--tertiary); }
 .step-target.code { font-family: "Cascadia Code", Consolas, "SFMono-Regular", monospace; font-size: .8125rem; }
 .step-state { flex: none; margin-inline-start: auto; padding-inline-start: 8px; font-size: .75rem; color: var(--tertiary); font-variant-numeric: tabular-nums; }

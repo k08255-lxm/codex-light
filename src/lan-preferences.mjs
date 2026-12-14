@@ -4,11 +4,12 @@ import path from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
 import {tunnelEndpoint} from './lan-access.mjs';
 import {windowsDpapi} from './windows-dpapi.mjs';
+import {windowsEngineEnv} from './rpc.mjs';
 const MAX=16384;
 const failure=()=>Object.assign(new Error('无法安全读取或保存远程访问恢复设置。'),{code:'LAN_PERSISTENCE_FAILED',status:409});
 function powershell(script,input){return new Promise((resolve,reject)=>{
  const exe=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
- const child=spawn(exe,['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,stdio:['pipe','pipe','pipe']});let out='';let failed=false;
+ const child=spawn(exe,['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,env:windowsEngineEnv(process.env),stdio:['pipe','pipe','pipe']});let out='';let failed=false;
  const timer=setTimeout(()=>{failed=true;child.kill();reject(failure());},10000);
  child.stdout.on('data',b=>{out+=b.toString();if(out.length>MAX*2){failed=true;child.kill();reject(failure());}});child.stderr.on('data',()=>{});
  child.on('error',()=>{clearTimeout(timer);reject(failure());});child.on('close',code=>{clearTimeout(timer);if(failed)return;code===0?resolve(out.trim()):reject(failure());});child.stdin.on('error',()=>{});child.stdin.end(input);
@@ -91,9 +92,10 @@ export async function windowsTrustedAdapters(names){
  return names.filter((name,index)=>trustedProfile(rows[index]));
 }
 export async function windowsNetworkIdentity(name){
- const [row]=await windowsProfiles([name]);
- const network=trustedProfile(row);
- if(!network)throw failure();
+ let network;
+ try { network=trustedProfile((await windowsProfiles([name]))[0]); }
+ catch { /* Windows can briefly report no profile while the adapter reconnects. */ }
+ if(!network)throw Object.assign(new Error('Windows 未能确认该网卡处于专用或域网络，无法记住此连接。'),{code:'LAN_NETWORK_UNVERIFIED',status:409});
  // Preserve the exact version 1 fingerprint for previously paired phones.
  return hashNetwork(network.id.toLowerCase());
 }

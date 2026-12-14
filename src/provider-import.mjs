@@ -49,7 +49,7 @@ function mappedModels(settings) {
     const count=typeof window==='string'&&/^\d+$/.test(window.trim())?Number(window):window;
     if(Number.isSafeInteger(count)&&count>0)info.contextWindow=count;
     const modalities=row.inputModalities??row.input_modalities;
-    if(Array.isArray(modalities)&&modalities.length)info.inputModalities=[...new Set(modalities.filter(v=>v==='text'||v==='image'))];
+    if(Array.isArray(modalities)&&modalities.length)info.inputModalities=[...new Set(modalities.filter(v=>v==='text'||v==='image'||v==='audio'))];
     const levels=row.reasoningLevels??row.reasoning_levels;
     if(Array.isArray(levels)&&levels.length){
       info.reasoningEfforts=[...new Set(levels.map(text).filter(Boolean))];

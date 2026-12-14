@@ -46,7 +46,7 @@ export class DemoClient extends EventEmitter {
    }
    case 'thread/inject_items':{if(!this.threads.get(p.threadId)?.ephemeral)throw new Error('演示上下文需要临时对话');return {};}
    case 'thread/list':return this.page([...this.threads.values()].filter(t=>!t.ephemeral&&!!t.archived===!!p.archived).filter(t=>!p.searchTerm||(t.name||'').includes(p.searchTerm)).sort((a,b)=>b.updatedAt-a.updatedAt),p);
-   case 'thread/start':{const createdAt=Date.now()/1000,thread={id:randomUUID(),cwd:p.cwd,model:p.model||'demo',reasoningEffort:null,name:'新对话',preview:'',...(p.serviceTier?{serviceTier:p.serviceTier}:{}),createdAt,updatedAt:createdAt};this.threads.set(thread.id,thread);this.items.set(thread.id,[]);this.turns.set(thread.id,[]);return {thread,model:thread.model,reasoningEffort:thread.reasoningEffort};}
+   case 'thread/start':{const createdAt=Date.now()/1000,thread={id:randomUUID(),...(p.ephemeral?{ephemeral:true,threadSource:p.threadSource}:{}),cwd:p.cwd,model:p.model||'demo',reasoningEffort:null,name:'新对话',preview:'',...(p.serviceTier?{serviceTier:p.serviceTier}:{}),createdAt,updatedAt:createdAt};this.threads.set(thread.id,thread);this.items.set(thread.id,[]);this.turns.set(thread.id,[]);return {thread,model:thread.model,reasoningEffort:thread.reasoningEffort};}
    case 'thread/resume':case 'thread/read':{const thread=this.threads.get(p.threadId);if(!thread)throw new Error('对话不存在');return {thread:{...thread,turns:p.excludeTurns?[]:this.turns.get(p.threadId)},model:thread.model,reasoningEffort:thread.reasoningEffort};}
    case 'thread/settings/update':{
     const thread=this.threads.get(p.threadId);if(!thread)throw new Error('对话不存在');

@@ -47,3 +47,14 @@ test('navigation aborts pending consent and cannot enable LAN later',async()=>{
  await view.activate();const toggle=host.querySelector('input');toggle.checked=true;toggle.dispatch('change');const button=document.querySelector('dialog').querySelector('.primary');
  view.deactivate();button.click();await new Promise(resolve=>setImmediate(resolve));assert.ok(!calls.includes('/api/lan/enable'));assert.equal(document.querySelector('dialog'),null);
 });
+test('temporary LAN access is an explicit choice without enabling restart recovery',async()=>{
+ const {document}=setup();const calls=[];const host=document.createElement('div');document.body.append(host);
+ const status={enabled:false,persistenceAvailable:true,addresses:[{address:'192.168.1.2'}]};
+ const view=mountLanAccess(host,{api:async(path,body)=>{calls.push({path,body});return status;}});
+ await view.activate();
+ const toggle=host.querySelector('input');toggle.checked=true;toggle.dispatch('change');
+ document.querySelector('dialog').querySelectorAll('button').find(button=>button.textContent==='仅本次开启').click();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(calls.find(call=>call.path==='/api/lan/enable')?.body,{address:'192.168.1.2',port:0,persistent:false});
+ view.deactivate();
+});

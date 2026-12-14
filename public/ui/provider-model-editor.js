@@ -1,6 +1,6 @@
 import {effortLabel} from '../reasoning.js';
 
-const levels=['minimal','low','medium','high','xhigh','max','ultra'];
+const levels=['minimal','low','medium','high','xhigh','max','ultra','persistent'];
 const menuLimit=500;
 const originLabels={upstream:'API 声明',codex:'Codex 同名匹配','models.dev':'models.dev 匹配',saved:'上次识别'};
 const fieldNames=['displayName','reasoningEfforts','defaultReasoningEffort','inputModalities','contextWindow'];
@@ -44,7 +44,7 @@ export function mountProviderModelEditor(form,{readModels,connection,showModels,
     title.value=info.displayName||'';title.placeholder=selected;
     windowSize.value=info.contextWindow??'';windowSize.setCustomValidity('');
     const modes=info.inputModalities;
-    images.value=modes?modes.includes('text')&&modes.includes('image')?'text,image':modes[0]||'empty':'unknown';
+    images.value=modes?['text','image','audio'].filter(x=>modes.includes(x)).join(',')||'empty':'unknown';
     const list=unique([...levels,...(info.reasoningEfforts||[]),...(info.defaultReasoningEffort?[info.defaultReasoningEffort]:[])]);
     const checks=list.map(value=>{
       const label=doc.createElement('label'),input=doc.createElement('input');

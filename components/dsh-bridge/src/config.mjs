@@ -32,7 +32,7 @@ export function runtimeConfig(state=stateDirectory(),cli=resolveDshCli()) {
   const desktop=Boolean(process.env.DSH_DESKTOP_EXECUTABLE);
   const split=desktop || resolvePresetLayout(cli)==='split';
   const manifest=JSON.parse(readFileSync(join(dirname(dirname(cli)),'package.json'),'utf8'));
-  const currentPresets=/^0\.2\.3-/.test(manifest.version);
+  const currentPresets=/^0\.(?:2\.3|3\.0)-/.test(manifest.version);
   const installedPresetPatches=currentPresets ? ['standard','minimal'].map(id=>
     createRequire(cli).resolve(`@deepseek-ai/dsh-web-app/presets/${id}.patch.yml`)) : [];
   const assets=join(projectRoot,'assets/desktop-0.2');
@@ -42,7 +42,7 @@ export function runtimeConfig(state=stateDirectory(),cli=resolveDshCli()) {
   // keep it disabled when replacing the SDK server that normally provides it.
   // alpha.3 provides the host runner in the SDK bundle. Its former /host
   // export is gone; the session presets supply the agent-facing tool.
-  const sdkHasCordis=manifest.version==='0.2.3-alpha.3';
+  const sdkHasCordis=['0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.2'].includes(manifest.version);
   if(sdkHasCordis)presetPatch+='\n- id: tool-cordis\n  disabled: true\n';
   const hostRows=sdkHasCordis ? '' : currentPresets ? `    - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'

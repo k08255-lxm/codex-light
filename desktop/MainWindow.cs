@@ -8,6 +8,19 @@ using Microsoft.Web.WebView2.WinForms;
 namespace CodexLight.Desktop;
 internal sealed class MainWindow : CaptionWindow {
  WebView2 view=new(){Dock=DockStyle.Fill};
+ BrowserPreview? browserPreview;
+ void Preview(string json){
+  if(origin==null||closing||failed)return;
+  if(browserPreview==null||browserPreview.IsDisposed){
+   browserPreview=new BrowserPreview(view.CoreWebView2.Environment,origin,message=>{
+    if(!closing&&!failed&&LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))
+     view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message));
+   }) {Dock=DockStyle.Right,Width=Math.Min(ClientSize.Width/2,LogicalToDeviceUnits(700))};
+   Controls.Add(browserPreview);
+   view.BringToFront();
+  }
+  browserPreview.Receive(json);
+ }
  readonly StartupView loading=new();
  readonly bool demo; readonly string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexLight","WebView","Sessions",Guid.NewGuid().ToString("N"));
  readonly CancellationTokenSource hostMessages=new();
@@ -137,7 +150,8 @@ internal sealed class MainWindow : CaptionWindow {
      BeginInvoke((Action)(()=>{
       if(closing||IsDisposed||senderDocument!=documentId||!LocalPathLinks.TrustedSource(core.Source,origin))return;
       switch(commandType){
-       case "windowCommand":HandleWindowCommand(json);break;
+       case "browserPreview":Preview(json);break;
+        case "windowCommand":HandleWindowCommand(json);break;
        case "desktopTaskbarBadge":taskbarBadge.HandleMessage(json,!failed);break;
        case "desktopCompanion":if(!failed)companion.Receive(json);break;
        case "companionSizePreview":if(!failed)companion.PreviewSize(json);break;
@@ -150,12 +164,12 @@ internal sealed class MainWindow : CaptionWindow {
     }
    };
    await core.AddScriptToExecuteOnDocumentCreatedAsync(LocalPathLinks.ClickScript);
-   await core.AddScriptToExecuteOnDocumentCreatedAsync("window.codeCangFileReferences=true");
+   await core.AddScriptToExecuteOnDocumentCreatedAsync("window.codeCangFileReferences=true;window.codeCangBrowser=true");
    await core.AddScriptToExecuteOnDocumentCreatedAsync(CloseBehaviorBridge.Script(closeBehaviorNonce));
    await core.AddScriptToExecuteOnDocumentCreatedAsync(questionNotifications.Script);
    core.PermissionRequested+=(_,e)=>{e.State=CoreWebView2PermissionState.Deny;e.Handled=true;};
    core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated)QueueExternal(e.Uri);};
-   core.NavigationStarting+=(_,e)=>{if(!IsOwn(e.Uri)){e.Cancel=true;if(e.IsUserInitiated && !e.IsRedirected)QueueExternal(e.Uri);}else{documentId++;SetImagePreviewOpen(false);pendingFileReferences.Clear();questionNotifications?.ClearAll();companion.Dispose();}};
+   core.NavigationStarting+=(_,e)=>{if(!IsOwn(e.Uri)){e.Cancel=true;if(e.IsUserInitiated && !e.IsRedirected)QueueExternal(e.Uri);}else{documentId++;browserPreview?.Dispose();SetImagePreviewOpen(false);pendingFileReferences.Clear();questionNotifications?.ClearAll();companion.Dispose();}};
    core.FrameNavigationStarting+=(_,e)=>{e.Cancel=true;};
    core.LaunchingExternalUriScheme+=(_,e)=>{e.Cancel=true;};
    core.ServerCertificateErrorDetected+=(_,e)=>{e.Action=CoreWebView2ServerCertificateErrorAction.Cancel;};
@@ -261,7 +275,7 @@ internal sealed class MainWindow : CaptionWindow {
   if(origin==null||e.DownloadOperation.MimeType!="application/json")return false;
   string prefix="blob:"+origin.GetLeftPart(UriPartial.Authority)+"/",source=e.DownloadOperation.Uri;
   return source.StartsWith(prefix,StringComparison.Ordinal)&&Guid.TryParseExact(source[prefix.Length..],"D",out _)&&
-   Regex.IsMatch(Path.GetFileName(e.ResultFilePath),@"^codecang-providers(?: \(\d+\))?\.json$",RegexOptions.CultureInvariant);
+   Regex.IsMatch(Path.GetFileName(e.ResultFilePath),@"^codecang-(?:providers|account)(?: \(\d+\))?\.json$",RegexOptions.CultureInvariant);
  }
  void ChooseProviderBackupPath(CoreWebView2DownloadStartingEventArgs e){
   var deferral=e.GetDeferral();
@@ -269,7 +283,8 @@ internal sealed class MainWindow : CaptionWindow {
   BeginInvoke((Action)(()=>{
    try{
     if(closing||!LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))return;
-    using var picker=new SaveFileDialog{Title="保存供应商备份（含账号凭据和 API 密钥）",FileName="codecang-providers.json",
+    bool single=Path.GetFileName(e.ResultFilePath).StartsWith("codecang-account",StringComparison.Ordinal);
+    using var picker=new SaveFileDialog{Title=single?"保存账号配置（含登录凭据）":"保存供应商备份（含账号凭据和 API 密钥）",FileName=single?"codecang-account.json":"codecang-providers.json",
      Filter="JSON 备份 (*.json)|*.json",DefaultExt="json",AddExtension=true,OverwritePrompt=true,RestoreDirectory=true};
     if(picker.ShowDialog(this)!=DialogResult.OK)return;
     if(!string.Equals(Path.GetExtension(picker.FileName),".json",StringComparison.OrdinalIgnoreCase)){

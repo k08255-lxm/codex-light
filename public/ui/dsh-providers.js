@@ -11,7 +11,53 @@ const ENV_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,199}$/;
 const MODEL_ID_MAX = 256;
 const AVATAR_HUES = [209, 165, 263, 25, 344, 188, 229, 102];
 const PROVIDER_KEYS = new Set(['id', 'displayName', 'api', 'baseURL', 'apiKeyEnv', 'models']);
-const MODEL_KEYS = new Set(['id', 'name']);
+const capabilityKeys=['input','reasoningEfforts','contextWindow','maxTokens'];
+const MODEL_KEYS = new Set(['id', 'name',...capabilityKeys]);
+const modelCapabilities=row=>Object.fromEntries(capabilityKeys.filter(key=>Object.hasOwn(row||{},key)).map(key=>[key,row[key]]));
+function modelOptions(doc,model){
+  const box=el(doc,'details','dshp-capabilities');
+  const summary=el(doc,'summary'),fields=el(doc,'div','dshp-cap-fields');
+  box.append(summary,fields);
+  function caption(){
+    const vision=model.input?.includes('image')?'支持识图':model.input?'仅文本':'输入跟随配置';
+    const effort=model.reasoningEfforts===false?'不思考':model.reasoningEfforts?Object.keys(model.reasoningEfforts).join(' / '):'思考跟随配置';
+    summary.textContent='模型能力 · '+vision+' · '+effort;
+  }
+  function select(title,options,initial,change){
+    const label=el(doc,'label','field',title),control=el(doc,'select');
+    for(const [value,text] of options){const opt=el(doc,'option','',text);opt.value=value;control.append(opt);}
+    control.value=initial;
+    control.addEventListener('change',()=>{change(control.value);caption();});
+    label.append(control);fields.append(label);
+  }
+  select('输入能力',[['','跟随配置'],['text','仅文本'],['text,image','文本和图片'],['image','仅图片']],model.input?.join(',')||'',value=>model.input=value?value.split(','):null);
+  const levels=el(doc,'div','dshp-efforts');
+  const original=model.reasoningEfforts||{},values={...original};
+  select('思考强度',[['','跟随配置'],['off','不支持思考'],['custom','自定义档位']],model.reasoningEfforts===false?'off':model.reasoningEfforts?'custom':'',value=>{
+    levels.hidden=value!=='custom';
+    model.reasoningEfforts=value==='custom'?values:value==='off'?false:null;
+  });
+  levels.hidden=!model.reasoningEfforts;
+  for(const [key,title] of Object.entries({off:'关闭',minimal:'最少',low:'低',medium:'中',high:'高',xhigh:'极高',max:'Max'})){
+    const label=el(doc,'label'),check=el(doc,'input');
+    check.type='checkbox';check.checked=Object.hasOwn(values,key);
+    check.addEventListener('change',()=>{
+      if(check.checked)values[key]=original[key]??(key==='off'?null:key);
+      else delete values[key];
+      caption();
+    });
+    label.append(check,doc.createTextNode(title));levels.append(label);
+  }
+  fields.append(levels);
+  for(const [key,title] of [['contextWindow','上下文长度'],['maxTokens','最大输出 Token']]){
+    const label=el(doc,'label','field',title),input=el(doc,'input');
+    input.type='number';input.min='1';input.step='1';input.placeholder='跟随配置';
+    input.value=String(model[key]??'');
+    input.addEventListener('input',()=>model[key]=input.value?Number(input.value):null);
+    label.append(input);fields.append(label);
+  }
+  caption();return box;
+}
 const str = (value, fallback = '') => (typeof value === 'string' ? value : fallback);
 
 /** Server payload → the shape this page renders. Unknown fields are kept only as names, never as values. */
@@ -39,7 +85,7 @@ export function normalizeSnapshot(raw) {
     const provider = row && typeof row === 'object' ? row : {};
     const models = (Array.isArray(provider.models) ? provider.models : []).map(model => ({
       id: str(model?.id),
-      name: str(model?.name),
+      name: str(model?.name),...modelCapabilities(model),
     })).filter(model => model.id);
     const extra = new Set(Object.keys(provider).filter(key => !PROVIDER_KEYS.has(key)));
     for (const model of Array.isArray(provider.models) ? provider.models : []) {
@@ -102,7 +148,9 @@ export function draftBody(draft, { targetId, revision, existing = false } = {}) 
     if (!modelId) return { error: `第 ${index + 1} 个模型缺少模型 ID。`, field: 'models', index };
     if (modelId.length > MODEL_ID_MAX) return { error: `第 ${index + 1} 个模型的 ID 超过 ${MODEL_ID_MAX} 个字符。`, field: 'models', index };
     const name = str(row?.name).trim();
-    models.push(name ? { id: modelId, name } : { id: modelId });
+    if(row.reasoningEfforts&&!Object.keys(row.reasoningEfforts).some(key=>key!=='off'))
+      return {error:'请为 '+modelId+' 选择至少一个思考档位，或选择不支持思考。',field:'models',index};
+    models.push({id:modelId,...(name?{name}:{}),...modelCapabilities(row)});
   }
   if (!models.length && !existing) return { error: '请至少添加一个模型。', field: 'models' };
   if (!targetId) return { error: '没有可写入的配置，请重新读取。' };
@@ -749,7 +797,7 @@ export function mountDshProviders(root, { api, paired = false, confirm = confirm
         button.addEventListener('click', () => moveModel(index, control));
         rowActions.append(button);
       }
-      row.append(idField, nameField, rowActions);
+      row.append(idField, nameField, rowActions, modelOptions(doc,model));
       return row;
     });
     modelsBox.replaceChildren(...rows);
@@ -818,7 +866,7 @@ export function mountDshProviders(root, { api, paired = false, confirm = confirm
       error: null,
     };
     draft = provider
-      ? { api: provider.api, models: provider.models.map(model => ({ id: model.id, name: model.name })) }
+      ? { api: provider.api, models: provider.models.map(model => ({...model})) }
       : { api: '', models: [] };
     idInput.value = provider?.id || '';
     idInput.readOnly = !!provider;

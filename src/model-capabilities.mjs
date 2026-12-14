@@ -21,7 +21,7 @@ export function modelCapabilities(row) {
   else if (['defaultReasoningEffort','default_reasoning_effort','default_reasoning_level'].some(k => row[k] === null)) data.defaultReasoningEffort = null;
   const input = row.inputModalities ?? row.input_modalities ?? row.modalities?.input ?? row.architecture?.input_modalities;
   if (Array.isArray(input) && input.every(v => typeof v === 'string')) {
-    data.inputModalities = [...new Set(input.filter(v => v === 'text' || v === 'image'))];
+    data.inputModalities = [...new Set(input.filter(v => v === 'text' || v === 'image' || v === 'audio'))];
   } else {
     const vision = row.capabilities?.supports?.vision ?? row.supports_vision;
     if (typeof vision === 'boolean') data.inputModalities = vision ? ['text','image'] : ['text'];

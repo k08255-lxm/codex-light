@@ -357,8 +357,23 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     const reset = el(document, 'button', 'btn ghost', '恢复 DSH 默认值'); reset.type = 'button';
     const feedback = el(document, 'p', 'fine'); feedback.setAttribute('role', 'status');
     let saved = defaults.selection;
+    const effortField=el(document,'label','field','默认思考强度'),effort=el(document,'select');
+    effortField.append(effort);form.append(effortField);
+    const sameChoice=()=>model.value===modelKey(saved)&&(effort.value||'')===(saved?.effort||'');
+    function fillEfforts(){
+      const choice=choices.get(model.value),levels=choice?.efforts??['off','minimal','low','medium','high','xhigh','max'];
+      const auto=el(document,'option','',levels.length?'跟随引擎':'不支持思考');auto.value='';
+      effort.replaceChildren(auto);
+      for(const value of levels){
+        const option=el(document,'option','',({off:'关闭',minimal:'最少',low:'低',medium:'中',high:'高',xhigh:'极高',max:'Max'})[value]);
+        option.value=value;effort.append(option);
+      }
+      effort.value=model.value===modelKey(saved)&&levels.includes(saved?.effort)?saved.effort:'';
+      effortField.hidden=!choice;
+    }
     function updateButtons() {
-      submit.disabled = busy || savingModel || !choices.has(model.value) || model.value === modelKey(saved);
+      submit.disabled = busy || savingModel || !choices.has(model.value) || sameChoice();
+      effort.disabled=busy||savingModel||!choices.has(model.value)||choices.get(model.value)?.efforts?.length===0;
       reset.disabled = busy || savingModel || !saved;
       model.disabled = busy || savingModel || !choices.size;
     }
@@ -387,7 +402,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
         model.append(group);
       }
       model.value = savedKey;
-      updateButtons();
+      fillEfforts();updateButtons();
     }
     async function save(selection) {
       if (busy || savingModel) return;
@@ -398,7 +413,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
         target.modelDefaults = {...defaults,...next};
         saved = next.selection;
         fillOptions();
-        feedback.className = 'fine'; feedback.textContent = next.selection ? '已保存，下次新建子代理时生效。' : '已恢复 DSH 默认值。';
+        feedback.className = 'fine'; feedback.textContent = next.selection ? '已保存，下次新建子代理时生效。新建 DSH 对话也会沿用。' : '已恢复 DSH 默认值。';
         onModelSaved();
         if (mine === generation && ['DSH_PROVIDER_AMBIGUOUS', 'DSH_MODEL_REQUIRED'].includes(target.dsh?.diagnostic?.code)) {
           message = { text: feedback.textContent, error: false };
@@ -415,11 +430,12 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
         if (catalogRefreshPending) refreshModels();
       }
     }
-    model.addEventListener('change', updateButtons);
+    model.addEventListener('change',()=>{fillEfforts();updateButtons();});
+    effort.addEventListener('change',updateButtons);
     form.addEventListener('submit', event => {
       event.preventDefault();
       const choice = choices.get(model.value);
-      if (choice && model.value !== modelKey(saved)) save({model:choice.model,provider:choice.provider});
+      if (choice && !sameChoice()) save({model:choice.model,provider:choice.provider,...(effort.value&&{effort:effort.value})});
     });
     reset.addEventListener('click', () => save(null));
     row.append(submit, reset); form.append(row); panel.append(form,feedback); fillOptions(); return panel;

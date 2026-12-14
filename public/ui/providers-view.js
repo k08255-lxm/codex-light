@@ -1,3 +1,4 @@
+import {formatBalance} from '../account-quota.js';
 import { icon } from '../icons.js';
 import { mountAccountLoginPanel } from '../account-login-panel.js';
 import { confirmApp } from '../app-confirm-dialog.js';
@@ -21,7 +22,7 @@ function providerAvatar(doc, profile) {
   return mark;
 }
 
-export function mountProvidersView(root, { api, paired }) {
+export function mountProvidersView(root, { api, paired, onBalance=()=>{} }) {
   const doc = root.ownerDocument;
   const $ = id => root.querySelector('#' + id);
   $('provider-paired').hidden = !paired;
@@ -163,7 +164,7 @@ export function mountProvidersView(root, { api, paired }) {
       const date = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'short',day:'numeric'});
       const details=make('details','','provider-dates'),summary=make('summary','','provider-subscription');
       summary.append(icon(doc,'calendar',{size:14}),doc.createTextNode(profile.subscriptionUntil
-        ? '订阅有效至 '+date.format(Date.parse(profile.subscriptionUntil)) : '订阅详情'),icon(doc,'down',{size:12}));
+        ? (Date.parse(profile.subscriptionUntil)<Date.now()?'订阅到期日 ':'订阅有效至 ')+date.format(Date.parse(profile.subscriptionUntil)) : '订阅详情'),icon(doc,'down',{size:12}));
       details.append(summary);
       const stamp=new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'});
       for(const [label,value] of [['本期开始',profile.subscriptionStart],['本期到期',profile.subscriptionUntil],['账号记录更新',profile.subscriptionCheckedAt]]) {
@@ -199,11 +200,34 @@ export function mountProvidersView(root, { api, paired }) {
     }
     if(accountAction)actions.append(accountAction);
     else {
+      if(profile.kind==='api'&&profile.hasApiKey){
+        const value=make('small','','provider-menu-summary');value.setAttribute('role','status');copy.append(value);
+        const read=button('查询余额',async()=>{
+          if(read.disabled)return;
+          read.disabled=true;value.textContent='正在读取余额…';
+          try{
+            const data=await call('balance',{id:profile.id});
+            value.textContent=data.balances?.length?'余额 '+formatBalance(data.balances):data.reason||'无法读取余额。';
+            onBalance(profile.id);
+            read.textContent='刷新余额';
+          }catch(error){value.textContent=error.message;}
+          finally{read.disabled=false;}
+        });
+        read.classList.add('ghost');actions.append(read);
+      }
       const test=button('测试连接',()=>openTest(profile,{id:profile.id,baseUrl:profile.baseUrl},profile.models));
       test.classList.add('ghost');test.prepend(icon(doc,'activity',{size:15}));test.setAttribute('aria-label','测试'+profile.name+'的连接');
       actions.append(test);
     }
     if (profile.id !== null) {
+      if (profile.kind === 'official') {
+        const download = button('导出账号配置', () => exportProfiles(profile));
+        download.classList.add('ghost','icon-only');
+        download.replaceChildren(icon(doc,'download',{size:16}));
+        download.title='导出账号配置';
+        download.setAttribute('aria-label', '导出'+profile.name+'的账号配置');
+        actions.append(download);
+      }
       const edit = button('编辑', () => openEditor(profile));
       edit.classList.add('ghost','icon-only');edit.replaceChildren(icon(doc,'edit',{size:15}));edit.title='编辑'+profile.name;
       edit.setAttribute('aria-label', '编辑' + profile.name); actions.append(edit);
@@ -394,21 +418,23 @@ export function mountProvidersView(root, { api, paired }) {
       });
     });
   }
-  $('providers-export').addEventListener('click', async () => {
-    if (busy || !await confirmApp(doc, '此 JSON 文件包含可直接使用的登录凭据和 API 密钥。请保存到仅自己可访问的位置。', {
-      titleText: '导出码舱备份', acceptText: '导出', signal: confirmation.signal,
+  $('providers-export').addEventListener('click', () => exportProfiles());
+  async function exportProfiles(profile) {
+    const warning=profile?'此 JSON 包含 '+profile.name+' 的登录凭据，仅供本人备份。请勿分享或上传。':'此 JSON 文件包含可直接使用的登录凭据和 API 密钥。请保存到仅自己可访问的位置。';
+    if (busy || !await confirmApp(doc, warning, {
+      titleText: profile?'导出账号配置':'导出码舱备份', acceptText: '导出', signal: confirmation.signal,
     })) return;
     await mutate(async here => {
-      const data = await call('export', { confirmed: true });
+      const data = await call('export', { confirmed: true, ...(profile?{id:profile.id}:{}) });
       if (!here()) return;
       const link = doc.createElement('a');
       link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
-      link.download = backupName;
+      link.download = profile?'codecang-account.json':backupName;
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
       status('已发起备份下载。');
     });
-  });
+  }
   return {
     activate() {
       active = true;

@@ -12,7 +12,7 @@ const identity = account => JSON.stringify([account.routingId, account.email, ac
 function project(account, limits, now) {
   const count = limits?.rateLimitResetCredits?.availableCount;
   const plan = codexQuotaBucket(limits)?.planType ?? account.planType;
-  const windows = sidebarQuotaWindows(limits).map(({minutes, remaining, resetsAt}) => ({minutes, remaining, resetsAt}));
+  const windows = sidebarQuotaWindows(limits,{allDurations:true}).map(({minutes, remaining, resetsAt}) => ({minutes, remaining, resetsAt}));
   return { email: typeof account.email === 'string' && account.email.length <= 320 ? account.email : null,
     workspaceName: typeof account.workspaceName === 'string' && account.workspaceName.length <= 256 ? account.workspaceName : null,
     plan: typeof plan === 'string' && plan.length <= 64 ? plan : null,
@@ -65,6 +65,7 @@ export class ProviderQuota {
         const reason = httpStatus ? 'HTTP ' + httpStatus : kind === 'timeout' ? '请求超时' :
           kind === 'connection' ? '引擎未连接' : error?.code === 'EBUSY' ? '查询进程尚未释放临时目录' :
           error?.quotaReason ? error.message : '查询失败';
+        if(httpStatus===401||error.renewQuotaAuth)throw fail('此账号的登录已失效，请重新添加该官方账号。');
         throw fail('暂时无法读取此账号的额度（' + reason + (reason === '查询失败' && rpcCode ? ' '+rpcCode : '') + '）。');
       }
       if (live && activeId() !== id) throw fail('当前账号已切换，请重新读取。');

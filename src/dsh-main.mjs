@@ -155,7 +155,7 @@ export class DshMain {
     if(params.model||params.serviceTier||params.approvalsReviewer&&params.approvalsReviewer!=='user')
       throw fail('DSH 使用独立的模型和审批设置，不支持 Codex 速度或自动审批。');
     const t={id:randomUUID(),cwd:params.cwd,name:null,preview:'',createdAt:seconds(),updatedAt:seconds(),archived:false,turnIds:[],
-      model:selection?.model,modelProvider:selection?.provider};
+      model:selection?.model,modelProvider:selection?.provider,effort:selection?.effort};
     t.dshTarget=await this.launcher.target?.(t.cwd);
     t.permission=params.sandbox??await this.launcher.permissionDefault?.(t.dshTarget)??'workspace-write';
     return this.serial(t.id,async()=>{

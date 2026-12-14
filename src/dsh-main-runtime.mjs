@@ -78,7 +78,7 @@ export class DshMainRuntime {
     const selection=readModelDefaults(configDir).selection;
     const provider=thread.modelProvider??selection?.provider??env.DSH_DEFAULT_PROVIDER??builtinProvider;
     const model=thread.model??selection?.model??env.DSH_DEFAULT_MODEL??builtinModel;
-    const effort=thread.effort??env.DSH_DEFAULT_EFFORT;
+    const effort=thread.effort??(selection?.model===model&&selection.provider===provider?selection.effort:undefined)??env.DSH_DEFAULT_EFFORT;
     let config;
     try{
       const {stdout}=await bundle.runCatalog(executable,['--expose-internals',path.join(bundle.root,'src','root-runtime-config.mjs')],{env,windowsHide:true,timeout:20000,maxBuffer:8192});
@@ -103,6 +103,6 @@ export class DshMainRuntime {
       'if [ -n "$1" ]; then PATH="$1:$PATH"; export PATH; fi; shift; exec "$@"','codecang-dsh-root',c.nodeDirectory||'',
       '/usr/bin/env',...Object.entries(entry.env).map(([key,value])=>key+'='+value),probe.node,path.posix.join(root,'src/root-wsl-runtime.mjs')];
     const transportLaunch={command:runtime.command,args,env:isolatedWslEnvironment(runtime.env),cwd:os.tmpdir()};
-    return {runtime:new Runtime({cwd},{transportLaunch}),provider,model,effort:thread.effort,engineCwd:cwd};
+    return {runtime:new Runtime({cwd},{transportLaunch}),provider,model,effort:thread.effort??(selection?.model===model&&selection.provider===provider?selection.effort:undefined),engineCwd:cwd};
   }
 }

@@ -84,6 +84,7 @@ export function icon(document, name, { size = 18 } = {}) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   for (const [key, value] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false', class: 'ui-icon' })) svg.setAttribute(key, String(value));
   for (const entry of Object.hasOwn(ICONS, name) ? ICONS[name] : ICONS.info) appendNode(document, svg, entry);
+  if(name==='engine-codex'&&svg.style)svg.style.scale='0.8';
   return svg;
 }
 export function hydrateIcons(document, root = document) { for (const node of root.querySelectorAll('[data-icon]')) node.replaceWith(icon(document, node.dataset.icon)); }

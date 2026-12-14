@@ -8,7 +8,7 @@ function referenceFile(line) {
   if (!file || typeof file !== 'object' || Object.keys(file).length !== 4 ||
       typeof file.name !== 'string' || !file.name || file.name.length > 255 || /[\\/:\u0000-\u001f]/.test(file.name) ||
       typeof file.path !== 'string' || !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(file.path) ||
-      !['archive','unknown','text','pdf','office','code'].includes(file.category) || !Number.isSafeInteger(file.size) || file.size < 0) return null;
+      !['archive','unknown','text','pdf','office','code','audio','video'].includes(file.category) || !Number.isSafeInteger(file.size) || file.size < 0) return null;
   return {name:file.name,size:file.size};
 }
 

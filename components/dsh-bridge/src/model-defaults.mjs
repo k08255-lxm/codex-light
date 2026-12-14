@@ -73,9 +73,10 @@ const validProvider = value => typeof value === 'string' && /^[\w][\w.-]{0,99}$/
 export function modelSelection(value) {
   if (value === null) return null;
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !['model','provider'].includes(key)) ||
+      Object.keys(value).some(key => !['model','provider','effort'].includes(key)) ||
       !validModel(value.model) || (value.provider !== undefined && !validProvider(value.provider))) throw invalid();
-  return value.provider ? {model:value.model,provider:value.provider} : {model:value.model};
+  if(value.effort!==undefined&&!['off','minimal','low','medium','high','xhigh','max'].includes(value.effort))throw invalid();
+  return {model:value.model,...(value.provider&&{provider:value.provider}),...(value.effort&&{effort:value.effort})};
 }
 
 function catalogLabel(value, fallback) {
@@ -90,7 +91,9 @@ export function modelChoices(providers, {includeBuiltin = true, catalog = {}} = 
     for (const model of models) {
       if (!validModel(model?.id) || seen.has(model.id)) continue;
       seen.add(model.id);
-      choices.push({provider, providerName:label, model:model.id, name:catalogLabel(overrides[model.id]?.name ?? model.name, model.id)});
+      const efforts=overrides[model.id]?.reasoningEfforts??model.reasoningEfforts;
+      const levels=efforts===false?[]:efforts&&typeof efforts==='object'?Object.keys(efforts).filter(key=>['off','minimal','low','medium','high','xhigh','max'].includes(key)):null;
+      choices.push({provider, providerName:label, model:model.id, name:catalogLabel(overrides[model.id]?.name ?? model.name, model.id),...(levels&&{efforts:levels})});
     }
   }
   if (includeBuiltin) {
@@ -146,8 +149,10 @@ export function applyModelDefaults(message, dir) {
       args={...args,permission};message={...message,params:{...message.params,arguments:args}};
     }
   }
-  if(args.provider !== undefined && args.model !== undefined)return message;
+  if(args.provider !== undefined && args.model !== undefined && args.effort!==undefined)return message;
   const {selection} = readModelDefaults(dir);
   if (!selection || (args.provider !== undefined && args.provider !== selection.provider)) return message;
-  return {...message,params:{...message.params,arguments:{...selection,...args}}};
+  const {effort,...model}=selection;
+  const matches=!args.model||args.model===model.model;
+  return {...message,params:{...message.params,arguments:{...model,...(matches&&effort&&{effort}),...args}}};
 }

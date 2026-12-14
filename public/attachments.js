@@ -13,6 +13,11 @@ export async function confirmRiskyFiles(files,confirm) {
   return await confirm(message)?risky.map(file=>file.id):null;
 }
 
+export function mediaLabel(file,model) {
+  if(file.category==='video')return '视频 · 仅路径引用';
+  if(file.category==='audio')return model?.inputModalities?.includes('audio')?'音频 · 直接发送':'音频 · 仅路径引用';
+  return '';
+}
 export function fileSizeLabel(bytes) {
   if (bytes < 1024) return bytes+' B';
   const units = ['KiB','MiB','GiB','TiB','PiB'];

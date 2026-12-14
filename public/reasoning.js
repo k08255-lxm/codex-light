@@ -1,5 +1,5 @@
-const LABELS={minimal:'最少',low:'低',medium:'中',high:'高',xhigh:'极高',max:'Max',ultra:'Ultra'};
-const AX={minimal:'最少',low:'轻度',medium:'标准',high:'深度',xhigh:'极高',max:'Max',ultra:'Ultra'};
+const LABELS={minimal:'最少',low:'低',medium:'中',high:'高',xhigh:'极高',max:'Max',ultra:'Ultra',persistent:'持续'};
+const AX={minimal:'最少',low:'轻度',medium:'标准',high:'深度',xhigh:'极高',max:'Max',ultra:'Ultra',persistent:'持续'};
 export const effortLabel=value=>LABELS[value]||String(value||'默认');
 export const effortAccessibleLabel=value=>AX[value]||effortLabel(value);
 export function reasoningChoices(model){return [...new Set((model?.supportedReasoningEfforts||[]).map(e=>typeof e==='string'?e:e.reasoningEffort).filter(v=>typeof v==='string'&&v))];}

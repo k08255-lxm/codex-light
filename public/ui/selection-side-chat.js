@@ -1,11 +1,12 @@
 import {icon} from '../icons.js';
-import {renderMarkdown} from '../markdown.js';
+import {mountConversation} from '../activity-feed.js';
+import {TurnLedger,buildTurns} from '../state.js';
 import {makeMutation} from '../submissions.js';
 import {createSideChatDraft,clearSideChatAttachments,mountSideChatComposer} from './side-chat-composer.js';
-import {discardImageUploads,fileAttachmentCard} from '../attachments.js';
+import {discardImageUploads} from '../attachments.js';
 
 export function createSelectionSideChat({document,api,getSettings=()=>({}),getServerInstance=()=>null,
- getModels=()=>[],getDefaults=()=>null,prepareAttachment,confirmFiles}) {
+ getModels=()=>[],getDefaults=()=>null,getCwd=()=>'',getEngine=()=>'codex',onLocalLink,prepareAttachment,confirmFiles}) {
  const win=document.defaultView, page=document.getElementById('chat-page');
  const make=(tag,cls,label)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(label)node.textContent=label;return node;};
  function button(id,label,glyph) {
@@ -13,22 +14,24 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
  }
  const chats=new Map(),media=win.matchMedia('(max-width: 820px)');
  let parent=null,shown=false,refreshTimer=null;
- const current=()=>chats.get(parent);
- const opener=button('side-chat-reopen','打开辅助对话','home');opener.hidden=true;opener.setAttribute('aria-controls','selection-side-panel');
- opener.className='btn ghost small';opener.append(make('span','label','辅助对话'));
+ const scope=id=>id??JSON.stringify([getEngine(),getCwd()]);
+ let chatKey=scope(parent);
+ const current=()=>chats.get(chatKey);
+ const opener=button('side-chat-reopen','打开侧边聊天','panel');opener.setAttribute('aria-expanded','false');opener.setAttribute('aria-controls','selection-side-panel');
+ opener.className='btn ghost small';opener.append(make('span','label','侧边聊天'));
  page.querySelector('.stage-actions').prepend(opener);
  const panel=make('aside','selection-side-panel');panel.id='selection-side-panel';panel.hidden=true;panel.setAttribute('aria-labelledby','side-chat-title');
- const head=make('header','side-chat-head'),title=make('h2','','辅助对话');title.id='side-chat-title';
- const dismiss=button('side-chat-dismiss','收起辅助对话','close');head.append(icon(document,'home'),title,dismiss);
+ const head=make('header','side-chat-head'),title=make('h2','','侧边聊天');title.id='side-chat-title';
+ const dismiss=button('side-chat-dismiss','收起侧边聊天','close');head.append(icon(document,'panel'),title,dismiss);
  const transcript=make('div','side-chat-transcript');transcript.setAttribute('aria-label','辅助对话记录');transcript.tabIndex=0;
  const footer=make('div','side-chat-footer'),status=make('p','side-chat-status');status.setAttribute('role','status');
- const form=make('form','side-chat-form'),quotes=make('div','side-chat-quotes'),field=make('textarea');field.id='side-chat-question';field.rows=2;field.maxLength=100000;
- field.placeholder='针对选中文字提问…';field.setAttribute('aria-label','辅助对话问题');
- const send=button('side-chat-send','发送辅助对话问题','up');send.type='submit';send.className='side-chat-send';
+ const form=make('form','composer side-chat-form'),quotes=make('div','side-chat-quotes'),field=make('textarea');field.id='side-chat-question';field.rows=2;field.maxLength=100000;
+ field.placeholder='在侧边聊天中提问…';field.setAttribute('aria-label','辅助对话问题');
+ const send=button('side-chat-send','发送辅助对话问题','up');send.type='submit';send.className='btn send side-chat-send';
  form.append(quotes,field,send);footer.append(status,form);panel.append(head,transcript,footer);page.append(panel);
  const sheet=make('dialog','side-chat-sheet');sheet.setAttribute('aria-labelledby',title.id);document.body.append(sheet);
  const composer=mountSideChatComposer({document,form,field,send,current,getModels,getDefaults,prepareAttachment,discardImages:ids=>discardImageUploads(api,ids),onChange:controls,
-  isRetained:chat=>chats.get(chat.threadId)===chat});
+  isRetained:chat=>chats.get(chat.key)===chat});
  function position() {
   if(!shown)return;
   panel.inert=false;panel.hidden=false;
@@ -58,36 +61,37 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
   }
   quotes.replaceChildren(fragment);
  }
+ const feedHost=make('div','side-chat-feed'),empty=make('p','side-chat-empty');
+ transcript.append(empty,feedHost);
+ const feed=mountConversation(feedHost,{getCwd,onLocalLink,getThreadId:()=>current()?.child});
+ let displayed=null,clock=null;
  function renderMessages(chat){
-  const atEnd=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<64;
-  const fragment=document.createDocumentFragment();
-  if(chat.snapshot?.trimmed)fragment.append(make('p','muted','仅显示最近的辅助对话消息。'));
-  for(const row of chat.snapshot?.messages||[]){
-   if(!row.text&&!row.attachments?.length)continue;
-   if(row.type==='userMessage'){
-    const bubble=make('div','side-chat-question');
-    for(const [index,passage] of (row.quotes||[]).entries()){
-     const quote=make('blockquote','side-chat-citation',passage);
-     if(passage.length>140||passage.split('\n').length>3){
-      const key=row.id+'-'+index,details=make('details','side-chat-cited');details.open=chat.openCitations.has(key);
-      details.append(make('summary','','引用的原文'),quote);
-      details.addEventListener('toggle',()=>{if(details.isConnected){if(details.open)chat.openCitations.add(key);else chat.openCitations.delete(key);}});
-      bubble.append(details);
-     }else bubble.append(quote);
-    }
-    if(row.text)bubble.append(make('p','side-chat-question-text',row.text));
-    for(const file of row.attachments||[])bubble.append(fileAttachmentCard(document,file,file.type==='image'?'图片':'文件'));
-    fragment.append(bubble);
-   }
-   else {const reply=make('div','side-chat-answer markdown');reply.append(renderMarkdown(document,row.text,{complete:true}));fragment.append(reply);}
-  }
-  transcript.replaceChildren(fragment);if(atEnd)transcript.scrollTop=transcript.scrollHeight;
+  const atEnd=chat!==displayed||transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<64;
+  if(displayed!==chat){feed.clear();displayed=chat;}
+  const ledger=new TurnLedger(),snapshot=chat.snapshot;
+  for(const turn of snapshot?.turns||[])ledger.merge(turn);
+  const activeTurnId=snapshot?.status==='running'?snapshot.turnId:null;
+  const turns=buildTurns(snapshot?.items||[],ledger,{activeTurnId,cwd:getCwd()});
+  empty.hidden=!!turns.length&&!snapshot?.trimmed;
+  empty.textContent=snapshot?.trimmed?'仅显示最近的侧边聊天消息。':chat.fork?'沿用主对话上下文，回复仅在这里显示。':'独立的临时 Codex 对话';
+  feed.render(turns,{follow:false});
+  if(atEnd)transcript.scrollTop=transcript.scrollHeight;
  }
+ const stop=button('side-chat-stop','停止侧边聊天','stop');
+ stop.className='btn stop';stop.hidden=true;send.after(stop);
+ stop.addEventListener('click',async()=>{
+  const chat=current();if(!chat?.child||chat.stopping)return;
+  chat.stopping=true;controls(chat);
+  try{await api('/api/side-chat/interrupt',{child:chat.child,turnId:chat.snapshot.turnId});await refresh(chat);}
+  catch(error){chat.error=error.message;}
+  finally{chat.stopping=false;controls(chat);}
+ });
  function controls(chat){
   if(!shown||chat!==current())return;
   const running=chat.snapshot?.status==='running';
   const note=chat.error||chat.snapshot?.error||(chat.uploading?'正在处理附件…':chat.sending?'正在发送…':running?'正在回复…':chat.snapshot?.status==='interrupted'?'回复已停止。':'');
   status.textContent=note;status.hidden=!note;
+  stop.hidden=!running;stop.disabled=!!chat.stopping;send.hidden=running;
   const retry=Boolean(chat.pending&&!chat.sending);
   field.readOnly=Boolean(chat.pending||chat.sending);
   composer.lock(chat,field.readOnly||chat.uploading);
@@ -118,30 +122,32 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
  }
  function show(chat){
   if(!chat)return;
-  shown=true;opener.hidden=false;opener.setAttribute('aria-expanded','true');position();
-  opener.title='收起辅助对话';opener.setAttribute('aria-label',opener.title);
+  if(!clock)clock=win.setInterval(()=>{if(feed.hasRunningClock())feed.tick();},1000);
+  shown=true;opener.setAttribute('aria-pressed','true');opener.setAttribute('aria-expanded','true');position();
+  opener.title='收起侧边聊天';opener.setAttribute('aria-label',opener.title);
   field.value=chat.draft;composer.renderSettings(chat);composer.renderAttachments(chat);renderQuotes(chat);renderMessages(chat);controls(chat);
   (media.matches?dismiss:field).focus({preventScroll:true});void refresh(chat);
  }
  function hide(focus=true){
-  shown=false;panel.inert=true;
+  composer.closePicker();shown=false;panel.inert=true;opener.setAttribute('aria-pressed','false');win.clearInterval(clock);clock=null;
   if(sheet.open)sheet.close();else panel.hidden=true;
   opener.setAttribute('aria-expanded','false');
-  opener.title='打开辅助对话';opener.setAttribute('aria-label',opener.title);
+  opener.title='打开侧边聊天';opener.setAttribute('aria-label',opener.title);
   win.clearTimeout(refreshTimer);refreshTimer=null;
   if(focus&&!opener.hidden)opener.focus({preventScroll:true});
  }
- function open({threadId,text}){
-  if(!threadId||typeof text!=='string'||!text.trim())return;
-  if(parent!==threadId)setThread(threadId);
+ function open({threadId=parent,text=''}={}){
+  if(typeof text!=='string')return;
+  setThread(threadId);
   let chat=current();
-  if(!chat){chat={threadId,quotes:[],openCitations:new Set(),draft:'',revision:0,...createSideChatDraft(getSettings())};chats.set(threadId,chat);}
-  if(!chat.quotes.includes(text))chat.quotes.push(text);
+  if(!chat){chat={threadId,key:chatKey,fork:!!threadId&&getEngine()==='codex',cwd:getCwd(),quotes:[],draft:'',revision:0,...createSideChatDraft(getSettings())};chats.set(chatKey,chat);}
+  if(text.trim()&&!chat.quotes.includes(text))chat.quotes.push(text);
   show(chat);
  }
  function setThread(id){
-  if(parent===id)return;
-  hide(false);parent=id;opener.hidden=!current();
+  const key=scope(id);
+  if(parent===id&&chatKey===key)return;
+  hide(false);parent=id;chatKey=key;
  }
  function mutation(action,params){
   const {envelope}=makeMutation(getServerInstance(),'sideChat/'+action,params);
@@ -174,15 +180,15 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
   chat.sending=true;chat.error='';renderQuotes(chat);controls(chat);
   try{
    if(!chat.child){
-    pending.start??=mutation('start',{threadId:chat.threadId,...pending.settings});
+    pending.start??=mutation('start',{...(chat.fork?{threadId:chat.threadId}:{threadId:null,cwd:chat.cwd}),...pending.settings});
     const {child}=await api('/api/side-chat/start',pending.start);
-    if(chats.get(chat.threadId)!==chat){void api('/api/side-chat/close',{child}).catch(()=>{});return;}
+    if(chats.get(chat.key)!==chat){void api('/api/side-chat/close',{child}).catch(()=>{});return;}
     chat.child=child;
    }
    pending.send??=mutation('send',{child:chat.child,question:pending.question,quotes:pending.submittedQuotes,...pending.settings,
     attachmentIds:pending.attachmentIds,fileAttachmentIds:pending.fileAttachmentIds,confirmedFileAttachmentIds:pending.confirmedFileAttachmentIds});
    await api('/api/side-chat/send',pending.send);
-   if(chats.get(chat.threadId)!==chat)return;
+   if(chats.get(chat.key)!==chat)return;
    chat.draft='';chat.quotes=chat.quotes.filter(q=>!pending.submittedQuotes.includes(q));chat.pending=null;
    clearSideChatAttachments(chat);if(chat===current()&&shown){field.value='';composer.renderAttachments(chat);}
    await refresh(chat);
@@ -201,14 +207,14 @@ export function createSelectionSideChat({document,api,getSettings=()=>({}),getSe
  });
  panel.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing){event.preventDefault();event.stopPropagation();hide();}});
  sheet.addEventListener('cancel',event=>{event.preventDefault();hide();});
- dismiss.addEventListener('click',()=>hide());opener.addEventListener('click',()=>shown?hide():show(current()));
+ dismiss.addEventListener('click',()=>hide());opener.addEventListener('click',()=>shown?hide():open());
  form.addEventListener('submit',event=>{event.preventDefault();if(!send.disabled)void submit();});
  media.addEventListener('change',()=>{if(shown){position();(media.matches?dismiss:field).focus({preventScroll:true});}});
  function reset(release=true){
   hide(false);
   for(const chat of chats.values())clearSideChatAttachments(chat);
   if(release)for(const chat of chats.values())if(chat.child)void api('/api/side-chat/close',{child:chat.child}).catch(()=>{});
-  chats.clear();opener.hidden=true;parent=null;
+  chats.clear();feed.clear();displayed=null;
  }
  win.addEventListener('pagehide',event=>{if(!event.persisted)reset();});
  function observe(message){

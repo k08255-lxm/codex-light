@@ -54,6 +54,25 @@ export function mountAccountLoginPanel(container,{api,onAccountChanged=()=>{},co
   if(result.type==='chatgptDeviceCode'&&(typeof result.userCode!=='string'||!result.userCode||result.userCode.length>128||/[\x00-\x1f\x7f]/.test(result.userCode)))throw new Error('设备码无效。');
   secret={url,userCode:result.type==='chatgptDeviceCode'?result.userCode:null};handoff.replaceChildren();
   const link=make('a',result.type==='chatgpt'?'打开官方登录页面':'打开官方设备验证页面');link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';handoff.append(link);
+  const copy=make('button','复制链接','btn small');
+  copy.type='button';
+  copy.addEventListener('click',async()=>{
+   const current=secret;
+   if(!current||!active||state!=='waiting')return;
+   try{
+    await doc.defaultView.navigator.clipboard.writeText(current.url);
+    if(current===secret)copy.textContent='已复制';
+   }catch{
+    if(current!==secret)return;
+    let field=handoff.querySelector('input');
+    if(!field){
+     field=make('input');field.readOnly=true;field.value=current.url;
+     field.setAttribute('aria-label','登录链接');handoff.append(field);
+    }
+    field.focus();field.select();copy.textContent='请手动复制';
+   }
+  });
+  handoff.append(copy);
   if(secret.userCode){handoff.append(make('p','请在官方页面输入此临时设备码：'));const code=make('code',secret.userCode,'account-device-code');handoff.append(code);}
   handoff.append(make('p','仅供当前登录流程使用。离开此页会清除本机显示；不会把点击链接当作成功。','account-login-note'));handoff.hidden=false;clearTimer=setTimeout(()=>{clear();message='临时登录信息已从本机显示清除（10 分钟）。这不是官方设备码有效期，也不代表登录取消；请刷新状态或取消当前流程。';render();},10*60*1000);
  }

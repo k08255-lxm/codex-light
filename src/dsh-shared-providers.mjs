@@ -22,6 +22,24 @@ function safeError(error) {
 function fields(input, allowed) {
   if (!plain(input) || Object.keys(input).some(key => !allowed.includes(key))) throw invalid();
 }
+const modelFields=['input','reasoningEfforts','contextWindow','maxTokens'];
+function capabilities(model,editing=false) {
+  const result={};
+  for(const key of modelFields){
+    if(!Object.hasOwn(model,key))continue;
+    const value=model[key];
+    if(value===null&&editing){result[key]=null;continue;}
+    if(key==='input'){
+      if(!Array.isArray(value)||!value.length||value.length>2||value.some(x=>!['text','image'].includes(x)))throw invalid();
+    }else if(key==='reasoningEfforts'){
+      if(value!==false&&(!plain(value)||!Object.keys(value).some(k=>k!=='off')||
+        Object.entries(value).some(([level,wire])=>!['off','minimal','low','medium','high','xhigh','max'].includes(level)||
+          !(level==='off'&&wire===null||clean(wire,80)&&wire.trim()))))throw invalid();
+    }else if(!Number.isSafeInteger(value)||value<=0)throw invalid();
+    result[key]=value;
+  }
+  return result;
+}
 export function validateProviderRequest(action,input) {
   const allowed=action==='list'?['targetId']:action==='remove'?['targetId','expectedRevision','id']:
     action==='save'?['targetId','expectedRevision','id','displayName','api','baseURL','apiKeyEnv','models']:null;
@@ -32,8 +50,8 @@ export function validateProviderRequest(action,input) {
   if (!input.targetId || !validId(input.id) || typeof input.expectedRevision!=='string' || !/^[a-f0-9]{64}$/.test(input.expectedRevision)) throw invalid();
   if (action==='save') {
     if (!Array.isArray(input.models)) throw invalid();
-    for (const model of input.models) fields(model,['id','name']);
-    visible(input,input.id);
+    for (const model of input.models) fields(model,['id','name',...modelFields]);
+    visible(input,input.id,true);
   }
 }
 function validURL(value) {
@@ -43,7 +61,7 @@ function validURL(value) {
     return ['https:','http:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
   } catch { return false; }
 }
-function visible(row, id) {
+function visible(row, id, editing=false) {
   if (!validId(id) || !plain(row)) throw problem('INVALID_PROVIDER','供应商标识或配置无效');
   for (const [field,valid] of [
     ['displayName', v=>clean(v,256)], ['baseURL',validURL], ['api',v=>knownApis.includes(v)],
@@ -58,7 +76,7 @@ function visible(row, id) {
     seen.add(model.id);
   }
   return {id,displayName:row.displayName||'',api:row.api||'',baseURL:row.baseURL||'',apiKeyEnv:row.apiKeyEnv||'',
-    models:models.map(({id,name})=>({id,...(name?{name}:{})}))};
+    models:models.map(model=>({id:model.id,...(model.name?{name:model.name}:{}),...capabilities(model,editing)}))};
 }
 function inspectPath(file) {
   if (!path.isAbsolute(file) || path.basename(file).toLowerCase()!=='cordis.patch.yml' ||
@@ -163,6 +181,11 @@ function documentView(bytes) {
         const next=previous.get(model.id)??doc.createNode({id:model.id});
         if (model.name) next.set('name',model.name);
         else next.delete('name');
+        // Omission preserves fields written by DSH or an older editor. Null explicitly restores inheritance.
+        for(const key of modelFields)if(Object.hasOwn(model,key)){
+          if(model[key]===null)next.delete(key);
+          else if(!isDeepStrictEqual(model[key],next.get(key,true)?.toJSON()))next.set(key,doc.createNode(model[key]));
+        }
         return next;
       });
     }
@@ -385,7 +408,7 @@ export class DshSharedProviders {
           if (!previous) throw problem('PROVIDER_MISSING','供应商已不存在，请刷新',409);
           previous.remove();
         } else {
-          const profile=visible(input,input.id);
+          const profile=visible(input,input.id,true);
           if (previous && isDeepStrictEqual(profile,previous.public)) return false;
           if (profile.api && !supportedApis.includes(profile.api)) throw problem('UNSUPPORTED_PROVIDER_API','已安装的 DSH 不支持所选协议');
           if (!previous && (!profile.api || !profile.baseURL || !profile.models.length)) throw problem('INVALID_PROVIDER','新供应商需要协议、地址和至少一个模型');
