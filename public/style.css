@@ -793,8 +793,6 @@ input[type=checkbox]:disabled, .skills-switch[aria-disabled=true] { cursor: not-
 #account-quota .api-balance:hover { background:var(--selected); }
 #account-quota .api-balance:focus-visible { outline:2px solid var(--focus, var(--chart)); outline-offset:-2px; }
 .project-choice-divider { margin:8px 0 4px; padding:4px 2px 0; border-top:1px solid var(--border); color:var(--secondary); font-size:.75rem; font-weight:550; }
-.model-option-copy { display:flex; flex-direction:column; align-items:flex-start; min-width:0; text-align:start; }
-.model-option-provider { color:var(--secondary); font-size:.75rem; line-height:1.25; }
 .reasoning-track { --effort-fill:13px; height:28px; position:relative; margin:12px 0 0; touch-action:none; }
 .reasoning-track::before { content:""; position:absolute; inset:2px 0; border-radius:12px; background:linear-gradient(to right,var(--reasoning-blue) var(--effort-fill),var(--reasoning-empty) var(--effort-fill)); box-shadow:inset 0 0 0 .5px var(--border); }
 .reasoning-track:has(:is(#reasoning-range,#side-reasoning-range):focus-visible) { outline:2px solid var(--reasoning-blue); outline-offset:4px; border-radius:14px; }
@@ -842,6 +840,10 @@ input[type=checkbox]:disabled, .skills-switch[aria-disabled=true] { cursor: not-
 .model-option>span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model-option>.ui-icon { width: 15px; height: 15px; }
 .model-option-note { margin: 4px 8px; color: var(--tertiary); font-size: .75rem; line-height: 1.5; }
+.model-group-label { margin: 6px 0 2px; padding: 6px 8px 2px; border-top: 1px solid var(--border); color: var(--tertiary); font-size: .75rem; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-option-divider { margin: 6px 0 4px; border-top: 1px solid var(--border); }
+.model-option-action { color: var(--secondary); }
+.model-option-action:hover { color: var(--text); }
 
 
 @media (max-width:520px) { .rail { width: 48px; } #model-trigger { max-width: 130px; } .model-control .reasoning-popover { right: -40px; } .work-status { margin-left: 0; } }

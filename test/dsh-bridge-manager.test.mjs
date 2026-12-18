@@ -19,6 +19,7 @@ import { BundledDshBridge } from '../src/dsh-connection.mjs';
 import { createServer } from '../src/server.mjs';
 import { createDocument } from './mini-dom.mjs';
 import { mountDshConnection } from '../public/ui/dsh-connection-view.js';
+import { mountDshBridgeView } from '../public/ui/dsh-bridge-view.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -291,14 +292,15 @@ test('HTTP /api/dsh/bridge/* works locally (status + installLocal + rollback) an
   }
 });
 
-test('dsh-connection-view renders the standalone bridge update card when status.bridge is present and runs check/install/rollback', async () => {
+test('dsh-bridge-view renders the standalone bridge update card in Settings -> Engines and runs check/install/rollback', async () => {
   const document = createDocument();
-  const host = document.createElement('div');
-  document.body.append(host);
+  const engineHost = document.createElement('section');
+  const dshHost = document.createElement('div');
+  document.body.append(engineHost, dshHost);
   const calls = [];
   const baseBridge = {
-    active: { version: '0.8.0-light.9', source: 'bundled', dshRuntime: '0.3.0-rc.4', contractVersion: 1 },
-    baseline: { version: '0.8.0-light.9' },
+    active: { version: '1.0.0', source: 'bundled', dshRuntime: '0.2.2 .. 0.3.0-rc.4', contractVersion: 1 },
+    baseline: { version: '1.0.0' },
     repo: 'k08255-lxm/codecang-dsh-bridge',
     releasesUrl: 'https://github.com/k08255-lxm/codecang-dsh-bridge/releases',
     canRollback: false,
@@ -306,43 +308,57 @@ test('dsh-connection-view renders the standalone bridge update card when status.
   };
   const checkedBridge = {
     ...baseBridge,
-    latest: { version: '0.8.0-light.10', available: true, compatible: true, downloadBytes: 470000, dshRuntime: '0.3.0' },
+    latest: { version: '1.0.1', available: true, compatible: true, downloadBytes: 470000, dshRuntime: '0.3.0' },
   };
   const installedBridge = {
     ...baseBridge,
-    active: { version: '0.8.0-light.10', source: 'standalone', dshRuntime: '0.3.0', contractVersion: 1 },
+    active: { version: '1.0.1', source: 'standalone', dshRuntime: '0.3.0', contractVersion: 1 },
     canRollback: true,
     registrationSync: { synced: true },
   };
   let currentBridge = baseBridge;
+  let changed = 0;
+  let jumpedToEngines = 0;
   const api = async (url, body) => {
     calls.push([url, body]);
-    if (url === '/api/dsh/connection/status') return { bundled: { available: true, version: currentBridge.active.version, dependenciesReady: true }, dsh: { installed: true, executablePath: 'C:/DSH.exe' }, registration: { state: 'none', serverName: 'dsh_subagent' }, runtime: { state: null }, canConnect: true, bridge: currentBridge };
-    if (url === '/api/dsh/connection/permissionStatus') return { available: true, permission: 'workspace-write', scope: 'bundled-only' };
-    if (url === '/api/dsh/connection/reviewerStatus') return { available: true, reviewer: { mode: 'human' } };
+    if (url === '/api/dsh/bridge/status') return currentBridge;
     if (url === '/api/dsh/bridge/check') { currentBridge = checkedBridge; return checkedBridge; }
     if (url === '/api/dsh/bridge/install') { currentBridge = installedBridge; return installedBridge; }
     if (url === '/api/dsh/bridge/rollback') { currentBridge = baseBridge; return { ...baseBridge, registrationSync: { synced: true } }; }
+    if (url === '/api/dsh/connection/status') return { bundled: { available: true, version: currentBridge.active.version, dependenciesReady: true }, dsh: { installed: true, executablePath: 'C:/DSH.exe' }, registration: { state: 'none', serverName: 'dsh_subagent' }, runtime: { state: null }, canConnect: true, bridge: currentBridge };
+    if (url === '/api/dsh/connection/permissionStatus') return { available: true, permission: 'workspace-write', scope: 'bundled-only' };
+    if (url === '/api/dsh/connection/reviewerStatus') return { available: true, reviewer: { mode: 'human' } };
     throw new Error('Unexpected API ' + url);
   };
-  const view = mountDshConnection(host, { api });
-  await view.activate();
-  const card = host.querySelector('.dsh-bridge-updates');
-  assert.ok(card, 'renders standalone bridge update card');
-  assert.match(card.textContent, /0\.8\.0-light\.9/);
-  assert.match(card.textContent, /k08255-lxm\/codecang-dsh-bridge/);
 
-  const checkBtn = [...card.querySelectorAll('button')].find(b => b.textContent === '检查桥更新');
+  const bridgeView = mountDshBridgeView(engineHost, { api, onChange: () => { changed++; } });
+  await bridgeView.activate();
+  assert.equal(engineHost.hidden, false);
+  assert.match(engineHost.textContent, /1\.0\.0/);
+  assert.match(engineHost.textContent, /k08255-lxm\/codecang-dsh-bridge/);
+
+  const checkBtn = [...engineHost.querySelectorAll('button')].find(b => b.textContent === '检查桥更新');
   checkBtn.click();
   await new Promise(r => setTimeout(r, 10));
-  const installBtn = [...host.querySelector('.dsh-bridge-updates').querySelectorAll('button')].find(b => b.textContent.includes('安装 0.8.0-light.10'));
+  const installBtn = [...engineHost.querySelectorAll('button')].find(b => b.textContent.includes('安装 1.0.1'));
   assert.ok(installBtn, 'shows install button after check finds update');
   installBtn.click();
   await new Promise(r => setTimeout(r, 10));
-  assert.ok(calls.some(([u, b]) => u === '/api/dsh/bridge/install' && b?.version === '0.8.0-light.10'));
-  const rollbackBtn = [...host.querySelector('.dsh-bridge-updates').querySelectorAll('button')].find(b => b.textContent === '回退到内置基线');
+  assert.ok(calls.some(([u, b]) => u === '/api/dsh/bridge/install' && b?.version === '1.0.1'));
+  assert.equal(changed, 1);
+
+  const rollbackBtn = [...engineHost.querySelectorAll('button')].find(b => b.textContent === '回退到内置基线');
   assert.ok(rollbackBtn, 'shows rollback button when standalone bridge is active');
   rollbackBtn.click();
   await new Promise(r => setTimeout(r, 10));
   assert.ok(calls.some(([u]) => u === '/api/dsh/bridge/rollback'));
+  assert.equal(changed, 2);
+
+  const dshView = mountDshConnection(dshHost, { api, onOpenEngineSettings: () => { jumpedToEngines++; } });
+  await dshView.activate();
+  assert.equal(dshHost.querySelector('.dsh-bridge-updates'), null, 'DSH settings page no longer duplicates the bridge update card');
+  const jumpBtn = [...dshHost.querySelectorAll('button')].find(b => b.textContent.includes('引擎'));
+  assert.ok(jumpBtn, 'DSH settings page provides a jump link to Settings -> Engines');
+  jumpBtn.click();
+  assert.equal(jumpedToEngines, 1);
 });

@@ -25,7 +25,7 @@ function setup(){
     renderContext:()=>calls.push(['context','render']),contextDetails:{close:noop},sessionUsage:{close:noop},sessionSpeed:{close:noop},sidebarController:{setRoute:value=>calls.push(['sidebar',value]),open:()=>calls.push(['sidebar','open']),closeForNavigation:noop},
     statsView:view('stats'),accountView:view('account'),accountLoginPanel:view('login'),providersView:view('providers'),pluginPanel:view('plugins'),skillsView:view('skills'),aboutView:view('about'),storageView:view('storage'),
     computerUsePanel:{show:noop,hide:noop},slashMenu:{close:()=>calls.push(['slash','close'])},
-    runtimePanel:null,wslRuntimePanel:view('wsl'),prReviewPanel:null,dshConnectionView:view('dsh'),dshConfigView:view('dsh-config'),lanView:view('lan'),
+    runtimePanel:null,wslRuntimePanel:view('wsl'),prReviewPanel:null,dshConnectionView:view('dsh'),dshConfigView:view('dsh-config'),dshBridgeView:view('dsh-bridge'),lanView:view('lan'),
     renderDshConnection:noop,workbench:{label:()=>'/project'},terminalControls:noop,syncDshLiveContext:noop,syncDelegationMonitor:noop,syncRuntimePanelActivity:noop,
     loadArchived:async()=>{},notice:noop,renderPluginPending:noop,refreshRemote:noop,remoteReset:noop};
   const names=Object.keys(dependencies);
@@ -79,4 +79,13 @@ test('Skills is available to paired LAN clients and deactivates on leaving setti
   assert.ok(h.calls.some(([view,action])=>view==='slash'&&action==='close'));
   h.route('chat');
   assert.ok(h.calls.some(([view,action])=>view==='skills'&&action==='deactivate'));
+});
+
+test('Engines settings activates the standalone DSH bridge updater locally and deactivates when leaving',()=>{
+  const h=setup();
+  h.route('settings',{section:'engines'});
+  assert.equal(h.state.settingsPage,'engines');
+  assert.ok(h.calls.some(([view,action])=>view==='dsh-bridge'&&action==='activate'));
+  h.route('chat');
+  assert.ok(h.calls.some(([view,action])=>view==='dsh-bridge'&&action==='deactivate'));
 });

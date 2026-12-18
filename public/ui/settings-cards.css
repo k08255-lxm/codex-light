@@ -122,6 +122,11 @@
 }
 .engine-active::before { content:""; width:5px; height:5px; border-radius:50%; background:currentColor; }
 #settings-engines > .settings-card { margin-top:var(--card-gap); }
+#dsh-bridge-panel .settings-card-head { flex-wrap:wrap; }
+#dsh-bridge-panel .dsh-bridge-title-wrap { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
+#dsh-bridge-panel > p { margin:10px 0 0; }
+#dsh-bridge-panel .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+#settings-dsh .dshconn-bridge-manage { margin-top:10px; }
 #node-runtime-panel .settings-card-head { flex-wrap:wrap; }
 #node-runtime-panel p { margin:10px 0 0; }
 #node-runtime-download { margin-top:12px; }

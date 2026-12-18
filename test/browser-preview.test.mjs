@@ -58,7 +58,7 @@ test('mountBrowserPreview routes previewAnnotation and previewScreenshot to comp
     postMessage(msg) { this.posted.push(msg); },
     addEventListener(type, fn) { listeners.set(type, fn); },
   };
-  const button = { attrs: {}, addEventListener() {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  const button = { attrs: {}, clickHandler: null, addEventListener(type, fn) { if (type === 'click') this.clickHandler = fn; }, setAttribute(k, v) { this.attrs[k] = v; } };
   const prompt = { value: '', maxLength: 100000, disabled: false, dispatchEvent() {}, focus() {} };
   const receivedAnnotations = [];
   const receivedScreenshots = [];
@@ -76,6 +76,14 @@ test('mountBrowserPreview routes previewAnnotation and previewScreenshot to comp
   });
 
   const emit = data => listeners.get('message')({ data });
+  button.clickHandler();
+  assert.deepEqual(host.posted.at(-1), { type: 'browserPreview', action: 'open' });
+  emit({ type: 'previewOpened' });
+  assert.equal(button.attrs['aria-pressed'], 'true');
+  button.clickHandler();
+  assert.deepEqual(host.posted.at(-1), { type: 'browserPreview', action: 'close' });
+  emit({ type: 'previewClosed' });
+  assert.equal(button.attrs['aria-pressed'], 'false');
   emit({
     type: 'previewAnnotation',
     submitMode: 'send',

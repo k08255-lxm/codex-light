@@ -2,6 +2,7 @@
 const anchors = [
   ['wsl-runtime-panel', 'WSL 运行环境', 'Linux 发行版'],
   ['runtime-panel', '运行环境', 'Codex CLI'],
+  ['dsh-bridge-panel', 'DSH 桥接组件', 'DSH 桥 独立更新 热更新 回退 DeepSeek Harness', '#dsh-bridge-check'],
   ['settings-engines', '电脑控制', 'Windows-MCP Computer Use 安装 启用', '#computer-use-title'],
   ['node-runtime-panel', 'Node.js 运行环境', 'NodeJS Node 环境 版本 检查更新 下载 安装', '#node-runtime-check'],
   ['title-settings-root', '对话标题', '摘要标题 自动命名 标题生成', '#title-settings-root > .section-title'],

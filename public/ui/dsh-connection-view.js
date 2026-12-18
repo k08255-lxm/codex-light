@@ -123,7 +123,7 @@ export function describeDefaultConnection(status) {
   return typeof info.message === 'string' && info.message.trim() ? info.message : '';
 }
 
-export function mountDshConnection(host, { api, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), followUps = 5, followUpMs = 2000, onChange = () => {}, onModelSaved = () => {}, runtimeTarget = () => 'native' }) {
+export function mountDshConnection(host, { api, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), followUps = 5, followUpMs = 2000, onChange = () => {}, onModelSaved = () => {}, onOpenEngineSettings = null, runtimeTarget = () => 'native' }) {
   const document = host.ownerDocument;
   let status = null, result = null, busy = false, connecting = false, generation = 0, pathDraft = '', message = { text: '', error: false };
   let savingModel = false, active = false, catalogGeneration = 0, catalogRefreshPending = false;
@@ -134,7 +134,6 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
   // The approval reviewer has its own state, request and feedback as well.
   let reviewer = { loading: false, attempted: false, available: false, value: { mode: 'human' }, error: '', feedback: '', feedbackError: false };
   let savingReviewer = false, reviewerGeneration = 0, reviewerControls = null;
-  let bridgeBusy = false, bridgeFeedback = { text: '', error: false };
   const root = el(document, 'section', 'dshcfg dshconn');
   host.replaceChildren(root);
 
@@ -734,6 +733,14 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     details.open=factsOpen;
     details.addEventListener('toggle',()=>{if(details.isConnected)factsOpen=details.open;});
     details.append(el(document,'summary','','连接详情'),facts());
+    if (onOpenEngineSettings && status?.bridge) {
+      const manageRow = el(document, 'div', 'dshconn-bridge-manage');
+      const jumpBtn = el(document, 'button', 'btn ghost small', '前往「引擎」管理 DSH 桥更新');
+      jumpBtn.type = 'button';
+      jumpBtn.addEventListener('click', () => onOpenEngineSettings());
+      manageRow.append(jumpBtn);
+      details.append(manageRow);
+    }
     box.append(details);
     connection.append(box);
     for(const limitation of status.limitations||[])connection.append(el(document,'p','runtime-blocked',String(limitation)));
@@ -741,147 +748,11 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     appendMessage(connection);
     return connection;
   }
-  function formatKb(bytes) {
-    if (!Number.isFinite(bytes) || bytes <= 0) return '';
-    return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(2)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  }
-  async function runBridgeAction(action, payload = {}, busyLabel = '正在处理 DSH 桥…') {
-    if (bridgeBusy || busy || connecting) return;
-    bridgeBusy = true;
-    bridgeFeedback = { text: busyLabel, error: false };
-    renderBridgeCard();
-    try {
-      const next = await api('/api/dsh/bridge/' + action, payload);
-      if (status) status.bridge = next;
-      if (action === 'check') {
-        bridgeFeedback = next.latest?.available
-          ? { text: `发现新版 DSH 桥 ${next.latest.version}（${formatKb(next.latest.downloadBytes)}）。`, error: false }
-          : next.latest && !next.latest.compatible
-            ? { text: next.latest.incompatibilityReason || '新版 DSH 桥要求更新码舱主程序。', error: true }
-            : { text: `当前 DSH 桥 ${next.active?.version || ''} 已是最新。`, error: false };
-      } else if (action === 'rollback') {
-        bridgeFeedback = {
-          text: `已回退到内置基线桥（${next.active?.version || ''}）。${next.registrationSync?.synced ? '已同步更新 Codex MCP 注册。' : ''}`,
-          error: false,
-        };
-        onChange();
-        void checkConnection(true);
-      } else {
-        bridgeFeedback = {
-          text: `已切换到独立 DSH 桥 ${next.active?.version || ''}。${next.registrationSync?.synced ? '已同步更新 Codex MCP 注册并排队刷新。' : '新会话将立即使用该版本。'}`,
-          error: false,
-        };
-        onChange();
-        void checkConnection(true);
-      }
-    } catch (error) {
-      bridgeFeedback = { text: error?.message || 'DSH 桥操作失败。', error: true };
-    } finally {
-      bridgeBusy = false;
-      renderBridgeCard();
-    }
-  }
-  function bridgeUpdateCard() {
-    const info = status?.bridge;
-    if (!info) return null;
-    const panel = el(document, 'section', 'settings-card dsh-bridge-updates');
-    const heading = el(document, 'h2', 'section-title card-title');
-    heading.append(icon(document, 'download'), document.createTextNode('DSH 桥接组件（独立更新）'));
-    panel.append(heading);
-    panel.append(el(document, 'p', 'fine', 'DSH 桥可独立于码舱主程序更新，以便第一时间适配新版 DeepSeek Harness；异常时会自动或手动回退到内置基线。'));
-    const list = el(document, 'dl', 'kv dshcfg-effective');
-    const addRow = (k, v) => list.append(el(document, 'dt', '', k), el(document, 'dd', '', v));
-    const sourceLabel = info.active?.source === 'standalone'
-      ? `独立组件更新（基线 ${info.baseline?.version || '未知'}）`
-      : '内置基线';
-    addRow('当前桥版本', `${info.active?.version || '未知'} · ${sourceLabel}`);
-    if (info.active?.dshRuntime) addRow('适配的 DSH 版本', info.active.dshRuntime);
-    addRow('契约版本', `v${info.active?.contractVersion ?? info.supportedContractVersion ?? 1}`);
-    if (info.repo) {
-      const dd = el(document, 'dd');
-      const link = el(document, 'a', '', info.repo);
-      link.href = info.releasesUrl || `https://github.com/${info.repo}/releases`;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      dd.append(link);
-      list.append(el(document, 'dt', '', '独立更新源'), dd);
-    }
-    panel.append(list);
-    if (info.fallbackReason) {
-      panel.append(el(document, 'p', 'inline-error', `独立桥校验异常，已自动回退到内置基线：${info.fallbackReason}`));
-    }
-    if (info.latest?.available) {
-      panel.append(el(document, 'p', 'fine', `可更新到 ${info.latest.version}（${formatKb(info.latest.downloadBytes)}）${info.latest.dshRuntime ? ' · 适配 DSH ' + info.latest.dshRuntime : ''}`));
-    } else if (info.latest && !info.latest.compatible) {
-      panel.append(el(document, 'p', 'inline-error', info.latest.incompatibilityReason || `最新桥 ${info.latest.version} 与当前码舱不兼容。`));
-    }
-    const bar = el(document, 'div', 'actions');
-    const checkBtn = el(document, 'button', 'btn small', bridgeBusy ? '处理中…' : '检查桥更新');
-    checkBtn.type = 'button';
-    checkBtn.disabled = bridgeBusy || busy || connecting;
-    checkBtn.addEventListener('click', () => { void runBridgeAction('check', {}, '正在检查独立 DSH 桥更新…'); });
-    bar.append(checkBtn);
-    if (info.latest?.available) {
-      const installBtn = el(document, 'button', 'btn primary small', `安装 ${info.latest.version}`);
-      installBtn.type = 'button';
-      installBtn.disabled = bridgeBusy || busy || connecting;
-      installBtn.addEventListener('click', () => { void runBridgeAction('install', { version: info.latest.version }, `正在下载并校验 ${info.latest.version}…`); });
-      bar.append(installBtn);
-    }
-    const fileInput = el(document, 'input');
-    fileInput.type = 'file';
-    fileInput.accept = '.tar.gz,.tgz,application/gzip';
-    fileInput.hidden = true;
-    const importBtn = el(document, 'button', 'btn ghost small', '导入本地桥包');
-    importBtn.type = 'button';
-    importBtn.disabled = bridgeBusy || busy || connecting;
-    importBtn.addEventListener('click', () => fileInput.click());
-    fileInput.addEventListener('change', async () => {
-      const file = fileInput.files?.[0];
-      fileInput.value = '';
-      if (!file) return;
-      try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        let binary = '';
-        for (let i = 0; i < bytes.length; i += 0x8000) {
-          binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-        }
-        await runBridgeAction('installLocal', { archiveBase64: btoa(binary) }, `正在校验并安装 ${file.name}…`);
-      } catch (err) {
-        bridgeFeedback = { text: err?.message || '读取本地桥包失败。', error: true };
-        renderBridgeCard();
-      }
-    });
-    bar.append(importBtn);
-    if (info.canRollback) {
-      const rollbackBtn = el(document, 'button', 'btn ghost small', '回退到内置基线');
-      rollbackBtn.type = 'button';
-      rollbackBtn.disabled = bridgeBusy || busy || connecting;
-      rollbackBtn.addEventListener('click', () => { void runBridgeAction('rollback', {}, '正在回退到内置基线桥…'); });
-      bar.append(rollbackBtn);
-    }
-    panel.append(bar, fileInput);
-    if (bridgeFeedback.text) {
-      const msg = el(document, 'p', bridgeFeedback.error ? 'inline-error' : 'fine', bridgeFeedback.text);
-      msg.setAttribute('role', 'status');
-      panel.append(msg);
-    }
-    return panel;
-  }
-  function renderBridgeCard() {
-    const existing = root.querySelector('.dsh-bridge-updates');
-    const next = bridgeUpdateCard();
-    if (existing && next) existing.replaceWith(next);
-    else if (next) root.append(next);
-    else if (existing) existing.remove();
-  }
   function render() {
     root.replaceChildren(connectionCard());
     if (status?.modelDefaults || status?.modelStatusAvailable) root.append(modelSettings());
     // No environment is chosen yet, so there is nothing this setting could apply to.
     if (!status?.selectionRequired && (status || permission.loading || permission.available || reviewer.loading || reviewer.attempted)) { root.append(permissionSettings()); root.append(reviewerSettings()); }
-    const bridgeCard = bridgeUpdateCard();
-    if (bridgeCard) root.append(bridgeCard);
   }
   function renderConnection() { root.firstElementChild.replaceWith(connectionCard()); }
   function appendMessage(connection) { if (!message.text) return; const p = el(document, 'p', message.error ? 'inline-error' : 'fine', message.text); p.setAttribute('role', 'status'); connection.append(p); }

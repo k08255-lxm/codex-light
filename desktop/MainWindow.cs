@@ -10,25 +10,104 @@ internal sealed class MainWindow : CaptionWindow {
  WebView2 view=new(){Dock=DockStyle.Fill};
  BrowserPreview? browserPreview;
  Splitter? previewSplitter;
+ System.Windows.Forms.Timer? previewAnimTimer;
+ int preferredPreviewWidth,previewAnimFrom,previewAnimTo,previewAnimDurationMs;
+ long previewAnimStartTick;
+ bool previewAnimClosing;
  bool currentLightTheme;string currentVisualStyle="codex";
+ void StopPreviewAnimation(){
+  if(previewAnimTimer!=null){previewAnimTimer.Stop();previewAnimTimer.Dispose();previewAnimTimer=null;}
+  previewAnimClosing=false;
+ }
  void DisposePreview(){
+  StopPreviewAnimation();
   if(previewSplitter!=null){Controls.Remove(previewSplitter);previewSplitter.Dispose();previewSplitter=null;}
   if(browserPreview!=null){Controls.Remove(browserPreview);browserPreview.Dispose();browserPreview=null;}
  }
+ int TargetPreviewWidth(){
+  int minW=LogicalToDeviceUnits(340);
+  int maxW=Math.Max(minW,ClientSize.Width-LogicalToDeviceUnits(420));
+  int desired=preferredPreviewWidth>0?preferredPreviewWidth:Math.Min(ClientSize.Width/2,LogicalToDeviceUnits(700));
+  return Math.Clamp(desired,minW,maxW);
+ }
+ void AnimatePreview(int targetWidth,bool closingPreview){
+  if(browserPreview==null||browserPreview.IsDisposed)return;
+  StopPreviewAnimation();
+  previewAnimClosing=closingPreview;
+  if(!SystemInformation.UIEffectsEnabled){
+   if(closingPreview){DisposePreview();return;}
+   browserPreview.MinimumSize=new Size(LogicalToDeviceUnits(340),0);
+   browserPreview.Width=targetWidth;
+   if(previewSplitter!=null)previewSplitter.Visible=true;
+   return;
+  }
+  previewAnimFrom=browserPreview.Width;
+  previewAnimTo=targetWidth;
+  previewAnimDurationMs=closingPreview?175:220;
+  previewAnimStartTick=Stopwatch.GetTimestamp();
+  browserPreview.MinimumSize=Size.Empty;
+  if(previewSplitter!=null)previewSplitter.Visible=!closingPreview;
+  previewAnimTimer=new System.Windows.Forms.Timer{Interval=14};
+  previewAnimTimer.Tick+=(_,_)=>{
+   if(IsDisposed||closing||browserPreview==null||browserPreview.IsDisposed){StopPreviewAnimation();return;}
+   double elapsedMs=(Stopwatch.GetTimestamp()-previewAnimStartTick)*1000.0/Stopwatch.Frequency;
+   double t=Math.Clamp(elapsedMs/previewAnimDurationMs,0.0,1.0);
+   double eased=previewAnimClosing
+    ?(t<0.5?4*t*t*t:1-Math.Pow(-2*t+2,3)/2)
+    :(1-Math.Pow(1-t,3));
+   int nextWidth=(int)Math.Round(previewAnimFrom+(previewAnimTo-previewAnimFrom)*eased);
+   if(t>=1.0){
+    bool wasClosing=previewAnimClosing;
+    StopPreviewAnimation();
+    if(wasClosing){DisposePreview();return;}
+    browserPreview.Width=Math.Max(LogicalToDeviceUnits(340),previewAnimTo);
+    browserPreview.MinimumSize=new Size(LogicalToDeviceUnits(340),0);
+    return;
+   }
+   int clamped=Math.Max(previewAnimClosing?0:1,nextWidth);
+   if(browserPreview.Width!=clamped)browserPreview.Width=clamped;
+  };
+  previewAnimTimer.Start();
+ }
+ void RequestClosePreview(){
+  if(browserPreview==null||browserPreview.IsDisposed||previewAnimClosing)return;
+  if(!closing&&!failed&&origin!=null&&view?.CoreWebView2!=null&&LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))
+   view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{type="previewClosed"}));
+  if(browserPreview.Width>=LogicalToDeviceUnits(340))preferredPreviewWidth=browserPreview.Width;
+  AnimatePreview(0,true);
+ }
  void Preview(string json){
   if(origin==null||closing||failed)return;
+  string? action=null;
+  try{
+   using var doc=JsonDocument.Parse(json);
+   if(doc.RootElement.ValueKind==JsonValueKind.Object&&doc.RootElement.TryGetProperty("action",out var act)&&act.ValueKind==JsonValueKind.String)
+    action=act.GetString();
+  }catch(JsonException){return;}
+  if(action=="close"){RequestClosePreview();return;}
+  if(action=="toggle"&&browserPreview!=null&&!browserPreview.IsDisposed&&!previewAnimClosing){RequestClosePreview();return;}
+  int targetWidth=TargetPreviewWidth();
+  bool newlyCreated=false;
   if(browserPreview==null||browserPreview.IsDisposed){
    DisposePreview();
+   newlyCreated=true;
+   int initialWidth=SystemInformation.UIEffectsEnabled?1:targetWidth;
    browserPreview=new BrowserPreview(view.CoreWebView2.Environment,origin,message=>{
     if(!closing&&!failed&&LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))
      view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message));
-   },QueueExternal,currentLightTheme,currentVisualStyle) {Dock=DockStyle.Right,Width=Math.Min(ClientSize.Width/2,LogicalToDeviceUnits(700)),MinimumSize=new Size(LogicalToDeviceUnits(340),0)};
+   },QueueExternal,RequestClosePreview,currentLightTheme,currentVisualStyle) {Dock=DockStyle.Right,Width=initialWidth,MinimumSize=SystemInformation.UIEffectsEnabled?Size.Empty:new Size(LogicalToDeviceUnits(340),0)};
    browserPreview.Disposed+=(_,_)=>{if(!IsDisposed&&previewSplitter!=null){Controls.Remove(previewSplitter);previewSplitter.Dispose();previewSplitter=null;}};
-   previewSplitter=new Splitter{Dock=DockStyle.Right,Width=LogicalToDeviceUnits(4),MinExtra=LogicalToDeviceUnits(420),MinSize=LogicalToDeviceUnits(340),BackColor=currentLightTheme?Color.FromArgb(224,228,235):Color.FromArgb(46,49,56)};
+   previewSplitter=new Splitter{Dock=DockStyle.Right,Width=LogicalToDeviceUnits(3),MinExtra=LogicalToDeviceUnits(420),MinSize=LogicalToDeviceUnits(340),BackColor=currentLightTheme?Color.FromArgb(224,228,235):Color.FromArgb(46,49,56)};
+   previewSplitter.SplitterMoved+=(_,_)=>{if(browserPreview!=null&&!browserPreview.IsDisposed&&!previewAnimClosing&&(previewAnimTimer==null||!previewAnimTimer.Enabled))preferredPreviewWidth=browserPreview.Width;};
    Controls.Add(previewSplitter);
    Controls.Add(browserPreview);
    browserPreview.SendToBack();
    view.BringToFront();
+  }
+  if(newlyCreated||previewAnimClosing){
+   if(LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))
+    view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{type="previewOpened"}));
+   AnimatePreview(targetWidth,false);
   }
   browserPreview.Receive(json);
  }
@@ -569,7 +648,7 @@ internal sealed class MainWindow : CaptionWindow {
   if(backend!=null){try{if(!backend.HasExited)backend.Kill(true);}catch{}backend.Dispose();backend=null;}
  }
  protected override void Dispose(bool disposing){
-  if(disposing){companion?.Dispose();taskbarBadge?.Dispose();}
+  if(disposing){StopPreviewAnimation();companion?.Dispose();taskbarBadge?.Dispose();}
   if(disposing&&!resourcesDisposed){resourcesDisposed=true;placement?.Save();placement?.Dispose();closing=true;hostMessages.Cancel();ReleaseBackend();questionNotifications?.Dispose();questionNotifications=null;DisposeTray();hostMessages.Dispose();hostWrites.Dispose();}
   base.Dispose(disposing);
  }

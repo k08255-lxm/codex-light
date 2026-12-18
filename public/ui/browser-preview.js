@@ -89,8 +89,8 @@ export function formatBrowserAnnotation(annotation) {
 
 export function mountBrowserPreview({ button, host, state, api, confirm, notice, prompt, onAnnotation, onScreenshot }) {
   const pending = new Map();
-  let sharedThread = null, sharedOrigin = null;
-  button.addEventListener('click', () => host?.postMessage({ type: 'browserPreview', action: 'open' }));
+  let sharedThread = null, sharedOrigin = null, previewOpen = false;
+  button.addEventListener('click', () => host?.postMessage({ type: 'browserPreview', action: previewOpen ? 'close' : 'open' }));
 
   function revoke() {
     sharedThread = null; sharedOrigin = null;
@@ -147,8 +147,8 @@ export function mountBrowserPreview({ button, host, state, api, confirm, notice,
 
   host?.addEventListener('message', ({ data }) => {
     if (!state.desktop || state.lan) return;
-    if (data?.type === 'previewClosed') { button.setAttribute('aria-pressed', 'false'); revoke(); }
-    if (data?.type === 'previewOpened') button.setAttribute('aria-pressed', 'true');
+    if (data?.type === 'previewClosed') { previewOpen = false; button.setAttribute('aria-pressed', 'false'); revoke(); }
+    if (data?.type === 'previewOpened') { previewOpen = true; button.setAttribute('aria-pressed', 'true'); }
     if (data?.type === 'previewResult' && pending.has(data.id)) {
       if (data.error) { sharedThread = null; sharedOrigin = null; void finish(data.id, null, data.error); return; }
       if (!sharedOrigin) sharedOrigin = data.origin;

@@ -49,6 +49,7 @@ import { createPreferences } from './ui/preferences-view.js';
 import { mountTitleSettings } from './ui/title-settings.js';
 import { mountDshConfig } from './ui/dsh-config-view.js';
 import { mountDshConnection } from './ui/dsh-connection-view.js';
+import { mountDshBridgeView } from './ui/dsh-bridge-view.js';
 import { mountLanAccess } from './ui/lan-view.js';
 import { watchKeyboard } from './ui/viewport.js';
 import { mountPluginsPanel } from './plugins.js';
@@ -908,7 +909,8 @@ $('dismiss-dsh-model').addEventListener('click', async () => {
   try { await api('/api/dsh/connection/modelReminder', {dismiss:true}); dshModelReminder.hidden = true; }
   catch (error) { notice(error.message,true); }
 });
-const dshConnectionView = mountDshConnection($('dsh-connection-root'), { api, runtimeTarget:()=>state.runtimeTarget, onChange: () => { refreshDsh(); void loadDshModels({force:true}); }, onModelSaved:() => { dshModelReminder.hidden = true; void loadDshModels({force:true}); } });
+const dshConnectionView = mountDshConnection($('dsh-connection-root'), { api, runtimeTarget:()=>state.runtimeTarget, onChange: () => { refreshDsh(); void loadDshModels({force:true}); }, onModelSaved:() => { dshModelReminder.hidden = true; void loadDshModels({force:true}); }, onOpenEngineSettings: () => openSettings('engines') });
+const dshBridgeView = mountDshBridgeView($('dsh-bridge-panel'), { api, onChange: () => { refreshDsh(); void loadDshModels({force:true}); } });
 function resetUsage(){statsView.reset();accountView.reset();if(currentRoute==='usage')statsView.activate();if(currentRoute==='account')accountView.activate();}
 function resetAccountScopedViews(reason='账户已改变'){
   engineHistory.clear();projectViews.clear();
@@ -1088,7 +1090,7 @@ function route(name, { section, back = false } = {}) {
   // Deactivate pages being left so their polling/reads stop.
   if (previous === 'usage' && name !== 'usage') statsView.deactivate();
   if (previous === 'account' && name !== 'account') { accountView.deactivate(); accountLoginPanel.deactivate(); }
-  if (previous === 'settings' && name !== 'settings') { dshConnectionView.deactivate(); dshConfigView.deactivate(); providersView.deactivate(); pluginPanel.deactivate(); computerUsePanel.hide(); skillsView.deactivate(); aboutView.deactivate(); lanView.deactivate(); runtimePanel?.setActive?.(false); wslRuntimePanel.setActive(false); }
+  if (previous === 'settings' && name !== 'settings') { dshConnectionView.deactivate(); dshConfigView.deactivate(); dshBridgeView.deactivate(); providersView.deactivate(); pluginPanel.deactivate(); computerUsePanel.hide(); skillsView.deactivate(); aboutView.deactivate(); lanView.deactivate(); runtimePanel?.setActive?.(false); wslRuntimePanel.setActive(false); }
   if (previous === 'chat' && name !== 'chat') slashMenu.close();
   if (name === 'usage') statsView.activate();
   if (name === 'account') { accountView.activate(); accountLoginPanel.activate(); }
@@ -2273,36 +2275,61 @@ function renderReasoning() {
     sessionControls.render();
     $('reasoning-label').title=view.source==='override'?'显式发送所选 DSH 思考强度':view.source==='config'?'DSH 配置默认思考强度':'跟随 DSH 默认思考设置';
     effortSlider.render(JSON.stringify(['dsh',state.thread?.id,active.id]),view,$('effort').disabled,view.effective?effortAccessibleLabel(view.effective):'默认思考强度');
-    const entries=[{model:'',displayName:defaultLabel,providerName:''},...dshCatalog.models];
-    if($('model').value&&!entries.some(e=>e.model===$('model').value)){
-      const p=parseDshModelKey($('model').value);
-      entries.push({model:$('model').value,displayName:p.model||$('model').value,providerName:p.provider});
+    const selectedValue=$('model').value;
+    const groups=new Map();
+    const labelCounts=new Map();
+    for(const entry of dshCatalog.models){
+      let group=groups.get(entry.provider);
+      if(!group){
+        const label=entry.providerName||entry.provider;
+        group={provider:entry.provider,label,entries:[]};
+        groups.set(entry.provider,group);
+        labelCounts.set(label,(labelCounts.get(label)||0)+1);
+      }
+      group.entries.push(entry);
     }
-    const menuState=JSON.stringify(['dsh',entries.map(e=>[e.model,e.displayName,e.providerName]),$('model').value,dshCatalog.loading,dshCatalog.error]);
+    const extraSelected=selectedValue&&!dshCatalog.models.some(e=>e.model===selectedValue)
+      ?(()=>{const p=parseDshModelKey(selectedValue);return {model:selectedValue,rawModel:p.model||selectedValue,displayName:p.model||selectedValue,provider:p.provider,providerName:p.provider||'目录外'};})()
+      :null;
+    const menuState=JSON.stringify(['dsh-grouped',defaultLabel,dshCatalog.models.map(e=>[e.model,e.displayName,e.provider,e.providerName]),selectedValue,dshCatalog.loading,dshCatalog.error,state.lan]);
     if(renderedModelOptions===menuState)return;
     renderedModelOptions=menuState;
     const options=document.createDocumentFragment();
-    for(const entry of entries){
+    const appendOption=(entry,title)=>{
       const button=el('button','model-option');button.type='button';
-      button.setAttribute('aria-pressed',String(entry.model===$('model').value));
-      button.title=entry.model?`${entry.displayName} · ${entry.providerName}`:'使用 DSH 设置中的默认模型';
-      const copy=el('span','model-option-copy');
-      copy.append(el('span','',entry.displayName));
-      if(entry.providerName)copy.append(el('small','model-option-provider',entry.providerName));
-      button.append(copy,entry.model===$('model').value?icon(document,'check',{size:15}):el('span'));
+      const activeOption=entry.model===selectedValue;
+      button.setAttribute('aria-pressed',String(activeOption));
+      button.title=title;
+      button.append(el('span','',entry.displayName),activeOption?icon(document,'check',{size:15}):el('span'));
       button.addEventListener('click',()=>{chooseModel(entry.model);showReasoningPane();$('reasoning-range').disabled?$('model-list-open').focus():$('reasoning-range').focus();});
       options.append(button);
+    };
+    appendOption({model:'',displayName:defaultLabel},'使用 DSH 设置中的默认模型');
+    for(const [provider,group] of groups){
+      const heading=labelCounts.get(group.label)>1?`${group.label}（${provider}）`:group.label;
+      const groupLabel=el('div','model-group-label',heading);
+      groupLabel.title=heading;
+      options.append(groupLabel);
+      for(const entry of group.entries){
+        const tip=entry.rawModel&&entry.rawModel!==entry.displayName?`${entry.displayName} (${entry.rawModel}) · ${heading}`:`${entry.displayName} · ${heading}`;
+        appendOption(entry,tip);
+      }
+    }
+    if(extraSelected){
+      options.append(el('div','model-group-label','当前对话'));
+      appendOption(extraSelected,`${extraSelected.displayName} · ${extraSelected.providerName}`);
     }
     if(dshCatalog.loading)options.append(el('p','model-option-note','正在读取 DSH 模型列表…'));
-    else{
+    else if(dshCatalog.error||!state.lan){
+      options.append(el('div','model-option-divider'));
       if(dshCatalog.error){
-        const retry=el('button','model-option');retry.type='button';retry.append(el('span','','重新读取 DSH 模型'));
+        const retry=el('button','model-option model-option-action');retry.type='button';retry.append(el('span','','重新读取 DSH 模型'));
         retry.title=boundedText(dshCatalog.error,300);
         retry.addEventListener('click',()=>{void loadDshModels({force:true});});
         options.append(retry);
       }
       if(!state.lan){
-        const manage=el('button','model-option');manage.type='button';manage.append(el('span','','管理 DSH 供应商与模型…'));
+        const manage=el('button','model-option model-option-action');manage.type='button';manage.append(el('span','','管理 DSH 供应商与模型…'));
         manage.addEventListener('click',()=>{closeReasoning(false);openSettings('providers');});
         options.append(manage);
       }
@@ -2847,7 +2874,7 @@ function selectSettingsSection(section = 'general') {
   if (page === 'archived') loadArchived().catch(e => notice(e.message, true));
   if (page === 'skills') ready = skillsView.activate(); else skillsView.deactivate();
   if(page==='plugins')pluginPanel.activate();else pluginPanel.deactivate();renderPluginPending();
-  if(page==='engines')computerUsePanel.show();else computerUsePanel.hide();
+  if(page==='engines'){computerUsePanel.show();if(!state.lan)void dshBridgeView.activate();else dshBridgeView.deactivate();}else{computerUsePanel.hide();dshBridgeView.deactivate();}
   if(page==='configuration')configPanel.activate();
   if(page==='remote'&&!state.lan)lanView.activate();else lanView.deactivate();
   if(page==='about')ready=aboutView.activate();else aboutView.deactivate();
