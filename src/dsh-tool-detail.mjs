@@ -1,5 +1,5 @@
 import {dshEventPagePayload,dshResultError} from '../public/dsh.js';
-import {projectTodoPlan} from '../components/dsh-bridge/src/todo-plan.mjs';
+import {projectTodoPlan} from './dsh-host/todo-plan.mjs';
 
 // Read one recorded event. Keep full MCP envelopes and runtime metadata off the web API.
 export async function readDshEventData(read,id,type,{maxPages=8,listed=false}={}){

@@ -22,13 +22,13 @@ function providerAvatar(doc, profile) {
   return mark;
 }
 
-export function mountProvidersView(root, { api, paired, onBalance=()=>{} }) {
+export function mountProvidersView(root, { api, paired, onBalance=()=>{}, onDshChanged=()=>{} }) {
   const doc = root.ownerDocument;
   const $ = id => root.querySelector('#' + id);
   $('provider-paired').hidden = !paired;
   $('providers-local').hidden = paired;
   // Codex / DSH 分页由 DSH 模块持有；配对（手机）模式下它不提供任何控件。
-  const dshProviders = mountDshProviders(root, { api, paired });
+  const dshProviders = mountDshProviders(root, { api, paired, onChange: onDshChanged });
   if (paired) return { activate() {}, deactivate() {}, updateLogin() {}, refresh() {} };
 
   const editor = $('provider-editor'), form = $('provider-form'), fields = form.elements;

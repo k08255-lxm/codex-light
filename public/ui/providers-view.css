@@ -92,6 +92,7 @@
 #provider-model-down svg { transform: rotate(180deg); }
 .provider-feedback:is(.error, [role="alert"]) { color: var(--error); }
 .provider-menu-summary { font-size:.8125rem; color:var(--secondary); }
+.provider-menu-summary:empty { display:none; }
 #provider-editor[open] { display:flex;flex-direction:column;overflow:hidden; }
 #provider-editor.provider-api-editor { width:min(570px,calc(100vw - 24px)); }
 #provider-form { display:flex; flex-direction:column; min-height:0; }

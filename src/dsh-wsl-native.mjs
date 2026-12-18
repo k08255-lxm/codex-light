@@ -16,9 +16,10 @@ exec "$n" "$@"`;
 export class WslNativeDshBridge {
  constructor({runtime,candidate,componentRoot=fileURLToPath(new URL('../components/dsh-bridge/',import.meta.url)),bundle,queueDescriptor}={}) {
   validateWslSelection({distribution:candidate?.distribution,user:candidate?.user});if(!runtime||!candidate?.user||!linuxPath(candidate.home))throw fail('Select a validated WSL user first');
-  Object.assign(this,{runtime,candidate,root:componentRoot,bundle:bundle||new BundledDshBridge({componentRoot})});this.lastProbe=null;this.queueDescriptor=queueDescriptor;
+  Object.assign(this,{runtime,candidate,_componentRoot:componentRoot,bundle:bundle||new BundledDshBridge({componentRoot})});this.lastProbe=null;this.queueDescriptor=queueDescriptor;
  }
- capabilities(){return {mode:'native-wsl',transport:'stdio',sharedWorkspace:true,requires:'DSH CLI 0.2.2 or 0.2.3-alpha.1/2 and a matching Linux Node with node:sqlite in the selected distribution',providerScope:'Linux user only; Windows provider credentials are never imported',verifiedOnWsl:false,completionMode:this.queueDescriptor?'gui-queue':'dsh_wait',automaticWakeup:!!this.queueDescriptor};}
+ get root(){return this.bundle?.root||this._componentRoot;}
+ capabilities(){return {mode:'native-wsl',transport:'stdio',sharedWorkspace:true,requires:'DSH CLI 0.2.2 / 0.2.3 / 0.3.0-rc and a matching Linux Node with node:sqlite in the selected distribution',providerScope:'Linux user only; Windows provider credentials are never imported',verifiedOnWsl:false,completionMode:this.queueDescriptor?'gui-queue':'dsh_wait',automaticWakeup:!!this.queueDescriptor};}
  bundled(){return this.bundle.bundled();}
  async modelStatus(){return (await this.invoke('model-status')).settings;}
  async permissionStatus(){return (await this.invoke('permission-status')).settings.permission;}

@@ -4,8 +4,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {DatabaseSync} from 'node:sqlite';
 import {smallFile} from './dsh-default-migration.mjs';
-import {privateDirectory} from '../components/dsh-bridge/src/platform.mjs';
-import {control} from '../components/dsh-bridge/src/ipc.mjs';
+import {privateDirectory} from './dsh-host/platform.mjs';
+import {control} from './dsh-host/ipc.mjs';
 
 const fail=code=>{throw Object.assign(new Error(code),{code});};
 const sha=data=>createHash('sha256').update(data).digest('hex');

@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
-import {createRequire} from 'node:module';
 import {isDeepStrictEqual} from 'node:util';
-
-const requireBridge = createRequire(new URL('../components/dsh-bridge/package.json', import.meta.url));
+import {defaultApiKeyEnv, readDshSecrets, resolveDshApiKey, writeDshSecret} from './dsh-provider-secrets.mjs';
+import {discoverDshModels, queryDshProviderBalance, testDshProviderConnection} from './dsh-provider-catalog.mjs';
+import {readModelDefaults, saveModelDefaults} from './dsh-host/model-defaults.mjs';
+import {loadYaml} from './dsh-host/yaml.mjs';
 const maximumBytes = 512 * 1024;
 const adapter = '@deepseek-ai/dsh-llm-pi-ai';
 const knownApis = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'];
@@ -41,14 +42,43 @@ function capabilities(model,editing=false) {
   return result;
 }
 export function validateProviderRequest(action,input) {
-  const allowed=action==='list'?['targetId']:action==='remove'?['targetId','expectedRevision','id']:
-    action==='save'?['targetId','expectedRevision','id','displayName','api','baseURL','apiKeyEnv','models']:null;
+  const allowedByAction = {
+    list: ['targetId'],
+    remove: ['targetId','expectedRevision','id'],
+    save: ['targetId','expectedRevision','id','displayName','api','baseURL','apiKeyEnv','apiKey','clearApiKey','models'],
+    models: ['targetId','id','api','baseURL','apiKey','apiKeyEnv'],
+    test: ['targetId','id','api','baseURL','apiKey','apiKeyEnv','mode','model'],
+    balance: ['targetId','id'],
+    activate: ['targetId','id','model'],
+    export: ['targetId','confirmed'],
+    import: ['targetId','expectedRevision','data'],
+  };
+  const allowed = allowedByAction[action];
   if (!allowed) throw invalid();
   fields(input,allowed);
   if (input.targetId!==undefined && !clean(input.targetId,160)) throw invalid();
-  if (action==='list') return;
+  if (['list','models','test','balance','activate','export'].includes(action)) {
+    if (action==='balance' && !validId(input.id)) throw invalid();
+    if (action==='activate' && (!validId(input.id) || (input.model!==undefined && !clean(input.model,256)))) throw invalid();
+    if (action==='export' && input.confirmed!==true) throw problem('CONFIRMATION_REQUIRED','导出 DSH 供应商备份需要明确确认',400);
+    if (action==='models' || action==='test') {
+      if (input.id!==undefined && !validId(input.id)) throw invalid();
+      if (input.api!==undefined && !knownApis.includes(input.api)) throw invalid();
+      if (input.baseURL!==undefined && input.baseURL!=='' && !validURL(input.baseURL)) throw invalid();
+      if (input.apiKey!==undefined && !clean(input.apiKey,4096)) throw invalid();
+      if (input.apiKeyEnv!==undefined && input.apiKeyEnv!=='' && (typeof input.apiKeyEnv!=='string' || !/^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(input.apiKeyEnv))) throw invalid();
+      if (action==='test' && (!['models','response'].includes(input.mode) || (input.model!==undefined && !clean(input.model,256)))) throw invalid();
+    }
+    return;
+  }
+  if (action==='import') {
+    if (!input.targetId || typeof input.expectedRevision!=='string' || !/^[a-f0-9]{64}$/.test(input.expectedRevision) || !plain(input.data)) throw invalid();
+    return;
+  }
   if (!input.targetId || !validId(input.id) || typeof input.expectedRevision!=='string' || !/^[a-f0-9]{64}$/.test(input.expectedRevision)) throw invalid();
   if (action==='save') {
+    if (input.apiKey!==undefined && !clean(input.apiKey,4096)) throw invalid();
+    if (input.clearApiKey!==undefined && typeof input.clearApiKey!=='boolean') throw invalid();
     if (!Array.isArray(input.models)) throw invalid();
     for (const model of input.models) fields(model,['id','name',...modelFields]);
     visible(input,input.id,true);
@@ -110,8 +140,8 @@ function sourceRevision(file,bytes) {
   return hash(path.resolve(file)+'\0'+(bytes===null?'missing':hash(bytes)));
 }
 function documentView(bytes) {
-  let yaml;
-  try { yaml=requireBridge('yaml'); } catch { throw problem('DSH_PARSER_UNAVAILABLE','DSH 桥缺少 YAML 解析器',503); }
+  const yaml = loadYaml();
+  if (!yaml) throw problem('DSH_PARSER_UNAVAILABLE','DSH 桥缺少 YAML 解析器',503);
   let doc, text;
   try {
     text=bytes===null?'[]\n':new TextDecoder('utf-8',{fatal:true}).decode(bytes);
@@ -328,8 +358,51 @@ function editFile(file, revision, action, id, mutate) {
 }
 
 export class DshSharedProviders {
-  constructor({sources, supportedApis, defaultProvider, desktopHome=sources?.home, scope='host', standalone=false, builtinOnly=false, unknownSource=false, demo=false}={}) {
-    Object.assign(this,{sources,supportedApis,defaultProvider,desktopHome,scope,standalone,builtinOnly,unknownSource,demo});
+  constructor({sources, supportedApis, defaultProvider, desktopHome=sources?.home, configDir=sources?.configDir, readCatalog, fetcher=fetch, scope='host', standalone=false, builtinOnly=false, unknownSource=false, demo=false}={}) {
+    Object.assign(this,{sources,supportedApis,defaultProvider,desktopHome,configDir,readCatalog,fetcher,scope,standalone,builtinOnly,unknownSource,demo});
+  }
+  decorateProviders(providers) {
+    return providers.map(row => {
+      const resolved = row.apiKeyEnv ? resolveDshApiKey(this.configDir, row.apiKeyEnv) : { apiKey: '', source: null };
+      return { ...row, hasApiKey: Boolean(resolved.apiKey), apiKeySource: resolved.source };
+    });
+  }
+  activeSelection() {
+    try {
+      const defaults = this.configDir ? readModelDefaults(this.configDir) : null;
+      return {
+        activeProviderId: defaults?.selection?.provider ?? null,
+        activeModelId: defaults?.selection?.model ?? null,
+      };
+    } catch {
+      return { activeProviderId: null, activeModelId: null };
+    }
+  }
+  resolveConnection(target, input) {
+    let savedRow = null;
+    if (input.id && target?.path) {
+      try {
+        const parsed = documentView(readBytes(target.path));
+        savedRow = parsed.profiles.get(input.id)?.public ?? null;
+      } catch {}
+    } else if (input.id && !target?.path) {
+      try {
+        const snapshot = this.builtinOnly ? { providers: {} } : this.sources.snapshot(this.sources.settings(), { persist: false });
+        if (snapshot.providers?.[input.id]) savedRow = visible(snapshot.providers[input.id], input.id);
+      } catch {}
+    }
+    const api = input.api || savedRow?.api || 'openai-completions';
+    const baseURL = input.baseURL || savedRow?.baseURL || '';
+    const envName = input.apiKeyEnv || savedRow?.apiKeyEnv || '';
+    let apiKey = typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : '';
+    if (!apiKey && envName) {
+      // If editing an existing provider and the user changed baseURL without providing a new key, do not send the old secret to a new host.
+      if (savedRow?.baseURL && baseURL && savedRow.baseURL.replace(/\/+$/, '') !== baseURL.replace(/\/+$/, '')) {
+        throw problem('KEY_REQUIRED_FOR_NEW_URL', '基础地址已变更，请为新地址输入 API 密钥。', 400);
+      }
+      apiKey = resolveDshApiKey(this.configDir, envName).apiKey;
+    }
+    return { api, baseURL, apiKey, savedRow };
   }
   async targets() {
     const settings=this.standalone||this.unknownSource?{autoFollow:true,selectedSourceIds:[],custom:[]}:this.sources.settings();
@@ -394,34 +467,136 @@ export class DshSharedProviders {
       if (!supportedApis.length) throw problem('DSH_ADAPTER_MISSING','无法读取已安装 DSH 的供应商协议',503);
       state.supportedApis=supportedApis;
       if (action==='list') {
+        const selection = this.activeSelection();
         if (!target.path) {
           const snapshot=this.builtinOnly?{revision:'builtin',providers:{}}:this.sources.snapshot(this.sources.settings(),{persist:false});
-          return {...state,available:true,revision:hash(target.id+'\0'+snapshot.revision),providers:Object.entries(snapshot.providers).map(([id,row])=>visible(row,id))};
+          return {...state,...selection,available:true,revision:hash(target.id+'\0'+snapshot.revision),providers:this.decorateProviders(Object.entries(snapshot.providers).map(([id,row])=>visible(row,id)))};
         }
         const bytes=readBytes(target.path), parsed=documentView(bytes);
-        return {...state,available:true,revision:sourceRevision(target.path,bytes),providers:[...parsed.profiles.values()].map(row=>row.public)};
+        return {...state,...selection,available:true,revision:sourceRevision(target.path,bytes),providers:this.decorateProviders([...parsed.profiles.values()].map(row=>row.public))};
+      }
+      if (action==='models') {
+        const conn = this.resolveConnection(target, input);
+        try { return await discoverDshModels(conn, { fetcher: this.fetcher, readCatalog: this.readCatalog }); }
+        catch (err) { throw problem(err.code || 'DSH_MODEL_DISCOVERY_FAILED', err.message || '获取模型失败', err.status || 400); }
+      }
+      if (action==='test') {
+        const conn = this.resolveConnection(target, input);
+        try { return await testDshProviderConnection({ ...conn, mode: input.mode, model: input.model || '' }, { fetcher: this.fetcher }); }
+        catch (err) { throw problem(err.code || 'DSH_TEST_FAILED', err.message || '连接测试失败', err.status || 400); }
+      }
+      if (action==='balance') {
+        const conn = this.resolveConnection(target, input);
+        try { return await queryDshProviderBalance(conn, this.fetcher); }
+        catch (err) { throw problem(err.code || 'DSH_BALANCE_FAILED', err.message || '余额查询失败', err.status || 400); }
+      }
+      if (action==='activate') {
+        const selection = this.activeSelection();
+        let targetProvider = null;
+        if (!target.path) {
+          const snapshot=this.builtinOnly?{providers:{}}:this.sources.snapshot(this.sources.settings(),{persist:false});
+          if (snapshot.providers?.[input.id]) targetProvider = visible(snapshot.providers[input.id], input.id);
+        } else {
+          const parsed = documentView(readBytes(target.path));
+          targetProvider = parsed.profiles.get(input.id)?.public ?? null;
+        }
+        if (!targetProvider) throw problem('PROVIDER_MISSING','找不到要切换的 DSH 供应商，请刷新',404);
+        const chosenModel = input.model || targetProvider.models?.[0]?.id || selection.activeModelId;
+        if (!chosenModel) throw problem('INVALID_INPUT','该供应商没有可用模型，请先添加至少一个模型',400);
+        if (!this.configDir) throw problem('DSH_CONFIG_UNAVAILABLE','无法写入 DSH 默认模型配置',409);
+        saveModelDefaults(this.configDir, { provider: input.id, model: chosenModel });
+        return await this.execute('list', { targetId: selectedTargetId });
+      }
+      if (action==='export') {
+        const listed = await this.execute('list', { targetId: selectedTargetId });
+        const secretsMap = this.configDir ? readDshSecrets(this.configDir) : {};
+        const secrets = {};
+        for (const row of listed.providers) {
+          if (row.apiKeyEnv && typeof secretsMap[row.apiKeyEnv] === 'string' && secretsMap[row.apiKeyEnv]) {
+            secrets[row.apiKeyEnv] = secretsMap[row.apiKeyEnv];
+          }
+        }
+        return {
+          format: 'codecang-dsh-providers',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          providers: listed.providers.map(({ hasApiKey, apiKeySource, ...rest }) => rest),
+          secrets,
+        };
       }
       if (!target.writable) throw problem('TARGET_READ_ONLY',target.reason,409);
+      if (action==='import') {
+        const payload = input.data;
+        if (payload?.format !== 'codecang-dsh-providers' || !Array.isArray(payload.providers) || !payload.providers.length) {
+          throw problem('INVALID_INPUT','请选择包含供应商的码舱 DSH 备份 JSON。',400);
+        }
+        const incoming = payload.providers.map(row => {
+          if (!plain(row) || !validId(row.id)) throw invalid();
+          const p = visible(row, row.id, true);
+          if (p.api && !supportedApis.includes(p.api)) throw problem('UNSUPPORTED_PROVIDER_API','已安装的 DSH 不支持所选协议：' + p.api);
+          return p;
+        });
+        let rev = input.expectedRevision, lastResult = null;
+        for (const profile of incoming) {
+          lastResult = editFile(target.path, rev, 'save', profile.id, parsed => {
+            parsed.upsert(profile);
+          });
+          rev = lastResult.revision;
+        }
+        if (plain(payload.secrets) && this.configDir) {
+          for (const [envName, val] of Object.entries(payload.secrets)) {
+            if (/^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(envName) && typeof val === 'string' && val.trim() && val.length <= 4096) {
+              writeDshSecret(this.configDir, envName, val);
+            }
+          }
+        }
+        const finalList = lastResult ? lastResult : { revision: rev, providers: [] };
+        const refreshed = await this.targets();
+        return {...state,...refreshed,...this.activeSelection(),...finalList,providers:this.decorateProviders(finalList.providers),available:true};
+      }
+      const incomingKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
+      let effectiveApiKeyEnv = typeof input.apiKeyEnv === 'string' ? input.apiKeyEnv.trim() : '';
+      if (action === 'save' && incomingKey && !effectiveApiKeyEnv) {
+        effectiveApiKeyEnv = defaultApiKeyEnv(input.id);
+      }
+      let previousEnv = '';
+      let secretWritten = false;
       const result=editFile(target.path,input.expectedRevision,action,input.id,parsed=>{
         const previous=parsed.profiles.get(input.id);
+        previousEnv = previous?.public?.apiKeyEnv || '';
         if (action==='remove') {
           if (!previous) throw problem('PROVIDER_MISSING','供应商已不存在，请刷新',409);
           previous.remove();
         } else {
-          const profile=visible(input,input.id,true);
-          if (previous && isDeepStrictEqual(profile,previous.public)) return false;
+          const profile=visible({...input, apiKeyEnv: effectiveApiKeyEnv},input.id,true);
           if (profile.api && !supportedApis.includes(profile.api)) throw problem('UNSUPPORTED_PROVIDER_API','已安装的 DSH 不支持所选协议');
           if (!previous && (!profile.api || !profile.baseURL || !profile.models.length)) throw problem('INVALID_PROVIDER','新供应商需要协议、地址和至少一个模型');
           if (previous && profile.models.length && previous.node.has('modelOverrides')) throw problem('INVALID_PROVIDER','此供应商继承 DSH 目录，不能同时声明模型列表和 modelOverrides');
           if (previous && previous.public.models.length && !profile.models.length) throw problem('INVALID_PROVIDER','请至少保留一个模型，或删除供应商');
+          if (previous && isDeepStrictEqual(profile,previous.public)) return false;
           parsed.upsert(profile);
         }
       });
+      if (action === 'save' && this.configDir) {
+        if (incomingKey) {
+          writeDshSecret(this.configDir, effectiveApiKeyEnv, incomingKey);
+          secretWritten = true;
+        } else if (input.clearApiKey === true && (effectiveApiKeyEnv || previousEnv)) {
+          writeDshSecret(this.configDir, effectiveApiKeyEnv || previousEnv, null);
+          secretWritten = true;
+        } else if (previousEnv && effectiveApiKeyEnv && previousEnv !== effectiveApiKeyEnv) {
+          const prevSecret = readDshSecrets(this.configDir)[previousEnv];
+          if (prevSecret) {
+            writeDshSecret(this.configDir, effectiveApiKeyEnv, prevSecret);
+            secretWritten = true;
+          }
+        }
+      }
       // Creating the first desktop patch or changing a default provider's owner can change the active target.
       let refreshed;
       try { refreshed=await this.targets(); }
       catch { throw Object.assign(problem('SOURCE_RESCAN_FAILED','供应商已保存，但配置来源已变化，请重新读取',409),{outcome:'unknown'}); }
-      return {...state,...refreshed,...result,available:true};
+      return {...state,...refreshed,...this.activeSelection(),...result,providers:this.decorateProviders(result.providers),available:true,...(secretWritten?{secretUpdated:true}:{})};
     } catch (cause) {
       const error=safeError(cause);
       if (action!=='list' || error.code==='INVALID_TARGET') throw error;

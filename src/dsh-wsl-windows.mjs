@@ -1,10 +1,11 @@
 import path from 'node:path';
 import {BundledDshBridge} from './dsh-connection.mjs';
-import {parseWindowsLaunch} from '../components/dsh-bridge/src/wsl-windows-paths.mjs';
+import {parseWindowsLaunch} from './dsh-host/wsl-windows-paths.mjs';
 const fail=(message,code='DSH_WSL_WINDOWS_UNAVAILABLE')=>Object.assign(new Error(message),{code,status:400,outcome:'notExecuted'});
 export const INTEROP_SCRIPT='export ELECTRON_RUN_AS_NODE=1; WSLENV=ELECTRON_RUN_AS_NODE; export WSLENV; exec "$@"';
 export class WslWindowsDshBridge {
- constructor({candidate,wsl,queueDescriptor,bundle=new BundledDshBridge()}={}) {Object.assign(this,{candidate,wsl,bundle,queueDescriptor});this.mode='windows';this.root=bundle.root;}
+ constructor({candidate,wsl,queueDescriptor,bundle=new BundledDshBridge()}={}) {Object.assign(this,{candidate,wsl,bundle,queueDescriptor});this.mode='windows';}
+ get root(){return this.bundle.root;}
  bundled(){return this.bundle.bundled();}
  modelStatus(){return this.bundle.modelStatus();}
  permissionStatus(){return this.bundle.permissionStatus();}

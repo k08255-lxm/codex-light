@@ -18,7 +18,7 @@ import {annotationSummary} from '../annotation-message.js';
  * - view: `$`, `el`, `notice`, `activity`, `updateControls`, `renderMessages`, `scheduleRender`, `scrollBottom`, `renderContext`, `openProjectDialog`, `openInlineCwd`
  */
 export function createComposer({ document, session, drafts, ledger, thread, view }) {
-  const { state, followUps, sessionFor, sessionControls, effectiveModel } = session;
+  const { state, followUps, sessionFor, sessionControls, effectiveModel, dshStartModel } = session;
   // The engine of the current view (a draft's choice) or of a named thread (server truth).
   const engineFor = session.engine ?? (() => 'codex');
   // A DSH conversation does not need the Codex connection; its own engine has to be available.
@@ -174,9 +174,8 @@ export function createComposer({ document, session, drafts, ledger, thread, view
     const consentThread=state.thread?.id, consentTurn=state.turnId, consentServer=state.serverInstance, consentGeneration=state.openGeneration;
     const confirmed = draft.files.some(file=>file.riskWarning) ? await confirmRiskyFiles(draft.files) : []; if (confirmed === null || state.thread?.id!==consentThread || state.turnId!==consentTurn || state.serverInstance!==consentServer || state.openGeneration!==consentGeneration || state.sending || state.uploadingImages || JSON.stringify(draftSnapshot())!==JSON.stringify(draft)) return;
     // One immutable logical submission: navigation/model/cwd edits cannot retarget its second stage.
-    const submission = { cwd: state.cwd, model: $('model').value, effort: reasoningParameter(state.reasoning), text: draft.text, attachmentIds: attachmentDraft.ids(), fileAttachmentIds:fileAttachmentDraft.ids(), confirmedFileAttachmentIds:confirmed, engine: engineFor() };
-    // A DSH conversation never sends Codex model, speed or approval fields. A draft is captured
-    // anyway, because the server decides which engine the created thread actually runs on.
+    const submission = { cwd: state.cwd, model: $('model').value, effort: reasoningParameter(state.reasoning), dshModel: engineFor() === 'dsh' ? dshStartModel?.() : undefined, text: draft.text, attachmentIds: attachmentDraft.ids(), fileAttachmentIds:fileAttachmentDraft.ids(), confirmedFileAttachmentIds:confirmed, engine: engineFor() };
+    // Capture controls for Codex threads and new drafts (including DSH draft sandbox preset).
     if (submission.engine === 'codex' || !state.thread) { try { submission.controls=sessionControls.snapshot(); } catch(error){notice(error.message,true);return;} }
     state.sending = true; const optimisticRow=beginOptimistic(draft,'turn/start',retryId);updateControls(); activity('正在发送…'); const generation = state.openGeneration;
     try {
@@ -184,7 +183,11 @@ export function createComposer({ document, session, drafts, ledger, thread, view
         // The draft becomes a real thread only now, immediately before its first turn.
         const params = submission.cwd ? {cwd:submission.cwd} : {};
         if (submission.engine === 'codex') { if (submission.model) params.model = submission.model; Object.assign(params,sessionControls.params(submission.controls,'thread')); }
-        const result = await performMutation('thread/start', params,{engine:submission.engine,permissionMode:submission.engine==='codex'?sessionControls.mode():undefined,onRequest:envelope=>optimistic.patch(optimisticRow.id,{requestId:envelope.requestId,method:'thread/start'})}); optimistic.patch(optimisticRow.id,{threadId:result.thread.id});if (generation !== state.openGeneration) { optimistic.patch(optimisticRow.id,{status:'notExecuted',error:'已切换对话，消息未发送。'});renderOptimistic();notice('新对话已创建；你已切换页面，因此消息未继续发送。'); return; }
+        else if (submission.controls?.permission?.dshSandbox) { params.sandbox = submission.controls.permission.dshSandbox; }
+        const startPermissionMode = submission.engine === 'codex'
+          ? sessionControls.mode()
+          : (params.sandbox ? (params.sandbox === 'danger-full-access' ? 'full' : 'request') : undefined);
+        const result = await performMutation('thread/start', params,{engine:submission.engine,dshModel:submission.dshModel,permissionMode:startPermissionMode,onRequest:envelope=>optimistic.patch(optimisticRow.id,{requestId:envelope.requestId,method:'thread/start'})}); optimistic.patch(optimisticRow.id,{threadId:result.thread.id});if (generation !== state.openGeneration) { optimistic.patch(optimisticRow.id,{status:'notExecuted',error:'已切换对话，消息未发送。'});renderOptimistic();notice('新对话已创建；你已切换页面，因此消息未继续发送。'); return; }
         sessionControls.adopt(result.thread.id, threadEngine(result.thread));
         state.thread = result.thread; restoreThreadReasoning(result, submission.effort); resetThreadDsh(state.thread.id); $('thread-title').textContent = annotationSummary(submission.text).slice(0, 55) || '附件对话'; $('welcome').classList.add('hidden'); renderContext();
       }

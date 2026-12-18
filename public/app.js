@@ -126,6 +126,109 @@ function applyAccessMode(lan) {
 }
 const pendingMutations = new PendingMutations(localSession);
 let draftModelChoice = readDraftModelChoice();
+let dshDraftModelChoice = readDshDraftModelChoice();
+const dshCatalog = { loaded: false, loading: false, error: '', models: [], selection: null, generation: 0 };
+function dshModelKey(provider, model) { return provider && model ? `${provider}\u0000${model}` : ''; }
+function parseDshModelKey(value) {
+  if (typeof value !== 'string' || !value.includes('\u0000')) return { provider: '', model: '' };
+  const idx = value.indexOf('\u0000');
+  return { provider: value.slice(0, idx), model: value.slice(idx + 1) };
+}
+function toDshCatalogModel(row) {
+  if (!row?.provider || !row?.model) return null;
+  const key = dshModelKey(row.provider, row.model);
+  return {
+    id: key,
+    model: key,
+    rawModel: row.model,
+    provider: row.provider,
+    providerName: row.providerName || row.provider,
+    displayName: row.name || row.model,
+    serviceTiers: [],
+    ...(Array.isArray(row.efforts) ? { supportedReasoningEfforts: row.efforts.map(reasoningEffort => ({ reasoningEffort })) } : {}),
+  };
+}
+function readDshDraftModelChoice() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('codex-light-dsh-draft-model'));
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      return {
+        provider: typeof saved.provider === 'string' ? saved.provider : '',
+        model: typeof saved.model === 'string' ? saved.model : '',
+        effort: typeof saved.effort === 'string' ? saved.effort : null,
+      };
+    }
+  } catch {}
+  return { provider: '', model: '', effort: null };
+}
+function saveDshDraftModelChoice(next) {
+  dshDraftModelChoice = {
+    provider: typeof next?.provider === 'string' ? next.provider : '',
+    model: typeof next?.model === 'string' ? next.model : '',
+    effort: typeof next?.effort === 'string' ? next.effort : null,
+  };
+  try { localStorage.setItem('codex-light-dsh-draft-model', JSON.stringify(dshDraftModelChoice)); } catch {}
+}
+async function loadDshModels({ force = false } = {}) {
+  if (state.lan || state.demo) return;
+  if (dshCatalog.loading && !force) return;
+  const gen = ++dshCatalog.generation;
+  dshCatalog.loading = true;
+  dshCatalog.error = '';
+  if (currentEngine() === 'dsh') renderReasoning();
+  try {
+    const result = await api('/api/dsh/connection/modelStatus', {});
+    if (gen !== dshCatalog.generation) return;
+    dshCatalog.models = Array.isArray(result?.models) ? result.models.map(toDshCatalogModel).filter(Boolean) : [];
+    dshCatalog.selection = result?.selection?.provider && result?.selection?.model ? result.selection : null;
+    dshCatalog.error = typeof result?.catalogError === 'string' ? result.catalogError : '';
+    dshCatalog.loaded = true;
+  } catch (error) {
+    if (gen !== dshCatalog.generation) return;
+    dshCatalog.error = error?.message || '无法读取 DSH 模型列表';
+  } finally {
+    if (gen === dshCatalog.generation) {
+      dshCatalog.loading = false;
+      if (currentEngine() === 'dsh') { syncModelSelectOptions(); populateEfforts(); updateControls(); }
+    }
+  }
+}
+function dshStartModel() {
+  if (currentEngine() !== 'dsh') return undefined;
+  const parsed = parseDshModelKey($('model').value);
+  const effort = reasoningParameter(state.reasoning);
+  if (parsed.provider && parsed.model) {
+    return { provider: parsed.provider, model: parsed.model, ...(effort ? { effort } : {}) };
+  }
+  if (effort && dshCatalog.selection?.provider && dshCatalog.selection?.model) {
+    return { provider: dshCatalog.selection.provider, model: dshCatalog.selection.model, effort };
+  }
+  return undefined;
+}
+function syncModelSelectOptions() {
+  const select = $('model'), onDsh = currentEngine() === 'dsh';
+  if (onDsh) {
+    const previous = select.value;
+    select.replaceChildren(new Option('使用 DSH 默认模型', ''));
+    for (const row of dshCatalog.models) select.append(new Option(`${row.displayName} · ${row.providerName}`, row.model));
+    const desired = state.thread
+      ? dshModelKey(threadReasoning?.provider ?? state.thread.modelProvider, threadReasoning?.model ?? state.thread.model)
+      : dshModelKey(dshDraftModelChoice.provider, dshDraftModelChoice.model);
+    if (desired && ![...select.options].some(o => o.value === desired)) {
+      const p = parseDshModelKey(desired);
+      select.append(new Option(`${p.model}（${p.provider}）`, desired));
+    }
+    select.value = desired || (previous && [...select.options].some(o => o.value === previous) ? previous : '');
+  } else {
+    const previous = state.thread ? (threadReasoning?.choice?.model ?? threadReasoning?.model ?? '') : draftModelChoice.model;
+    select.replaceChildren(new Option('使用默认模型', ''));
+    for (const row of state.models.filter(m => !m.hidden)) select.append(new Option(formatModelDisplayName(row.displayName || row.model), row.model));
+    if (previous && ![...select.options].some(o => o.value === previous) && !state.modelProviderId) {
+      select.append(new Option(previous + '（目录外）', previous));
+    }
+    select.value = [...select.options].some(o => o.value === previous) ? previous : '';
+  }
+}
 // The remembered main engine for the next new conversation; a thread's own engine is always server truth.
 const engineStorage = () => { try { return localStorage; } catch { return null; } };
 let modelCatalogLoading = true;
@@ -155,7 +258,8 @@ for (const input of engineInputs) input.addEventListener('change', () => {
   state.engineChoice = value;
   try { saveEngineChoice(engineStorage(), value); }
   catch { notice('引擎选择已应用于当前窗口，重新打开后可能需要重新选择。', true); }
-  renderThreads(); renderReasoning(); updateControls();
+  if (value === 'dsh' && !dshCatalog.loaded && !dshCatalog.loading) void loadDshModels();
+  syncModelSelectOptions(); populateEfforts(); renderThreads(); renderReasoning(); updateControls();
 });
 const sessionControls=createSessionControls({document,defaults:()=>sessionDefaults.snapshot().value,threadId:()=>state.thread?.id,model:()=>effectiveModel().model,onFastChange:tier=>queueLiveTurnSettings({serviceTier:tier}),notice:(...args)=>notice(...args),permissionStore:input=>api('/api/session/permission',input),engine:id=>engineForId(id)});
 const queuedPreviews = new Map();
@@ -239,7 +343,8 @@ function syncProjectSidebar(){
   $('search').value=previous?.query??'';
   projectsState.generation++;projectsState.dialogGeneration++;
   Object.assign(projectsState,{projects:previous?.projects??[],selectedId:previous?.selectedId??null,
-    draftCwd:previous?.draftCwd??'',canPickFolder:previous?.canPickFolder??false,error:''});
+    draftCwd:previous?.draftCwd??'',canPickFolder:previous?.canPickFolder??projectsState.canPickFolder,error:''});
+  if(engine==='dsh'&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels();
   if($('project-dialog').open)$('project-dialog').close();
   projectsLoaded=!!previous;normalThreadsLoaded=previous?.normalThreadsLoaded??false;animateProjectOrder=false;
   restoredOrder=previous?.restoredOrder??null;navigationDepth=previous?.navigationDepth??30;
@@ -279,7 +384,27 @@ async function saveProjectOrder(order) {
 }
 const recentThreads = new Map();
 const desktopWebView = window.chrome?.webview;
-const browserPreview=mountBrowserPreview({button:$('open-browser'),host:desktopWebView,state,api,confirm,notice,prompt:$('prompt')});
+const browserPreview=mountBrowserPreview({button:$('open-browser'),host:desktopWebView,state,api,confirm,notice,prompt:$('prompt'),
+  onScreenshot:async file=>{
+    if(currentRoute!=='chat')route('chat');
+    await uploadChosenAttachments([file],'image');
+    $('prompt').focus();
+  },
+  onAnnotation:async item=>{
+    if(currentRoute!=='chat')route('chat');
+    const added=selectionActions.addBrowserAnnotation(item);
+    if(!added)return;
+    if(item.screenshotFile&&engineAvailable(currentEngine())){
+      await uploadChosenAttachments([item.screenshotFile],'image');
+    }
+    if(item.submitMode==='send'){
+      const availability=currentSendAvailability();
+      if(!availability.disabled){void send();return;}
+      notice(availability.reason||'批注已添加到对话草稿。');
+    }
+    $('prompt').focus();
+  },
+});
 const desktopCompanion = createDesktopCompanion(desktopWebView && (message => desktopWebView.postMessage(message)));
 const taskbarBadge = createTaskbarBadge(message => window.chrome?.webview?.postMessage(message));
 const threadCompletion = createThreadCompletion(taskbarBadge.setCompleted);
@@ -717,7 +842,8 @@ function handlePendingReconcileError(marker,error){
 pendingReconciler=new PendingReconciler({records:reconcilableRecords,query:marker=>api('/api/operations?requestId='+encodeURIComponent(marker.requestId)),onResult:handlePendingReconcileResult,onError:handlePendingReconcileError,interval:5000,maxBackoff:30000});
 pendingReconciler.setActive(false);
 const providersView = mountProvidersView($('settings-providers'), { api, paired: access.lan,
-  onBalance:id=>{if(id===state.activeApiId){void accountQuota.refresh();void statsView.refreshBalance();}} });
+  onBalance:id=>{if(id===state.activeApiId){void accountQuota.refresh();void statsView.refreshBalance();}},
+  onDshChanged:()=>{void loadDshModels({force:true});dshConnectionView.refreshModels();} });
 // Activation also reads the login-operation snapshot. Only authoritative account events
 // invalidate account-scoped views; a read-only snapshot merely refreshes this page.
 const accountLoginPanel=mountAccountLoginPanel($('account-login-controls'),{api:accountApi,readOnly:access.lan,onAccountChanged:async()=>{if(currentRoute==='account')await refreshAccount();}});
@@ -775,14 +901,14 @@ const mobileAbout = mountMobileAbout($('mobile-about'), {bridge:androidUpdateHos
   readNotes:version=>api('/api/release-notes?version='+encodeURIComponent(version))});
 let aboutView = desktopAbout;
 // Local-only: the LAN page never mounts requests for DSH config management (server also refuses with 403).
-const dshConfigView = mountDshConfig($('dsh-config-root'), { api, onSourcesChanged: () => dshConnectionView.refreshModels() });
+const dshConfigView = mountDshConfig($('dsh-config-root'), { api, onSourcesChanged: () => { dshConnectionView.refreshModels(); void loadDshModels({force:true}); } });
 const dshModelReminder = $('dsh-model-reminder');
 $('configure-dsh-model').addEventListener('click', () => openSettings('dsh'));
 $('dismiss-dsh-model').addEventListener('click', async () => {
   try { await api('/api/dsh/connection/modelReminder', {dismiss:true}); dshModelReminder.hidden = true; }
   catch (error) { notice(error.message,true); }
 });
-const dshConnectionView = mountDshConnection($('dsh-connection-root'), { api, runtimeTarget:()=>state.runtimeTarget, onChange: () => refreshDsh(), onModelSaved:() => { dshModelReminder.hidden = true; } });
+const dshConnectionView = mountDshConnection($('dsh-connection-root'), { api, runtimeTarget:()=>state.runtimeTarget, onChange: () => { refreshDsh(); void loadDshModels({force:true}); }, onModelSaved:() => { dshModelReminder.hidden = true; void loadDshModels({force:true}); } });
 function resetUsage(){statsView.reset();accountView.reset();if(currentRoute==='usage')statsView.activate();if(currentRoute==='account')accountView.activate();}
 function resetAccountScopedViews(reason='账户已改变'){
   engineHistory.clear();projectViews.clear();
@@ -836,7 +962,16 @@ function setConnected(connected, label) {
 }
 function syncSessionDefaults(){sessionDefaults.sync({connected:state.connected,serverInstance:state.serverInstance,cwd:state.cwd,enabled:!state.demo});}
 function formatModelDisplayName(value){const text=typeof value==='string'?value.trim():'';if(!text)return '';return text.replace(/^GPT-(\d+(?:\.\d+)?)-([A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*)/,'GPT-$1 $2');}
-function effectiveModel(){const id=activeModelId($('model').value,sessionDefaults.snapshot().value);return {id,model:id?state.models.find(entry=>entry.model===id)||null:null};}
+function effectiveModel(){
+ if(currentEngine()==='dsh'){
+  const selected=$('model').value;
+  const fallback=dshCatalog.selection?dshModelKey(dshCatalog.selection.provider,dshCatalog.selection.model):'';
+  const id=selected||fallback;
+  return {id,model:id?dshCatalog.models.find(entry=>entry.model===id)||null:null};
+ }
+ const id=activeModelId($('model').value,sessionDefaults.snapshot().value);
+ return {id,model:id?state.models.find(entry=>entry.model===id)||null:null};
+}
 function imageCapabilityLabel(model) {
  return Array.isArray(model?.inputModalities) ? (model.inputModalities.includes('image')?'支持图片输入':'不支持图片输入')+(model.inputModalities.includes('audio')?' · 支持音频':'') : '图片输入能力未知';
 }
@@ -873,7 +1008,7 @@ function updateControls() { renderTurnIssue();syncSettingsFolderPicker();const a
  $('composer-hint').textContent=running?(canSteer?'Tab 排队 · Shift Enter 换行':'该任务不在本窗口运行，结束后自动刷新 · Tab 排队'):'Enter 发送 · Shift Enter 换行 · / 命令';
  $('prompt').placeholder=running?'补充说明，或排队下一条消息':state.thread?'继续对话':'描述要完成的任务';
  const reason=running||availability.quiet?'':availability.reason;$('send-state-text').textContent=reason;$('send-state').classList.toggle('hidden',!reason||(!availability.action&&reason==='输入消息，或添加图片 / 文件。'));const action=$('send-state-action');action.classList.toggle('hidden',running||!availability.action||availability.action==='stop');action.dataset.action=availability.action||'';action.textContent=({projects:'重新读取项目',reconnect:'重新检查连接',cwd:'选择工作目录',pending:'查看消息状态'})[availability.action]||'';
- $('stop').classList.toggle('hidden', !state.busy); $('stop').disabled = state.loadingThread || !state.turnId || !engineAvailable(currentEngine()) || !state.serverInstance || state.interruptingTurns.has(state.turnId) || pendingMutations.has('turn/interrupt', state.thread?.id, state.turnId); $('new-thread').disabled = state.sending; $('add-project').disabled=state.sending||projectsState.busy; $('model').disabled = state.sending || state.loadingThread || currentEngine()!=='codex'; $('effort').disabled = $('model').disabled; $('model-trigger').disabled = $('effort').disabled; if ($('effort').disabled) closeReasoning(false); updateAttachmentControls(); for (const input of engineInputs) input.disabled = state.sending || state.loadingThread;
+ $('stop').classList.toggle('hidden', !state.busy); $('stop').disabled = state.loadingThread || !state.turnId || !engineAvailable(currentEngine()) || !state.serverInstance || state.interruptingTurns.has(state.turnId) || pendingMutations.has('turn/interrupt', state.thread?.id, state.turnId); $('new-thread').disabled = state.sending; $('add-project').disabled=state.sending||projectsState.busy; $('model').disabled = state.sending || state.loadingThread || (currentEngine()==='dsh' && state.busy); $('effort').disabled = $('model').disabled; $('model-trigger').disabled = $('effort').disabled; if ($('effort').disabled) closeReasoning(false); updateAttachmentControls(); for (const input of engineInputs) input.disabled = state.sending || state.loadingThread;
  if(renderedProjectBusy !== (state.sending || projectsState.busy))renderThreads();
  $('thread-menu-button').disabled = !state.thread || state.loadingThread;
  const idleActions = canManageThread();
@@ -984,14 +1119,15 @@ function newThread(cwd = projectsState.draftCwd, engine=currentEngine()) {
   const previous = state.thread?.id || null;
   // A new chat is only a draft; thread/start happens on first send.
   state.openGeneration++; setThreadLoading(null); state.thread = null; bindFileEvidence(null); dshTasks.reset(); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); state.turnId = null; state.busy = false; resetThreadView(); $('thread-title').textContent = '新对话'; $('welcome').classList.remove('hidden'); $('earlier').classList.add('hidden'); activity(''); renderContext(); renderQueue(); updateControls(); renderThreads(); renderRequests(); $('prompt').focus();
-  setCwd(cwd); populateEfforts(); syncEngineChoice(); releaseThread(previous);
+  setCwd(cwd); syncModelSelectOptions(); populateEfforts(); syncEngineChoice(); releaseThread(previous);
+  if(engine==='dsh'&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels();
   recordNavigation();
 }
 function renderThreads() {
   syncProjectSidebar();
   scheduleThreadRead();
   const runningThreadIds = new Set();
-  if (state.connected) {
+  if (state.connected || state.dshMain.available) {
     for (const thread of state.threads) if (thread.status?.type === 'active') runningThreadIds.add(thread.id);
     const track = (threadId, turnId) => {
       if (!threadId || !turnId || state.terminalTurns.has(turnId)) return;
@@ -1098,7 +1234,7 @@ async function handleProjectAction(group,action) {
   }
   if(action==='archive'){
     const threads=[...group.threads];
-    if(!state.connected||state.busy||state.loadingThread||pendingMutations.storageError||threads.some(thread=>threadPendingRecords(thread.id).length)){notice('当前无法归档：请等待连接恢复和待处理操作完成。',true);return;}
+    if(!engineAvailable(projectEngine)||state.busy||state.loadingThread||pendingMutations.storageError||threads.some(thread=>threadPendingRecords(thread.id).length)){notice('当前无法归档：请等待连接恢复和待处理操作完成。',true);return;}
     if(!threads.length||!await confirm(`归档“${group.name}”中已加载的 ${threads.length} 条聊天吗？未加载的历史聊天保持不变；可以在设置 → 已归档聊天恢复。`))return;
     if(state.sidebarEngine!==projectEngine)return;
     setProjectBusy(true);state.sending=true;updateControls();let count=0;
@@ -1128,9 +1264,11 @@ async function handleProjectAction(group,action) {
 function openProjectDialog() {
   if(projectsState.busy||state.sending)return;
   const list=$('project-choices');list.replaceChildren();
+  const savedGroups=projectThreadGroups(projectsState.projects,state.threads,{selectedPath:state.cwd}).filter(group=>group.saved);
+  const seenKeys=new Set(savedGroups.map(g=>projectPathKey(g.path)));
   const groups=[
     {name:'无项目',projectless:true,selected:!state.cwd},
-    ...projectThreadGroups(projectsState.projects,state.threads,{selectedPath:state.cwd}).filter(group=>group.saved)
+    ...savedGroups,
   ];
   for(const group of groups){
     const button=el('button','project-choice');button.type='button';
@@ -1139,12 +1277,37 @@ function openProjectDialog() {
     button.append(icon(document,group.projectless?'compose':'folder'),el('span','',group.name));
     button.addEventListener('click',()=>selectProject(group));list.append(button);
   }
+  const otherEngine=state.sidebarEngine==='dsh'?'codex':'dsh';
+  const otherLabel=otherEngine==='codex'?'Codex':'DSH';
+  const appendSuggestions=rows=>{
+    const extra=(rows||[]).filter(row=>row?.path&&!seenKeys.has(projectPathKey(row.path)));
+    if(!extra.length||!$('project-dialog').open)return;
+    const head=el('div','project-choice-divider',`快速选用来自 ${otherLabel} 的项目`);
+    list.append(head);
+    for(const row of extra){
+      seenKeys.add(projectPathKey(row.path));
+      const button=el('button','project-choice project-choice-suggested');button.type='button';
+      button.setAttribute('aria-pressed','false');
+      button.title=row.path;
+      button.append(icon(document,'folder'),el('span','',row.name||row.path.split(/[\\/]/).filter(Boolean).at(-1)||row.path));
+      button.addEventListener('click',()=>selectProject({path:row.path}));
+      list.append(button);
+    }
+  };
+  const cachedOther=projectViews.get(otherEngine)?.projects;
   list.classList.remove('hidden');
   $('project-status').textContent=projectsState.error;
   $('project-path').value=state.cwd;
-  $('project-browse').classList.toggle('hidden',!projectsState.canPickFolder);
-  $('project-manual').open=!projectsState.canPickFolder;
+  $('project-browse').classList.toggle('hidden',!projectsState.canPickFolder||state.lan);
+  $('project-manual').open=!projectsState.canPickFolder||state.lan;
   if(!$('project-dialog').open){projectsState.dialogGeneration++;$('project-dialog').showModal();}
+  const openGen=projectsState.dialogGeneration;
+  if(cachedOther?.length)appendSuggestions(cachedOther);
+  else{
+    void api('/api/projects?engine='+otherEngine).then(res=>{
+      if(projectsState.dialogGeneration===openGen&&Array.isArray(res?.projects))appendSuggestions(res.projects);
+    }).catch(()=>{});
+  }
   (list.querySelector('[aria-pressed="true"]')||list.firstElementChild).focus();
 }
 async function addProject() {
@@ -1292,7 +1455,7 @@ async function openThread(thread, { refresh = false, expectedEngine = null } = {
     exchangeEngineDraft(currentEngine(),nextEngine,thread.id,!!expectedEngine);
     if(expectedEngine){state.engineChoice=nextEngine;try{saveEngineChoice(engineStorage(),nextEngine);}catch{}}
     const restoredScope=fileEvidence.active?.scope;
-    state.thread = withSubmittedActivity(result.thread || thread); bindFileEvidence(state.thread); dshTasks.reset(state.thread.id); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); restoreThreadReasoning({ model: state.thread.model, reasoningEffort: state.thread.reasoningEffort, sessionReasoning:reasoning, serviceTier: Object.hasOwn(result,'serviceTier') ? result.serviceTier : state.thread.serviceTier });
+    state.thread = withSubmittedActivity(result.thread || thread); bindFileEvidence(state.thread); dshTasks.reset(state.thread.id); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); if(nextEngine==='dsh'&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels(); syncModelSelectOptions(); restoreThreadReasoning({ model: state.thread.model, modelProvider: result.modelProvider ?? state.thread.modelProvider, reasoningEffort: result.reasoningEffort ?? state.thread.reasoningEffort, sessionReasoning:reasoning, serviceTier: Object.hasOwn(result,'serviceTier') ? result.serviceTier : state.thread.serviceTier });
     openingReasoning=null;
     for(const change of changing.events)applyReasoningChange(change);
     if (previous !== state.thread.id || restoredScope!==fileEvidence.active?.scope) {
@@ -1589,7 +1752,7 @@ function renderAttachments() {
   container.replaceChildren(fragment);
 }
 async function uploadChosenAttachments(files, kind = 'auto') {
-  if (!files.length || !state.connected || state.uploadingImages || state.sending) return;
+  if (!files.length || !engineAvailable(currentEngine()) || state.uploadingImages || state.sending) return;
   const asImage = file => kind === 'image' || (kind === 'auto' && (isImageFile(file) || file.type.startsWith('image/')));
   const modalities = effectiveModel().model?.inputModalities;
   if (Array.isArray(modalities) && !modalities.includes('image') && files.some(asImage)) {
@@ -1738,7 +1901,7 @@ const selectionActions=createSelectionActions({document,input:$('prompt'),tray:$
   onChange:()=>updateControls(),notice,leavePreview:()=>{if(document.querySelector('.file-preview[open]'))filePreview.close();},
   onSideChat:ref=>selectionSideChat.open(ref)});
 const composer = createComposer({ document,
-  session: { state, followUps, sessionFor, sessionControls, effectiveModel, engine:id=>id?engineForId(id):currentEngine(), available:id=>engineAvailable(id?engineForId(id):currentEngine()) },
+  session: { state, followUps, sessionFor, sessionControls, effectiveModel, dshStartModel, engine:id=>id?engineForId(id):currentEngine(), available:id=>engineAvailable(id?engineForId(id):currentEngine()) },
   drafts: { attachmentDraft, fileAttachmentDraft, attachmentPreviews, queuedPreviews, discardImages, clearSubmittedDraft, renderAttachments, selections:selectionActions, autosizePrompt: () => autosizePrompt() },
   ledger: { performMutation, pendingMutations, scopedPending, currentSendAvailability: () => currentSendAvailability(), renderPendingMutations: () => renderPendingMutations() },
   thread: { restoreThreadReasoning: (...args) => restoreThreadReasoning(...args), loadThreads: (...args) => loadThreads(...args), syncStatus: () => syncStatus(), resetThreadDsh, recordSubmission:recordThreadSubmission, rememberThread:(thread,submittedAt)=>{rememberThread(thread,submittedAt);if(currentRoute==='chat'&&state.thread?.id===thread.id)recordNavigation();} },
@@ -1769,8 +1932,8 @@ function renderContext() {
   const id=state.thread?.id||null;
   selectionActions.setThread(currentRoute==='chat'?id:null);selectionSideChat.setThread(currentRoute==='chat'?id:null);
   contextDetails.update(id,state.contexts.get(id)||null,pendingContextRead?.id===id);
-  sessionSpeed.select(state.connected?id:null);
-  sessionUsage.update(state.connected&&currentRoute==='chat'?id:null,state.contexts.get(id)?.total);
+  sessionSpeed.select(engineAvailable(currentEngine())?id:null);
+  sessionUsage.update(engineAvailable(currentEngine())&&currentRoute==='chat'?id:null,state.contexts.get(id)?.total);
 }
 function cacheContext(snapshot,source) {
   if(snapshot.turnId)conversation.refreshTurnUsage(snapshot.threadId,snapshot.turnId);
@@ -1935,6 +2098,33 @@ function queueLiveTurnSettings(patch,saved) {
   }
 }
 function chooseEffort(effort, modelChanged=false) {
+  if(currentEngine()==='dsh'){
+    state.reasoning.override=effort;
+    const parsed=parseDshModelKey($('model').value);
+    if(!state.thread){
+      saveDshDraftModelChoice({provider:parsed.provider,model:parsed.model,effort:effort||null});
+      populateEfforts();
+      return;
+    }
+    populateEfforts();
+    const threadId=state.thread.id;
+    const payload={threadId,scope:'dsh-main',...(modelChanged?{provider:parsed.provider||null,model:parsed.model||null}:{}),effort:effort||null};
+    void api('/api/session/reasoning',payload).then(saved=>{
+      if(state.thread?.id!==threadId)return;
+      state.thread.modelProvider=saved.provider||undefined;
+      state.thread.model=saved.model||undefined;
+      state.thread.reasoningEffort=saved.effort||undefined;
+      if(threadReasoning?.threadId===threadId){
+        threadReasoning.provider=saved.provider;
+        threadReasoning.model=saved.model;
+        threadReasoning.effort=saved.effort;
+      }
+      renderThreadReasoning();
+    }).catch(error=>{
+      if(state.thread?.id===threadId)notice('未能保存 DSH 模型设置：'+error.message,true);
+    });
+    return;
+  }
   state.reasoning.override=effort;
   draftModelChoice={model:$('model').value,effortModel:effectiveModel().id,effort};
   try{localStorage.setItem('codex-light-draft-model',JSON.stringify(draftModelChoice));}
@@ -1952,6 +2142,12 @@ function chooseEffort(effort, modelChanged=false) {
 }
 function chooseModel(value) {
   $('model').value=value;
+  if(currentEngine()==='dsh'){
+    const defKey=dshCatalog.selection?dshModelKey(dshCatalog.selection.provider,dshCatalog.selection.model):'';
+    state.reasoning=switchedReasoning(effectiveModel().model,state.reasoning,{configuredModel:defKey,selectedModel:value});
+    chooseEffort(state.reasoning.override,true);
+    return;
+  }
   state.reasoning=switchedReasoning(effectiveModel().model,state.reasoning,{
     configuredModel:sessionDefaults.snapshot().value?.model,selectedModel:value
   });
@@ -1960,12 +2156,26 @@ function chooseModel(value) {
 function restoreThreadReasoning(result, override) {
  sessionControls.restore(result.sessionPermission,result.serviceTier);
  sessionControls.observe(state.thread.id,result);
- threadReasoning={threadId:state.thread.id,scope:result.sessionReasoning?.scope??result.sessionPermission?.scope,
-  model:result.model,effort:result.reasoningEffort??override,choice:result.sessionReasoning?.choice,events:0};
+ threadReasoning={threadId:state.thread.id,scope:currentEngine()==='dsh'?'dsh-main':(result.sessionReasoning?.scope??result.sessionPermission?.scope),
+  provider:result.modelProvider??result.sessionReasoning?.provider??state.thread?.modelProvider??null,
+  model:result.model??result.sessionReasoning?.model??null,effort:result.reasoningEffort??result.sessionReasoning?.effort??override,choice:result.sessionReasoning?.choice,events:0};
  renderThreadReasoning(override);
 }
 function renderThreadReasoning(override){
  const {threadId,choice}=threadReasoning;
+ if(currentEngine()==='dsh'){
+  syncModelSelectOptions();
+  const key=dshModelKey(threadReasoning.provider,threadReasoning.model);
+  if(key&&![...$('model').options].some(option=>option.value===key)){
+   const p=parseDshModelKey(key);
+   $('model').append(new Option(`${p.model}（${p.provider}）`,key));
+  }
+  $('model').value=key;
+  state.reasoning=restoredReasoning(threadReasoning.effort||null);
+  state.reasoning.override=override||threadReasoning.effort||null;
+  populateEfforts();
+  return;
+ }
  const selected={...choice,...reasoningWrites.get(threadId)?.patch};
  const previous=Object.hasOwn(selected,'model')?selected.model||'':threadReasoning.model||'';
  const changed=previous && state.modelProviderId && !state.models.some(row=>row.model===previous&&!row.hidden);
@@ -1984,7 +2194,7 @@ function applyReasoningChange(change){
  threadReasoning.events++;
  for(const [field,value] of Object.entries(change.patch)){
   if(Object.hasOwn(change.choice||{},field))continue;
-  if(field==='effort' && value===null && change.patch.model!==null)continue;
+  if(change.scope!=='dsh-main' && field==='effort' && value===null && change.patch.model!==null)continue;
   threadReasoning[field]=value;
  }
  if(Object.hasOwn(change,'choice'))threadReasoning.choice=change.choice;
@@ -2016,13 +2226,24 @@ function saveThreadReasoning(patch){
 }
 function populateEfforts() {
  if(!state.thread){
+  if(currentEngine()==='dsh'){
+   syncModelSelectOptions();
+   const savedKey=dshModelKey(dshDraftModelChoice.provider,dshDraftModelChoice.model);
+   $('model').value=[...$('model').options].some(o=>o.value===savedKey)?savedKey:'';
+   const active=effectiveModel();
+   state.reasoning=restoredReasoning(null);
+   if(dshDraftModelChoice.effort&&(!active.model||reasoningChoices(active.model).includes(dshDraftModelChoice.effort))){
+    state.reasoning.override=dshDraftModelChoice.effort;
+   }
+  }else{
    const saved=draftModelChoice.model;
    $('model').value=state.models.some(row=>row.model===saved&&!row.hidden)?saved:'';
    const active=effectiveModel();
    state.reasoning=restoredReasoning(null);
    if(saved===$('model').value&&active.id===draftModelChoice.effortModel&&reasoningChoices(active.model).includes(draftModelChoice.effort)){
-     state.reasoning.override=draftModelChoice.effort;
+    state.reasoning.override=draftModelChoice.effort;
    }
+  }
  }
  const model=effectiveModel().model;
  const select=$('effort');select.replaceChildren(new Option('默认 / 继承线程设置',''));
@@ -2032,21 +2253,76 @@ function populateEfforts() {
 function renderReasoning() {
   updateAttachmentControls();
   if(fileAttachmentDraft.values().some(file=>file.category==='audio'))renderAttachments();
+  const onDsh=currentEngine()!=='codex';
+  if(onDsh){
+    const dshDefaultKey=dshCatalog.selection?dshModelKey(dshCatalog.selection.provider,dshCatalog.selection.model):'';
+    const dshDefaults=dshDefaultKey?{model:dshDefaultKey,reasoningEffort:dshCatalog.selection?.effort||null}:null;
+    const active=effectiveModel();
+    const view=configuredReasoningView(active.model,state.reasoning,dshDefaults,active.id);
+    const parsedSelected=parseDshModelKey($('model').value);
+    const defaultEntry=dshDefaultKey?dshCatalog.models.find(m=>m.model===dshDefaultKey):null;
+    const defaultLabel=dshCatalog.selection?.model?`自动 · ${defaultEntry?.displayName||dshCatalog.selection.model}`:'自动（DSH 默认）';
+    const name=active.model?.displayName||parsedSelected.model||dshCatalog.selection?.model||(dshCatalog.loading?'正在读取 DSH 模型…':'DSH 默认模型');
+    const effortText=view.effective?effortLabel(view.effective):'';
+    const label=view.effective?effortLabel(view.effective):(dshCatalog.loading?'读取中…':'默认');
+    $('model-trigger-name').textContent=name;
+    $('model-trigger-effort').textContent=effortText?' · '+effortText:'';
+    $('reasoning-model-name').title=active.model?`${active.model.displayName} · ${active.model.providerName}`:name;
+    $('reasoning-model-name').textContent=name;
+    $('reasoning-label').textContent=label;
+    sessionControls.render();
+    $('reasoning-label').title=view.source==='override'?'显式发送所选 DSH 思考强度':view.source==='config'?'DSH 配置默认思考强度':'跟随 DSH 默认思考设置';
+    effortSlider.render(JSON.stringify(['dsh',state.thread?.id,active.id]),view,$('effort').disabled,view.effective?effortAccessibleLabel(view.effective):'默认思考强度');
+    const entries=[{model:'',displayName:defaultLabel,providerName:''},...dshCatalog.models];
+    if($('model').value&&!entries.some(e=>e.model===$('model').value)){
+      const p=parseDshModelKey($('model').value);
+      entries.push({model:$('model').value,displayName:p.model||$('model').value,providerName:p.provider});
+    }
+    const menuState=JSON.stringify(['dsh',entries.map(e=>[e.model,e.displayName,e.providerName]),$('model').value,dshCatalog.loading,dshCatalog.error]);
+    if(renderedModelOptions===menuState)return;
+    renderedModelOptions=menuState;
+    const options=document.createDocumentFragment();
+    for(const entry of entries){
+      const button=el('button','model-option');button.type='button';
+      button.setAttribute('aria-pressed',String(entry.model===$('model').value));
+      button.title=entry.model?`${entry.displayName} · ${entry.providerName}`:'使用 DSH 设置中的默认模型';
+      const copy=el('span','model-option-copy');
+      copy.append(el('span','',entry.displayName));
+      if(entry.providerName)copy.append(el('small','model-option-provider',entry.providerName));
+      button.append(copy,entry.model===$('model').value?icon(document,'check',{size:15}):el('span'));
+      button.addEventListener('click',()=>{chooseModel(entry.model);showReasoningPane();$('reasoning-range').disabled?$('model-list-open').focus():$('reasoning-range').focus();});
+      options.append(button);
+    }
+    if(dshCatalog.loading)options.append(el('p','model-option-note','正在读取 DSH 模型列表…'));
+    else{
+      if(dshCatalog.error){
+        const retry=el('button','model-option');retry.type='button';retry.append(el('span','','重新读取 DSH 模型'));
+        retry.title=boundedText(dshCatalog.error,300);
+        retry.addEventListener('click',()=>{void loadDshModels({force:true});});
+        options.append(retry);
+      }
+      if(!state.lan){
+        const manage=el('button','model-option');manage.type='button';manage.append(el('span','','管理 DSH 供应商与模型…'));
+        manage.addEventListener('click',()=>{closeReasoning(false);openSettings('providers');});
+        options.append(manage);
+      }
+    }
+    $('model-options').replaceChildren(options);
+    return;
+  }
   const defaults=sessionDefaults.snapshot(), active=effectiveModel(), view=configuredReasoningView(active.model,state.reasoning,defaults.value,active.id), modelView=defaultModelView(state.models,$('model').value,defaults.value);
   const name=formatModelDisplayName(modelView.displayName)||(defaults.loading?'正在读取模型…':'选择模型'), effortText=view.effective?effortLabel(view.effective):'';
   const label=view.effective?effortLabel(view.effective):(defaults.loading?'读取中…':'默认');
   const defaultLabel=defaults.value?.model?`自动 · ${formatModelDisplayName(defaults.value.model)}`:'自动（Codex 配置）';
-  // A DSH conversation has no Codex model to name; the trigger says where its settings come from.
-  const onDsh=currentEngine()!=='codex';
-  $('model-trigger-name').textContent=onDsh?'DSH 配置模型':name;
-  $('model-trigger-effort').textContent=onDsh?'':effortText?' · '+effortText:'';
+  $('model-trigger-name').textContent=name;
+  $('model-trigger-effort').textContent=effortText?' · '+effortText:'';
   $('reasoning-model-name').title=modelView.source==='config'?`Codex 配置默认模型：${boundedText(modelView.id||'未知',512)}${modelView.outsideCatalog?'（不在当前模型目录）':''}`:name; $('reasoning-model-name').textContent=name; $('reasoning-label').textContent=label;
   sessionControls.render();
   $('reasoning-label').title=view.source==='override'?'显式发送所选思考强度':view.source==='inherited'?'沿用服务端线程设置；不发送强度覆盖':view.configUnsupported?`Codex 配置默认强度 ${effortLabel(view.configured)} 不在当前模型支持范围；不会发送`:view.configSupport==='unknown'?`Codex 配置默认强度 ${effortLabel(view.configured)} 是否被当前模型支持未知；不会发送`:view.source==='config'?'Codex 配置默认强度；发送时不写入覆盖值':defaults.loading?'正在读取 Codex 配置默认值；尚未发送任何设置':defaults.error?'Codex 配置默认值读取失败；发送时不写入覆盖值，可打开模型列表重试':'未读取 Codex 配置默认值；发送时不写入覆盖值';
   effortSlider.render(JSON.stringify([state.serverInstance,state.thread?.id,active.id]),view,$('effort').disabled,view.effective?effortAccessibleLabel(view.effective)+(view.source==='config'?'（Codex 配置默认）':view.source==='inherited'?'（继承线程设置）':'（显式发送）'):view.configUnsupported?`配置强度 ${effortAccessibleLabel(view.configured)} 不被当前模型支持`:view.configSupport==='unknown'?`配置强度 ${effortAccessibleLabel(view.configured)} 是否被当前模型支持未知`:'默认强度未知');
   const entries=[{model:'',displayName:defaultLabel},...state.models.filter(m=>!m.hidden)];if($('model').value&&!entries.some(entry=>entry.model===$('model').value))entries.push({model:$('model').value,displayName:$('model').value+'（目录外）'});
   // Repainting an active turn must not replace the focused model menu item.
-  const menuState=JSON.stringify([entries.map(({model,displayName,inputModalities})=>[model,displayName,inputModalities]),$('model').value,defaults.loading,defaults.error]);
+  const menuState=JSON.stringify(['codex',entries.map(({model,displayName,inputModalities})=>[model,displayName,inputModalities]),$('model').value,defaults.loading,defaults.error]);
   if(renderedModelOptions===menuState)return;
   renderedModelOptions=menuState;
   const options=document.createDocumentFragment();for(const entry of entries){const button=el('button','model-option');button.type='button';button.setAttribute('aria-pressed',String(entry.model===$('model').value));button.title=entry.model?`${formatModelDisplayName(entry.displayName||entry.model)} · ${entry.model} · ${imageCapabilityLabel(entry)}`:'使用 Codex 配置中的当前模型';button.append(el('span','',formatModelDisplayName(entry.displayName||entry.model)),entry.model===$('model').value?icon(document,'check',{size:15}):el('span'));button.addEventListener('click',()=>{chooseModel(entry.model);showReasoningPane();$('reasoning-range').disabled?$('model-list-open').focus():$('reasoning-range').focus();});options.append(button);}
@@ -2134,6 +2410,7 @@ async function loadModels(current=()=>true) {
   // Navigation can change the current selection while the catalog is loading.
   state.models=rows;
   state.modelProviderId=providerId;
+  if(typeof currentEngine==='function'&&currentEngine()!=='codex')return;
   const select=$('model'),previous=select.value;
   select.replaceChildren(new Option('使用默认模型',''));
   for(const model of rows.filter(row=>!row.hidden))select.append(new Option(formatModelDisplayName(model.displayName||model.model),model.model));
@@ -2231,7 +2508,7 @@ function onEvent(message) {
   if(message.method==='bridge/pricingChanged'){sessionUsage.refresh(false);statsView.usageUpdated();return;}
   if(message.method==='bridge/providerLogin'){providersView.updateLogin(message.params);return;}
   if(message.method==='bridge/accountLogin'){accountLoginPanel.update(message.params);if(['completed','loggedOut'].includes(message.params?.state)){accountIdentity.reset();resetAccountScopedViews('账户已改变');}return;}
-  if(message.method==='thread/tokenUsage/updated'){if(!state.connected)return;const snapshot=contextSnapshot(message.params);if(snapshot){cacheContext(snapshot,'live');if(snapshot.threadId===state.thread?.id)renderContext();}statsView.usageUpdated();return;}
+  if(message.method==='thread/tokenUsage/updated'){if(!state.connected&&message.params?.engine!=='dsh'&&currentEngine()!=='dsh')return;const snapshot=contextSnapshot(message.params);if(snapshot){cacheContext(snapshot,'live');if(snapshot.threadId===state.thread?.id)renderContext();}statsView.usageUpdated();return;}
   if(message.method==='bridge/threadReads'){
     const {scope, reads} = message.params;
     const changedScope = threadReadReporter.connect(scope);
@@ -2349,7 +2626,7 @@ async function syncStatus() {
   if(status.appUpdate&&aboutView===desktopAbout&&desktopAbout.revision===updateRevision)applyAutomaticUpdate(status.appUpdate);
   $('open-browser').hidden=!window.codeCangBrowser||!state.desktop||state.lan;
   applyThreadSessions(status.threadSessions); const pending = new Map(); for (const request of status.pendingRequests || []) if (validRequestId(request?.id)&&!browserPreview.handle(request)) { const key = requestKey(request.id), known = state.requests.get(key); pending.set(key, known && known.bridgeRequestToken === request.bridgeRequestToken ? known : request); } state.requests = pending; renderRequests();
-  if (status.demo) notice('当前是演示模式：仅测试界面和协议，不会调用真实模型。'); engineOnboarding.start(); return status;
+  if (status.demo) notice('当前是演示模式：仅测试界面和协议，不会调用真实模型。'); engineOnboarding.start(); if(state.dshMain.available&&!state.lan&&!state.demo&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels(); return status;
 }
 async function events() {
   let delay = 1000; let reconnected = false;
@@ -2395,7 +2672,7 @@ $('prompt').addEventListener('paste', event => {
   const files = pastedFiles(event.clipboardData);
   if (!files.length) return;
   event.preventDefault();
-  if (!state.connected) { notice('尚未连接 Codex，粘贴的附件没有添加。', true); return; }
+  if (!engineAvailable(currentEngine())) { notice(engineUnavailableReason(currentEngine()) + ' 粘贴的附件没有添加。', true); return; }
   if (state.uploadingImages || state.sending) { notice('正在处理上一批附件或发送，粘贴的附件没有添加；完成后请再粘贴一次。', true); return; }
   const batch = classifyPaste(files, attachmentDraft.values().length + fileAttachmentDraft.values().length);
   if (batch.errors.length) { notice('粘贴的附件没有添加：' + batch.errors.join('；'), true); return; }
@@ -2442,7 +2719,7 @@ $('stop').addEventListener('click', async () => {
   const threadId = state.thread?.id, turnId = state.turnId;
   if (!threadId || !turnId || state.interruptingTurns.has(turnId) || pendingMutations.has('turn/interrupt', threadId, turnId)) return;
   state.interruptingTurns.add(turnId); updateControls();
-  try { await performMutation('turn/interrupt', { threadId, turnId }); if (state.thread?.id === threadId && !state.terminalTurns.has(turnId)) activity('已请求停止，等待 Codex 确认…'); }
+  try { await performMutation('turn/interrupt', { threadId, turnId }); if (state.thread?.id === threadId && !state.terminalTurns.has(turnId)) activity(`已请求停止，等待 ${currentEngine()==='dsh'?'DSH':'Codex'} 确认…`); }
   catch (e) { if (outcomeFromError(e) !== 'unknown') state.interruptingTurns.delete(turnId); notice(`停止请求${outcomeFromError(e) === 'unknown' ? '结果未知，正在自动同步状态' : '失败'}：${e.message}`, true); updateControls(); }
 });
 $('add-project').addEventListener('click',addProject);
@@ -2653,7 +2930,7 @@ function showMutationFailure(error, label) {
   const unknown = outcomeFromError(error) === 'unknown'; notice(`${label}${unknown ? '结果未知，正在自动同步原请求状态，不会自动重发。' : '未完成，没有自动重发。'} ${error.message}`, true);
 }
 function canManageThread(thread = state.thread, action) {
-  if (!thread?.id || !state.connected || !state.serverInstance || state.sending || pendingMutations.storageError) return false;
+  if (!thread?.id || !engineAvailable(threadEngine(thread)) || !state.serverInstance || state.sending || pendingMutations.storageError) return false;
   const id = thread.id, session = sessionFor(id), activeTurn = state.activeTurns.get(id);
   if (state.thread?.id === id && state.loadingThread || session?.state === 'unknown' ||
       threadPendingRecords(id).length || scopedPending('chat',{threadId:id}).length) return false;

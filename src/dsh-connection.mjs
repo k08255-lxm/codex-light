@@ -10,7 +10,7 @@ const strict=(input,allowed)=>{if(!plain(input)||Object.keys(input).some(key=>!a
 const json=file=>{const stat=fs.statSync(file);if(!stat.isFile()||stat.size>128*1024)throw error('INVALID_INSTALLATION','组件配置文件无效');return JSON.parse(fs.readFileSync(file,'utf8'));};
 const managed=new Set(['mdm','system','enterpriseManaged','legacyManagedConfigTomlFromFile','legacyManagedConfigTomlFromMdm']);
 const SERVER='dsh_subagent',PROFILE='codex-light-bridge';
-const modelSettings=()=>import('../components/dsh-bridge/src/model-defaults.mjs').catch(()=>{throw error('DSH_COMPONENT_UNAVAILABLE','随包 DSH 桥缺少模型设置组件',503);});
+const modelSettings=()=>import('./dsh-host/model-defaults.mjs').catch(()=>{throw error('DSH_COMPONENT_UNAVAILABLE','随包 DSH 桥缺少模型设置组件',503);});
 const runCatalog = promisify(execFile);
 
 /** Both startup and manual connection use this verified installation and registration. */
@@ -22,13 +22,16 @@ export class BundledDshBridge {
  async modelStatus(){return (await modelSettings()).readModelDefaults(this.configDir);}
  async saveModel(value){return (await modelSettings()).saveModelDefaults(this.configDir,value);}
  async dismissModelReminder(){return (await modelSettings()).dismissModelReminder(this.configDir);}
- constructor({componentRoot=fileURLToPath(new URL('../components/dsh-bridge/',import.meta.url)),env=process.env,home=os.homedir(),stateRoot,spawnSyncFn=spawnSync,runCatalogFn=runCatalog}={}){this.root=path.resolve(componentRoot);this.env=env;this.home=home;this.dshHome=env.DSH_HOME&&path.isAbsolute(env.DSH_HOME)?env.DSH_HOME:path.join(home,'.dsh');this.stateRoot=stateRoot||(process.platform==='win32'?path.join(env.LOCALAPPDATA||path.join(home,'AppData','Local'),'CodexLight','dsh'):path.join(env.XDG_DATA_HOME||path.join(home,'.local','share'),'codex-light','dsh'));this.configDir=path.join(this.stateRoot,'config');this.stateDir=path.join(this.stateRoot,'state');this.spawnSync=spawnSyncFn;this.runCatalog=runCatalogFn;}
+ constructor({componentRoot=fileURLToPath(new URL('../components/dsh-bridge/',import.meta.url)),bridgeManager=null,env=process.env,home=os.homedir(),stateRoot,spawnSyncFn=spawnSync,runCatalogFn=runCatalog}={}){this.bridgeManager=bridgeManager;this._staticRoot=path.resolve(componentRoot);this.env=env;this.home=home;this.dshHome=env.DSH_HOME&&path.isAbsolute(env.DSH_HOME)?env.DSH_HOME:path.join(home,'.dsh');this.stateRoot=stateRoot||(process.platform==='win32'?path.join(env.LOCALAPPDATA||path.join(home,'AppData','Local'),'CodexLight','dsh'):path.join(env.XDG_DATA_HOME||path.join(home,'.local','share'),'codex-light','dsh'));this.configDir=path.join(this.stateRoot,'config');this.stateDir=path.join(this.stateRoot,'state');this.spawnSync=spawnSyncFn;this.runCatalog=runCatalogFn;}
+ get root(){return this.bridgeManager?this.bridgeManager.activeRoot():this._staticRoot;}
+ set root(value){this._staticRoot=path.resolve(value);}
+ ownsRoot(candidate){if(typeof candidate!=='string'||!candidate)return false;const resolved=path.resolve(candidate);return resolved===this.root||(this.bridgeManager?this.bridgeManager.ownsRoot(resolved):false);}
  async modelCatalog(){
   const {modelChoices}=await modelSettings();
   let providers={},catalog={},catalogError=null,installation=null;
   const file=path.join(this.configDir,'installation.json');
   if(fs.existsSync(file)){
-   try{const installed=json(file);if(installed.owner==='codex-light'&&installed.root===this.root)installation=installed;}catch{}
+   try{const installed=json(file);if(installed.owner==='codex-light'&&this.ownsRoot(installed.root))installation=installed;}catch{}
   }
   try{
    const sources=new ProviderSources({configDir:this.configDir,stateDir:this.stateDir,home:installation?.env?.DSH_HOME||this.dshHome,sourcePath:installation?.env?.DSH_DESKTOP_PROVIDER_CONFIG});
@@ -55,11 +58,13 @@ export class BundledDshBridge {
  }
  bundled(){
   try {
+   const resolved=this.bridgeManager?this.bridgeManager.resolve():null;
+   const extra=resolved?{source:resolved.source,baselineVersion:resolved.baselineVersion,dshRuntime:resolved.dshRuntime,contractVersion:resolved.contractVersion}:{};
    const manifest=json(path.join(this.root,'manifest.json'));
    if(Object.hasOwn(manifest,'format')) {
     // A damaged release must never fall back to whatever dependencies happen to be installed.
     const verified=verifyDshBundle(this.root);
-    return {available:true,version:verified.version,dependenciesReady:true};
+    return {available:true,version:verified.version,dependenciesReady:true,...extra};
    }
    // Source checkouts remain usable after a real dependency install. Package metadata
    // alone is not evidence that the executable dependency graph exists.
@@ -71,7 +76,7 @@ export class BundledDshBridge {
     const file=fs.realpathSync(require.resolve(name)),relative=path.relative(modules,file);
     return relative&&!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative)&&fs.statSync(file).isFile();
    });
-   return {available:true,version:manifest.version,dependenciesReady:ready};
+   return {available:true,version:manifest.version,dependenciesReady:ready,...extra};
   }catch{return {available:false,version:null,dependenciesReady:false};}
  }
  executable(value){if(typeof value!=='string'||!path.isAbsolute(value)||value.length>4096||/[\x00-\x1f\x7f]/.test(value)||path.basename(value).toLowerCase()!=='deepseek harness.exe')return null;try{const full=fs.realpathSync(value);if(!fs.statSync(full).isFile()||!fs.statSync(path.join(path.dirname(full),'resources','app.asar')).isFile())return null;return full;}catch{return null;}}
@@ -91,7 +96,9 @@ export class BundledDshBridge {
  probeResult(executablePath,result){
   let info;try{info=JSON.parse(result.stdout.trim());}catch{}
   if(result.error||result.status!==0||info?.name!=='@deepseek-ai/dsh-desktop-host'||info.sqlite!==true)throw error('DSH_RUNTIME_UNSUPPORTED','未检测到 DSH 桌面版的 Node/SQLite 运行环境');
-  const {supported,nodeRequirement,supportsNode}=createRequire(import.meta.url)(path.join(this.root,'src','runtime-versions.cjs'));
+  const req=createRequire(import.meta.url),versionsPath=path.join(this.root,'src','runtime-versions.cjs');
+  try{delete req.cache[req.resolve(versionsPath)];}catch{}
+  const {supported,nodeRequirement,supportsNode}=req(versionsPath);
   const requirement=nodeRequirement(info.version);
   if(!requirement)throw error('DSH_RUNTIME_UNSUPPORTED',`当前桥支持 DSH ${supported}`);
   if(!supportsNode(info.version,info.node))throw error('DSH_RUNTIME_UNSUPPORTED',`DSH ${info.version} 需要 Node ${requirement}，检测到 ${info.node}`);
@@ -102,7 +109,11 @@ export class BundledDshBridge {
  owns(value){
   if(typeof value?.command!=='string'||path.basename(value.command).toLowerCase()!=='deepseek harness.exe')return false;
   const expected=this.registration(value.command).args;
-  return Array.isArray(value.args)&&value.args.length===expected.length&&expected.every((arg,i)=>arg===value.args[i])&&
+  if(!Array.isArray(value.args)||value.args.length!==expected.length||value.args[0]!==expected[0]||value.args[2]!==expected[2]||value.args[3]!==expected[3])return false;
+  const script=value.args[1];
+  if(typeof script!=='string')return false;
+  const srcDir=path.dirname(script),candidateRoot=path.basename(srcDir)==='src'&&path.basename(script)==='light-entry.mjs'?path.dirname(srcDir):'';
+  return this.ownsRoot(candidateRoot)&&
    value.env?.CODEX_LIGHT_DSH_BRIDGE==='1'&&value.env.DSH_SUBAGENT_CONFIG===this.configDir&&value.env.DSH_SUBAGENT_STATE===this.stateDir;
  }
  prepare(probe,defaults={},migrationSource){
@@ -113,7 +124,8 @@ export class BundledDshBridge {
   const envHash=env=>createHash('sha256').update(JSON.stringify(env)).digest('hex');
   if(fs.existsSync(installationFile)){
    existing=json(installationFile);
-   if(existing.owner!=='codex-light'||existing.root!==this.root)throw error('DSH_STATE_CONFLICT','Light 桥状态目录已被其他安装占用，未覆盖');
+   if(existing.owner!=='codex-light'||!this.ownsRoot(existing.root))throw error('DSH_STATE_CONFLICT','Light 桥状态目录已被其他安装占用，未覆盖');
+   if(path.resolve(existing.root)!==this.root)refresh=true;
    const imported=existing.migratedFrom;
    if(migrationSource&&imported?.source===migrationSource&&envHash(existing.env)===imported.envHash)refresh=true;
    else if(Object.entries(defaults).some(([key,value])=>existing.env?.[key]!==value))
@@ -167,7 +179,11 @@ export class DshConnectionService {
  async modelStatus(input={}) {
   strict(input,['mode']);
   if(this.demo)return {available:false};
-  const bundle=this.selectBundle(input.mode);
+  let bundle;
+  if(this.bundles&&input.mode===undefined){
+   const preferred=Object.hasOwn(this.bundles,'native-wsl')?'native-wsl':Object.keys(this.bundles)[0];
+   bundle=this.bundles[preferred];
+  }else bundle=this.selectBundle(input.mode);
   const [settings,catalog]=await Promise.all([bundle.modelStatus(),bundle.modelCatalog?.()]);
   return {available:true,...settings,...catalog};
  }
@@ -303,5 +319,23 @@ export class DshConnectionService {
   }
  }
  async plan(input={}){strict(input,['executablePath','mode']);const bundle=this.selectBundle(input.mode);if(this.demo)throw error('DSH_DEMO_DISABLED','演示模式不注册 MCP');const bundled=await bundle.bundled();if(!bundled.available||!bundled.dependenciesReady)throw error('DSH_COMPONENT_UNAVAILABLE','随包 DSH 桥或依赖未就绪',503);const config=await this.read();if(config.exists)throw error('MCP_ALREADY_CONFIGURED','已存在 DSH MCP 配置，已保留，不会覆盖',409);if(!config.writable)throw error('CODEX_CONFIG_READONLY','Codex 用户配置不可写',409);const candidate=input.executablePath??(await bundle.detect()).executablePath,probe=await bundle.probe(candidate),id=randomUUID(),expiresAt=this.clock()+300000;for(const [key,plan] of this.plans)if(plan.expiresAt<this.clock())this.plans.delete(key);if(this.plans.size>=8)throw error('TOO_MANY_PLANS','已有过多连接计划，请稍后再试',429);this.plans.set(id,{mode:input.mode,version:config.version,probe,expiresAt,state:'prepared'});return {planId:id,mode:input.mode,capabilities:await bundle.capabilities?.()??null,expiresAt,serverName:SERVER,dsh:{executablePath:probe.executablePath,version:probe.version},scope:'user',preservesExisting:true};}
- async connect(input){strict(input,['planId','confirmed']);if(input.confirmed!==true||typeof input.planId!=='string')throw error('CONFIRMATION_REQUIRED','请明确确认连接操作');const plan=this.plans.get(input.planId);if(!plan||plan.expiresAt<this.clock())throw error('PLAN_EXPIRED','连接计划已失效，请重新检查',409);if(plan.state!=='prepared')throw error('CONNECTION_ALREADY_ATTEMPTED','这次连接请求已经处理，请刷新连接状态',409);if(this.pending)throw error('CONNECTION_BUSY','已有 DSH 连接操作正在处理',409);this.pending=true;const bundle=this.selectBundle(plan.mode);let writeStarted=false;try{const fresh=await this.read();if(fresh.exists)throw error('MCP_ALREADY_CONFIGURED','已有 DSH MCP 配置，已保留，不会覆盖',409);if(!fresh.writable||fresh.version!==plan.version)throw error('REVISION_CONFLICT','Codex 配置已变化，请重新检查连接',409);const bundled=await bundle.bundled();if(!bundled.available||!bundled.dependenciesReady)throw error('DSH_COMPONENT_UNAVAILABLE','Bundled DSH component verification failed',503);await bundle.prepare(plan.probe);plan.state='attempted';writeStarted=true;const written=await this.rpc.call('config/batchWrite',{edits:[{keyPath:'mcp_servers.'+SERVER,value:await bundle.registration(plan.probe.executablePath,plan.probe),mergeStrategy:'replace'}],expectedVersion:fresh.version,reloadUserConfig:false});if(!['ok','okOverridden'].includes(written?.status))throw Error('unknown write status');if(written.status==='okOverridden')return {registered:true,registration:{state:'unknown',serverName:SERVER},reload:{queued:false,error:{code:'MCP_CONFIG_OVERRIDDEN',message:'用户配置已写入，但被更高优先级配置覆盖'}},runtime:{state:null},warning:'已保存但未生效，请检查 Codex 管理配置'};let queued=false;try{await this.rpc.call('config/mcpServer/reload');queued=true;}catch{}return {registered:true,registration:{state:'bundled',serverName:SERVER},reload:{queued,error:queued?null:{code:'MCP_RELOAD_PENDING',message:'已注册；此客户端暂未完成 MCP 刷新，请重新打开会话'}},runtime:{state:null},warning:queued?null:'配置已写入，尚未确认运行时连接'};}catch(e){if(writeStarted)throw error('CONNECTION_OUTCOME_UNKNOWN','未收到配置写入结果，请刷新连接状态',500,'unknown');throw e;}finally{this.pending=false;}}
+  async connect(input){strict(input,['planId','confirmed']);if(input.confirmed!==true||typeof input.planId!=='string')throw error('CONFIRMATION_REQUIRED','请明确确认连接操作');const plan=this.plans.get(input.planId);if(!plan||plan.expiresAt<this.clock())throw error('PLAN_EXPIRED','连接计划已失效，请重新检查',409);if(plan.state!=='prepared')throw error('CONNECTION_ALREADY_ATTEMPTED','这次连接请求已经处理，请刷新连接状态',409);if(this.pending)throw error('CONNECTION_BUSY','已有 DSH 连接操作正在处理',409);this.pending=true;const bundle=this.selectBundle(plan.mode);let writeStarted=false;try{const fresh=await this.read();if(fresh.exists)throw error('MCP_ALREADY_CONFIGURED','已有 DSH MCP 配置，已保留，不会覆盖',409);if(!fresh.writable||fresh.version!==plan.version)throw error('REVISION_CONFLICT','Codex 配置已变化，请重新检查连接',409);const bundled=await bundle.bundled();if(!bundled.available||!bundled.dependenciesReady)throw error('DSH_COMPONENT_UNAVAILABLE','Bundled DSH component verification failed',503);await bundle.prepare(plan.probe);plan.state='attempted';writeStarted=true;const written=await this.rpc.call('config/batchWrite',{edits:[{keyPath:'mcp_servers.'+SERVER,value:await bundle.registration(plan.probe.executablePath,plan.probe),mergeStrategy:'replace'}],expectedVersion:fresh.version,reloadUserConfig:false});if(!['ok','okOverridden'].includes(written?.status))throw Error('unknown write status');if(written.status==='okOverridden')return {registered:true,registration:{state:'unknown',serverName:SERVER},reload:{queued:false,error:{code:'MCP_CONFIG_OVERRIDDEN',message:'用户配置已写入，但被更高优先级配置覆盖'}},runtime:{state:null},warning:'已保存但未生效，请检查 Codex 管理配置'};let queued=false;try{await this.rpc.call('config/mcpServer/reload');queued=true;}catch{}return {registered:true,registration:{state:'bundled',serverName:SERVER},reload:{queued,error:queued?null:{code:'MCP_RELOAD_PENDING',message:'已注册；此客户端暂未完成 MCP 刷新，请重新打开会话'}},runtime:{state:null},warning:queued?null:'配置已写入，尚未确认运行时连接'};}catch(e){if(writeStarted)throw error('CONNECTION_OUTCOME_UNKNOWN','未收到配置写入结果，请刷新连接状态',500,'unknown');throw e;}finally{this.pending=false;}}
+ async syncManagedRegistration(){
+  if(this.demo||!this.rpc?.connected)return {synced:false,reason:'notConnected'};
+  try{
+   const config=await this.read();
+   if(!config.exists||!config.writable||!(await this.bundle.owns(config.value)))return {synced:false,reason:'notManaged'};
+   const executablePath=this.bundle.executable(config.value?.command);
+   if(!executablePath)return {synced:false,reason:'executableMissing'};
+   const nextReg=this.bundle.registration(executablePath);
+   if(JSON.stringify(config.value?.args)===JSON.stringify(nextReg.args))return {synced:true,unchanged:true};
+   const probe=await this.bundle.probeForDefault(executablePath);
+   this.bundle.prepare(probe);
+   const written=await this.rpc.call('config/batchWrite',{edits:[{keyPath:'mcp_servers.'+SERVER,value:{...config.value,args:nextReg.args},mergeStrategy:'replace'}],expectedVersion:config.version,reloadUserConfig:false});
+   if(!['ok','okOverridden'].includes(written?.status))return {synced:false,reason:'writeFailed'};
+   let reloadQueued=false;
+   try{await this.rpc.call('config/mcpServer/reload');reloadQueued=true;}catch{}
+   return {synced:true,reloadQueued};
+  }catch{return {synced:false,reason:'failed'};}
+ }
 }

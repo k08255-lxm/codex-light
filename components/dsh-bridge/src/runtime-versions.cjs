@@ -1,7 +1,11 @@
 // Match the CLI engines of the supported releases. Desktop probes pass the
 // actual Electron Node version, while WSL passes the selected Linux Node.
-const modern = ['0.2.3-alpha.2','0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.2'];
+const modern = ['0.2.3-alpha.2','0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4'];
+const cordisInSdk = new Set(['0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4']);
 const supported = ['0.2.2','0.2.3-alpha.1',...modern].join(' / ');
+function hasCordisInSdk(version) {
+  return cordisInSdk.has(version);
+}
 function nodeRequirement(version) {
   if (/^0\.2\.2(?:-[\w.-]+)?$/.test(version)) return '>=22.15.0';
   if (version === '0.2.3-alpha.1') return '>=24.9.0';
@@ -19,4 +23,4 @@ function supportsNode(version,node) {
     default: return false;
   }
 }
-module.exports = {supported,nodeRequirement,supportsNode};
+module.exports = {supported,nodeRequirement,supportsNode,hasCordisInSdk};

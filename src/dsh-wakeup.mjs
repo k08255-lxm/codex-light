@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
-import {readQueueDescriptor,verifyQueueEnvelope} from '../components/dsh-bridge/src/callback-queue.mjs';
+import {readQueueDescriptor,verifyQueueEnvelope} from './dsh-host/callback-queue.mjs';
 import {DshChildApprovals} from './dsh-child-approvals.mjs';
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9._:-]{1,256}$/.test(v);
 function safeDirectory(dir){for(let p=path.resolve(dir);;p=path.dirname(p)){if(fs.existsSync(p)&&fs.lstatSync(p).isSymbolicLink())throw Error('Callback state must not use links');if(p===path.dirname(p))break;}fs.mkdirSync(dir,{recursive:true,mode:0o700});if(!fs.lstatSync(dir).isDirectory())throw Error('Invalid callback directory');}

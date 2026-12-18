@@ -3,8 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
-import {createRequire} from 'node:module';
-import {fileURLToPath} from 'node:url';
+import {loadYaml} from './dsh-host/yaml.mjs';
 
 export const DSH_PROVIDER_SOURCES_VERSION=1;
 const MAX_BYTES=512*1024,MAX_SOURCES=8;
@@ -73,9 +72,8 @@ function validateProviders(providers){
 }
 function publicProviders(providers){return Object.entries(providers).map(([id,row])=>({id,api:row.api??null,baseURL:row.baseURL??null,modelCount:Array.isArray(row.models)?row.models.length:null}));}
 
-export function yamlParser({home=os.homedir(),cli}={}){
- const candidates=[fileURLToPath(import.meta.url),fileURLToPath(new URL('../components/dsh-bridge/package.json',import.meta.url)),...(cli?[cli]:[]),path.join(home,'profiles','package.json'),path.join(home,'profiles','node_modules','yaml','package.json')];
- let YAML;for(const file of candidates){try{const req=createRequire(file);YAML=file.endsWith(path.join('yaml','package.json'))?req(file.replace(/package\.json$/,'dist/index.js')):req('yaml');if(typeof YAML.parseDocument==='function')break;}catch{}}
+export function yamlParser({home=os.homedir(),cli,bridgeRoot}={}){
+ const YAML=loadYaml({home,cli,bridgeRoot});
  if(!YAML)throw fail('DSH_PARSER_UNAVAILABLE','找不到已安装 DSH 的 YAML 解析器',503);
  return text=>{try{const doc=YAML.parseDocument(text,{version:'1.2',uniqueKeys:true});if(doc.errors.length||doc.warnings.length)throw Error();return doc.toJS({maxAliasCount:0});}catch{throw fail('INVALID_YAML','配置 YAML 无效，或含重复键、别名、自定义标签');}};
 }

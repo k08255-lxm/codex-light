@@ -88,8 +88,16 @@ test('authenticated desktop HTTP round trip feeds a new runtime, preserves YAML 
   const [,removed]=await post('remove',{id:'gemini',expectedRevision:added.revision,targetId:added.selectedTargetId});
   assert.deepEqual(removed.providers.map(x=>x.id),['gateway']);
   const before=fs.readFileSync(f.file);
-  assert.equal((await post('save',{...add,apiKey:'PRIVATE_MARKER',expectedRevision:removed.revision}))[0],400);
-  assert.equal((await post('save',{...add,baseURL:'https://x.invalid/?auth=PRIVATE_MARKER',expectedRevision:removed.revision}))[0],400);
+  // Saving an API key writes the secret ONLY to private provider.json, never to cordis.patch.yml and never echoed back.
+  const [withKeyStatus,withKey]=await post('save',{...add,apiKey:'DSH_SECRET_TOKEN_XYZ',expectedRevision:removed.revision});
+  assert.equal(withKeyStatus,200);
+  assert.ok(!JSON.stringify(withKey).includes('DSH_SECRET_TOKEN_XYZ'));
+  assert.equal(withKey.providers.find(x=>x.id==='gemini').hasApiKey,true);
+  assert.equal(withKey.providers.find(x=>x.id==='gemini').apiKeySource,'saved');
+  assert.ok(!fs.readFileSync(f.file,'utf8').includes('DSH_SECRET_TOKEN_XYZ'));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.configDir,'provider.json'),'utf8'))[profile.apiKeyEnv],'DSH_SECRET_TOKEN_XYZ');
+  const [,cleaned]=await post('remove',{id:'gemini',expectedRevision:withKey.revision,targetId:withKey.selectedTargetId});
+  assert.equal((await post('save',{...add,baseURL:'https://x.invalid/?auth=PRIVATE_MARKER',expectedRevision:cleaned.revision}))[0],400);
   assert.deepEqual(fs.readFileSync(f.file),before);
   const lan=await app.lan.enable({address:'192.168.77.19'}),token=new URL(lan.url).hash.slice(7);
   for(const action of ['list','save','remove']){

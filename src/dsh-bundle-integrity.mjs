@@ -26,6 +26,8 @@ export function verifyDshBundle(root){
  const manifestPath=path.join(root,'manifest.json');if(fs.lstatSync(manifestPath).isSymbolicLink()||fs.statSync(manifestPath).size>4*1024*1024)throw Error('Invalid bundle manifest file');
  const m=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
  if(m.format!==DSH_BUNDLE_FORMAT||m.component!=='codex-light-dsh-bridge'||m.entry!=='src/light-entry.mjs'||m.licenses!=='licenses/manifest.json'||m.builder?.name!=='esbuild'||m.builder.version!=='0.25.12')throw Error('Unsupported bridge bundle');
+ if(m.bridgeContractVersion!==undefined&&(!Number.isSafeInteger(m.bridgeContractVersion)||m.bridgeContractVersion<1))throw Error('Invalid bridge contract version');
+ if(m.minAppVersion!==undefined&&(typeof m.minAppVersion!=='string'||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(m.minAppVersion)))throw Error('Invalid bridge minimum app version');
  hashMap(m.files,'output manifest');hashMap(m.sourceFiles,'source manifest');
  if(!hex.test(m.lockSha256)||!hex.test(m.builder.lockSha256)||m.sourceSha256!==sourceDigest(m.sourceFiles)||Object.hasOwn(m.files,'manifest.json'))throw Error('Invalid bundle provenance');
  const actual=bundleFiles(root);delete actual['manifest.json'];

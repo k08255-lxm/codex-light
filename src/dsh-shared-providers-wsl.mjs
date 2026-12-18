@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {ProviderSources} from './dsh-provider-sources.mjs';
 import {DshSharedProviders} from './dsh-shared-providers.mjs';
-import {readModelDefaults} from '../components/dsh-bridge/src/model-defaults.mjs';
+import {readModelDefaults} from './dsh-host/model-defaults.mjs';
 
 /** Use the native bridge's prepared installation, including its explicit provider source. */
 export async function nativeSharedProviders(action,input,{home=os.homedir(),loadProtocols}={}) {

@@ -90,6 +90,7 @@ import { DshReadService } from './dsh-read.mjs';
 import {DshConfigSourcesService,discoverDshInstallation} from './dsh-config-sources.mjs';
 import {DshProviderManagement} from './dsh-provider-management.mjs';
 import {BundledDshBridge,DshConnectionService} from './dsh-connection.mjs';
+import {DshBridgeManager} from './dsh-bridge-manager.mjs';
 import {DshDefaultConnection} from './dsh-default-connection.mjs';
 import {PrReviewService} from './pr-review.mjs';
 import {SessionDefaultsService} from './session-defaults.mjs';
@@ -177,7 +178,7 @@ publicFiles['/ui/panel-resize.js']='ui/panel-resize.js';publicFiles['/ui/panel-r
 for(const file of ['history-auto-load.js','format.js','chart.js','stats-view.js','account-view.js','live-changes.js','views.css','paste.js','artifacts.js','agents.js','access.js','lan-view.js','tunnel-view.js','access-pairing-view.js','viewport.js','approvals-view.js','composer.js','dsh-view.js','preferences-view.js','remote-view.js','slash-menu.js','dsh-config-view.js','dsh-connection-view.js'])publicFiles['/ui/'+file]='ui/'+file;
 for(const file of ['app-confirm-dialog.js','lan-confirm-dialog.js','history-viewport.js','engine-onboarding.js','engine-onboarding.css','activity-feed.js','activity-feed.css','agent-notices.js','projects.js','project-navigation.js','project-navigation.css'])publicFiles['/'+file]=file;
 async function body(req,limit=512*1024){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw new Error('请求太大');chunks.push(chunk);}try{return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw new Error('无效 JSON');}}
-export async function createServer({client,cwd='',command='codex',demo=false,port=0,reopen=false,desktop=false,desktopUpdateTransport='msi',onDesktopTheme,onDesktopKeepAwake,onDesktopPickFolder,desktopBrowser=false,onDesktopLaunchInstaller,desktopStateRoot,nativeStorage,storageMaintenance,storageRoot,projectStore,projectsRoot,openProjectFolder=openProjectDirectory,fileAttachmentRoot,token=randomBytes(32).toString('hex'),prReviewService,runtimeManager,appUpdateService,contextHistoryReader=readInlineHistoryContext,statisticsRoot,lanOptions,tunnelPreferenceStore,sshRelayService,dshConfigSourcesService,dshSharedProvidersService,dshConnectionService,dshMainLauncher,reviewChildApproval,dshCallbackRoot,wslRuntimeService,wslSelectionStore:providedWslSelectionStore,engineNativeCandidate}={}){
+export async function createServer({client,cwd='',command='codex',demo=false,port=0,reopen=false,desktop=false,desktopUpdateTransport='msi',onDesktopTheme,onDesktopKeepAwake,onDesktopPickFolder,desktopBrowser=false,onDesktopLaunchInstaller,desktopStateRoot,nativeStorage,storageMaintenance,storageRoot,projectStore,projectsRoot,openProjectFolder=openProjectDirectory,fileAttachmentRoot,token=randomBytes(32).toString('hex'),prReviewService,runtimeManager,appUpdateService,contextHistoryReader=readInlineHistoryContext,statisticsRoot,lanOptions,tunnelPreferenceStore,sshRelayService,dshConfigSourcesService,dshSharedProvidersService,dshConnectionService,dshBridgeManager,dshMainLauncher,reviewChildApproval,dshCallbackRoot,wslRuntimeService,wslSelectionStore:providedWslSelectionStore,engineNativeCandidate}={}){
  let runtimeSource='configured',wslCandidate=null,wslLaunch=null,runtimeStartupError=null;
  const wslRuntime=wslRuntimeService||new WslRuntime();
  const wslSelectionStore=providedWslSelectionStore||new WslSelectionStore(desktopStateRoot?{root:desktopStateRoot}:{});
@@ -308,7 +309,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  await contextWindows.load();
  const modelWindowCatalog=()=>readModelWindowCatalog(wslActive
   ? (wslCandidate?wslPathToHost(wslCandidate.codexHome,wslCandidate.distribution):null) : rpc.codexHome);
- const desktopBridge=new BundledDshBridge();
+ const dshBridge=dshBridgeManager||new DshBridgeManager({demo});
+ const desktopBridge=new BundledDshBridge({bridgeManager:dshBridge});
  const dshMain=new DshMain({root:path.join(projectHistory.root,'dsh-main'),launcher:dshMainLauncher||new DshMainRuntime(desktopBridge,{demo,wsl:wslActive,candidate:wslCandidate,native:()=>dshConnection.bundles?.['native-wsl'],registration:localDshRegistration}),onEvent:observeEngine,onDelegate:(...args)=>delegation.run(...args),reviewApproval:reviewChildApproval??reviewDshChildApproval});
  const privateReviews=dshReviewThreads(rpc,projectHistory.root);
  const nativeVisiblePage=(method,params,options)=>privateReviews.page(p=>rpc.call(method,p,options),params);
@@ -798,9 +800,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    return args=>localDshEvents(effective,parent,args,runSources.for(effective));
  }});
  const probeConnection=()=>dsh.probeConnection(wslCandidate?.home||cwd||os.homedir());
- const dshConnection=dshConnectionService||new DshConnectionService({rpc,demo,bundle:desktopBridge,probeConnection,callbackStatus:()=>dshWakeup?{...dshWakeup.status(),...(dshWakeupError?{error:dshWakeupError}:{})}:null,...(wslCandidate?{bundles:{'native-wsl':new WslNativeDshBridge({candidate:wslCandidate,runtime:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath}),windows:new WslWindowsDshBridge({candidate:wslCandidate,wsl:wslRuntime,queueDescriptor:dshWakeup?.descriptorPath})}}:{})});
- const dshProviders=dshSharedProvidersService||new DshProviderManagement({desktop:desktopBridge,registration:async()=>{
-  if(!rpc.connected)throw new Error('DSH registration unavailable');
+ const dshConnection=dshConnectionService||new DshConnectionService({rpc,demo,bundle:desktopBridge,probeConnection,callbackStatus:()=>dshWakeup?{...dshWakeup.status(),...(dshWakeupError?{error:dshWakeupError}:{})}:null,...(wslCandidate?{bundles:{'native-wsl':new WslNativeDshBridge({candidate:wslCandidate,runtime:wslRuntime,bundle:desktopBridge,queueDescriptor:dshWakeup?.descriptorPath}),windows:new WslWindowsDshBridge({candidate:wslCandidate,wsl:wslRuntime,bundle:desktopBridge,queueDescriptor:dshWakeup?.descriptorPath})}}:{})});
+ const dshProviders=dshSharedProvidersService||new DshProviderManagement({desktop:desktopBridge,readCatalog:async()=>{if(!demo&&!client)await pricing.ensureFresh({metadata:true});return pricing.catalog;},registration:async()=>{
+  if(!rpc.connected){if(wslActive)throw new Error('DSH registration unavailable');return null;}
   const config=await dshConnection.read();
   return config.exists&&config.value?.enabled!==false?config.value:null;
  },wsl:wslRuntime,candidate:wslCandidate,nativeBundle:dshConnection.bundles?.['native-wsl'],windowsBundle:dshConnection.bundles?.windows,demo});
@@ -911,7 +913,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname.startsWith('/api/providers/'))requireLocalManagement(requestAccess);
     if(wslActive&&(url.pathname.startsWith('/api/dsh/config-sources/')||url.pathname.startsWith('/api/git/')&&url.pathname!=='/api/git/read')){json(res,409,{error:url.pathname.startsWith('/api/git/')?'WSL 模式暂不提供 Git 写操作；可读取状态和差异，暂存、提交和推送请在 WSL 终端操作。':'WSL 模式暂不支持编辑 Windows DSH 配置来源；可在 DSH 连接中选择 Windows DSH。',code:'WSL_UNSUPPORTED',outcome:'notExecuted'});return;}
     if(wslActive&&!wslCandidate&&url.pathname==='/api/git/read')throw Object.assign(new Error('所选 WSL 运行环境不可用，请恢复连接后读取 Git。'),{code:'WSL_RUNTIME_UNAVAILABLE',status:409,outcome:'notExecuted'});
-    if(['/api/dsh/config-sources/','/api/dsh/connection/','/api/dsh/providers/'].some(prefix=>url.pathname.startsWith(prefix))&&requestAccess!=='local'){json(res,403,{error:'DSH 配置和连接管理仅限本机',code:'LOCAL_ONLY',outcome:'notExecuted'});return;}
+    if(['/api/dsh/config-sources/','/api/dsh/connection/','/api/dsh/providers/','/api/dsh/bridge/'].some(prefix=>url.pathname.startsWith(prefix))&&requestAccess!=='local'){json(res,403,{error:'DSH 配置和连接管理仅限本机',code:'LOCAL_ONLY',outcome:'notExecuted'});return;}
     if(url.pathname.startsWith('/api/storage/')&&requestAccess!=='local'){json(res,403,{error:'存储清理仅限本机，远程设备不能清理宿主数据',code:'LOCAL_ONLY',outcome:'notExecuted'});return;}
     if(storage.running&&req.method==='POST')throw Object.assign(new Error('本机存储维护中，请稍后再试'),{code:'STORAGE_BUSY',status:409,outcome:'notExecuted'});
     if(url.pathname.startsWith('/api/app-update/')&&requestAccess!=='local'){json(res,403,{error:'应用更新仅限本机操作',code:'LOCAL_ONLY',outcome:'notExecuted'});return;}
@@ -993,11 +995,22 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      const result=await dshConnection[action](input);
      if(action==='status'&&defaultDsh)result.defaultConnection=defaultDsh.status;
      if(action==='status'&&!demo&&!result.selectionRequired&&dshConnection.modelStatus)result.modelStatusAvailable=true;
+     if(action==='status')result.bridge=dshBridge.status();
      json(res,200,result);return;
+    }
+    if(url.pathname.startsWith('/api/dsh/bridge/')){
+     const action=url.pathname.slice('/api/dsh/bridge/'.length);
+     if(!['status','check','install','installLocal','rollback'].includes(action))throw Object.assign(new Error('未知 DSH 桥管理操作'),{code:'INVALID_INPUT',status:400});
+     const input=await body(req,action==='installLocal'?34*1024*1024:512*1024);
+     if(action==='status'){json(res,200,dshBridge.status());return;}
+     if(action==='check'){json(res,200,await dshBridge.check());return;}
+     const next=action==='install'?await dshBridge.install(input):action==='installLocal'?dshBridge.installLocal(input):dshBridge.rollback();
+     const registrationSync=await dshConnection.syncManagedRegistration();
+     json(res,200,{...next,registrationSync});return;
     }
     if(url.pathname.startsWith('/api/dsh/providers/')){
      const action=url.pathname.slice('/api/dsh/providers/'.length);
-     if(!['list','save','remove'].includes(action))throw Object.assign(new Error('未知 DSH 供应商操作'),{code:'INVALID_INPUT',status:400});
+     if(!['list','save','remove','models','test','balance','activate','export','import'].includes(action))throw Object.assign(new Error('未知 DSH 供应商操作'),{code:'INVALID_INPUT',status:400});
      json(res,200,await dshProviders.execute(action,await body(req)));return;
     }
     if(url.pathname.startsWith('/api/dsh/config-sources/')){
@@ -1193,11 +1206,19 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      json(res,200,saved);return;
     }
     if(url.pathname==='/api/session/reasoning'){
-     if(!input || typeof input!=='object' || Array.isArray(input) || Object.keys(input).some(key=>!['threadId','scope','model','effort'].includes(key)))throw new Error('对话模型设置参数无效。');
+     if(!input || typeof input!=='object' || Array.isArray(input) || Object.keys(input).some(key=>!['threadId','scope','provider','model','effort'].includes(key)))throw new Error('对话模型设置参数无效。');
      const {threadId,scope,...patch}=input;
      if(dshMain.has(threadId)){
-      if(scope!==undefined)throw Object.assign(new Error('DSH 会话使用创建时选择的模型。'),{code:'DSH_UNSUPPORTED'});
-      const t=dshMain.history.threads.get(threadId);json(res,200,{scope:'dsh-main',model:t.model,effort:t.effort});return;
+      const t=dshMain.history.threads.get(threadId);
+      if(scope===undefined){
+       if(Object.keys(patch).length)throw new Error('缺少对话设置标识。');
+       json(res,200,{scope:'dsh-main',provider:t.modelProvider??null,model:t.model??null,effort:t.effort??null});return;
+      }
+      if(scope!=='dsh-main')throw Object.assign(new Error('DSH 对话设置标识无效。'),{code:'INVALID_INPUT',status:400});
+      if(patch.effort!==undefined&&patch.effort!==null&&!['off','minimal','low','medium','high','xhigh','max'].includes(patch.effort))throw Object.assign(new Error('请选择有效的 DSH 思考强度。'),{code:'INVALID_INPUT',status:400});
+      if(patch.provider!==undefined&&patch.provider!==null&&(typeof patch.provider!=='string'||patch.provider.length>128))throw Object.assign(new Error('请选择有效的 DSH 供应商。'),{code:'INVALID_INPUT',status:400});
+      if(patch.model!==undefined&&patch.model!==null&&(typeof patch.model!=='string'||patch.model.length>256))throw Object.assign(new Error('请选择有效的 DSH 模型。'),{code:'INVALID_INPUT',status:400});
+      json(res,200,await dshMain.updateReasoning(threadId,patch));return;
      }
      const identity=await permissionIdentity(),generation=accountIdentityGeneration;
      const checkScope=()=>{if(generation!==accountIdentityGeneration || scope!==sessionPermissions.scope(identity))throw new Error('账户已变化，请重新打开此对话。');};
@@ -1957,7 +1978,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  })().catch(error=>{rpc.lastError=error.message;return null;});
  void started.then(()=>{if(!stopping&&rpc.connected)defaultDsh?.start();});
  void windowsMcp?.prepare(reloadComputerTools);
- return {runtimeDescriptor,server,lan,rpc,sessions,statistics,artifacts,operations,uploads,fileUploads,dsh,terminal,runtime,appUpdates,projectStore:projects,reopenEndpoint:reopener?.endpoint,origin,token,url:`${origin}/#token=${token}`,close,started};
+ return {runtimeDescriptor,server,lan,rpc,sessions,statistics,artifacts,operations,uploads,fileUploads,dsh,dshBridge,terminal,runtime,appUpdates,projectStore:projects,reopenEndpoint:reopener?.endpoint,origin,token,url:`${origin}/#token=${token}`,close,started};
 }
 if(process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){
  const args=process.argv.slice(2);const get=key=>args.includes(key)?args[args.indexOf(key)+1]:undefined;

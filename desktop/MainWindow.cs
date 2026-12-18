@@ -9,14 +9,25 @@ namespace CodexLight.Desktop;
 internal sealed class MainWindow : CaptionWindow {
  WebView2 view=new(){Dock=DockStyle.Fill};
  BrowserPreview? browserPreview;
+ Splitter? previewSplitter;
+ bool currentLightTheme;string currentVisualStyle="codex";
+ void DisposePreview(){
+  if(previewSplitter!=null){Controls.Remove(previewSplitter);previewSplitter.Dispose();previewSplitter=null;}
+  if(browserPreview!=null){Controls.Remove(browserPreview);browserPreview.Dispose();browserPreview=null;}
+ }
  void Preview(string json){
   if(origin==null||closing||failed)return;
   if(browserPreview==null||browserPreview.IsDisposed){
+   DisposePreview();
    browserPreview=new BrowserPreview(view.CoreWebView2.Environment,origin,message=>{
     if(!closing&&!failed&&LocalPathLinks.TrustedSource(view.CoreWebView2.Source,origin))
      view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message));
-   }) {Dock=DockStyle.Right,Width=Math.Min(ClientSize.Width/2,LogicalToDeviceUnits(700))};
+   },QueueExternal,currentLightTheme,currentVisualStyle) {Dock=DockStyle.Right,Width=Math.Min(ClientSize.Width/2,LogicalToDeviceUnits(700)),MinimumSize=new Size(LogicalToDeviceUnits(340),0)};
+   browserPreview.Disposed+=(_,_)=>{if(!IsDisposed&&previewSplitter!=null){Controls.Remove(previewSplitter);previewSplitter.Dispose();previewSplitter=null;}};
+   previewSplitter=new Splitter{Dock=DockStyle.Right,Width=LogicalToDeviceUnits(4),MinExtra=LogicalToDeviceUnits(420),MinSize=LogicalToDeviceUnits(340),BackColor=currentLightTheme?Color.FromArgb(224,228,235):Color.FromArgb(46,49,56)};
+   Controls.Add(previewSplitter);
    Controls.Add(browserPreview);
+   browserPreview.SendToBack();
    view.BringToFront();
   }
   browserPreview.Receive(json);
@@ -169,7 +180,7 @@ internal sealed class MainWindow : CaptionWindow {
    await core.AddScriptToExecuteOnDocumentCreatedAsync(questionNotifications.Script);
    core.PermissionRequested+=(_,e)=>{e.State=CoreWebView2PermissionState.Deny;e.Handled=true;};
    core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated)QueueExternal(e.Uri);};
-   core.NavigationStarting+=(_,e)=>{if(!IsOwn(e.Uri)){e.Cancel=true;if(e.IsUserInitiated && !e.IsRedirected)QueueExternal(e.Uri);}else{documentId++;browserPreview?.Dispose();SetImagePreviewOpen(false);pendingFileReferences.Clear();questionNotifications?.ClearAll();companion.Dispose();}};
+   core.NavigationStarting+=(_,e)=>{if(!IsOwn(e.Uri)){e.Cancel=true;if(e.IsUserInitiated && !e.IsRedirected)QueueExternal(e.Uri);}else{documentId++;DisposePreview();SetImagePreviewOpen(false);pendingFileReferences.Clear();questionNotifications?.ClearAll();companion.Dispose();}};
    core.FrameNavigationStarting+=(_,e)=>{e.Cancel=true;};
    core.LaunchingExternalUriScheme+=(_,e)=>{e.Cancel=true;};
    core.ServerCertificateErrorDetected+=(_,e)=>{e.Action=CoreWebView2ServerCertificateErrorAction.Cancel;};
@@ -247,7 +258,10 @@ internal sealed class MainWindow : CaptionWindow {
     if(fields==3){if(!message.TryGetProperty("visualStyle",out var visual)||visual.ValueKind!=JsonValueKind.String)throw new InvalidDataException();style=visual.GetString()!;if(!IsCaptionStyle(style))throw new InvalidDataException();}
     string? value=theme.GetString();if(value!="light"&&value!="dark")throw new InvalidDataException();
     if(closing||IsDisposed)return;
-    SetCaptionTheme(value=="light",style);loading.BackColor=BackColor;loading.ForeColor=ForeColor;
+    currentLightTheme=value=="light";currentVisualStyle=style;
+    SetCaptionTheme(currentLightTheme,currentVisualStyle);loading.BackColor=BackColor;loading.ForeColor=ForeColor;
+    browserPreview?.ApplyTheme(currentLightTheme,currentVisualStyle);
+    if(previewSplitter!=null)previewSplitter.BackColor=currentLightTheme?Color.FromArgb(224,228,235):Color.FromArgb(46,49,56);
    }
   }catch(OperationCanceledException){}catch{
    if(!closing&&!IsDisposed&&!updateShutdownAttempted){ShowFailure("本地界面通信已中断。请关闭并重新打开应用；未自动重发任务。");await StopBackendAsync();}

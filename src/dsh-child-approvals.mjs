@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {generateKeyPairSync,randomUUID,sign} from 'node:crypto';
 import {setTimeout as wait} from 'node:timers/promises';
-import {directory,put,readPacket,writePacket,scopeKey,sameScope,sameRequest,nonce,approvalId,leaseMs,requestDigest,reviewerMetadata} from '../components/dsh-bridge/src/approval-channel.mjs';
+import {directory,put,readPacket,writePacket,scopeKey,sameScope,sameRequest,nonce,approvalId,leaseMs,requestDigest,reviewerMetadata} from './dsh-host/approval-channel.mjs';
 
 const stale=()=>Object.assign(Error('此 DSH 审批已失效，请刷新对话。'),{status:409,code:'STALE_APPROVAL',outcome:'notExecuted'});
 const unknown=()=>Object.assign(Error('审批决定已发送，尚未收到 DSH 的决定回执。'),{status:409,code:'DSH_APPROVAL_UNCONFIRMED',outcome:'unknown'});

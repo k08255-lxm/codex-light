@@ -11,8 +11,8 @@ const unavailable=error=>({available:false,targets:[],activeTargetId:null,select
 
 /** Resolve source locations from the bridge registration / installation that will launch the next task. */
 export class DshProviderManagement {
-  constructor({desktop,registration,wsl,candidate,nativeBundle,windowsBundle,demo=false}) {
-    Object.assign(this,{desktop,registration,wsl,candidate,nativeBundle,windowsBundle,demo});
+  constructor({desktop,registration,wsl,candidate,nativeBundle,windowsBundle,readCatalog,demo=false}) {
+    Object.assign(this,{desktop,registration,wsl,candidate,nativeBundle,windowsBundle,readCatalog,demo});
     this.protocolCache=null;
   }
   async desktopProtocols(executable) {
@@ -40,7 +40,7 @@ export class DshProviderManagement {
     if (bundled || (registration && legacyDesktopInstallation(registration))) {
       try {
         const found=discoverDshInstallation({env:{CODEX_LIGHT_DSH_CONFIG:bundled?desktop.configDir:configDir}});
-        if (bundled && (found.owner!=='codex-light' || path.resolve(found.root)!==desktop.root)) throw Error();
+        if (bundled && (found.owner!=='codex-light' || (desktop.ownsRoot ? !desktop.ownsRoot(found.root) : path.resolve(found.root)!==desktop.root))) throw Error();
         installation=found;
       } catch {
         unknownSource=true;
@@ -51,9 +51,9 @@ export class DshProviderManagement {
     const options=installation??{home:desktop.dshHome,configDir:desktop.configDir,stateDir:desktop.stateDir};
     const sources=new ProviderSources(options);
     const executable=desktop.executable(installation?.executablePath)??desktop.detect().executablePath;
-    return new DshSharedProviders({sources,desktopHome:desktop.dshHome,standalone:!installation,unknownSource,
+    return new DshSharedProviders({sources,desktopHome:desktop.dshHome,configDir:options.configDir,readCatalog:this.readCatalog,standalone:!installation,unknownSource,
       supportedApis:()=>this.desktopProtocols(executable),
-      defaultProvider:async()=>(await import('../components/dsh-bridge/src/model-defaults.mjs')).readModelDefaults(options.configDir).selection?.provider??options.defaultProvider});
+      defaultProvider:async()=>(await import('./dsh-host/model-defaults.mjs')).readModelDefaults(options.configDir).selection?.provider??options.defaultProvider});
   }
   async linux(action,input) {
     const candidate=this.candidate;

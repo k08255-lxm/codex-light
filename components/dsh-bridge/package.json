@@ -1,6 +1,6 @@
 {
   "name": "dsh-subagent-mcp",
-  "version": "0.8.0-light.8",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "build": "node build.mjs"
@@ -11,16 +11,18 @@
     "yaml": "2.9.0",
     "zod": "^3.25.76"
   },
-  "description": "DSH MCP bridge bundled with Codex Light; DSH itself remains optional",
+  "description": "Standalone DSH MCP bridge for Codex CLI, Claude Code, generic MCP clients, and CodeCang (DSH itself remains optional)",
   "license": "MIT",
   "engines": {
     "node": ">=22.15"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/dqtz5vpvj9-create/dsh-subagent-mcp.git"
+    "url": "https://github.com/k08255-lxm/codecang-dsh-bridge.git"
   },
   "bin": {
+    "dsh-subagent-mcp": "src/cli.mjs",
+    "codecang-dsh-bridge": "src/light-entry.mjs",
     "codex-light-dsh-bridge": "src/light-entry.mjs"
   },
   "files": [

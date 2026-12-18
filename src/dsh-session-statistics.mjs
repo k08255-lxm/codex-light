@@ -2,7 +2,7 @@ import {createReadStream} from 'node:fs';
 import {lstat,readdir} from 'node:fs/promises';
 import path from 'node:path';
 import * as zlib from 'node:zlib';
-import {dshRequestMetadata,dshUsageCounters} from '../components/dsh-bridge/src/usage.mjs';
+import {dshRequestMetadata,dshUsageCounters} from './dsh-host/usage.mjs';
 
 // DSH appends independently compressed Zstandard frames. Locate their exact
 // boundaries from header/block lengths so a partially written tail can resume.

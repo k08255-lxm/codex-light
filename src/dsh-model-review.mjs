@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {legacyDesktopInstallation,smallFile} from './dsh-default-migration.mjs';
 import {isolatedWslEnvironment} from './wsl-runtime.mjs';
-import {modelSelection,permissionSelection} from '../components/dsh-bridge/src/model-defaults.mjs';
+import {modelSelection,permissionSelection} from './dsh-host/model-defaults.mjs';
 
 const manual='模型未能完成可验证的审批，请手动确认。';
 const clean=(value,max)=>typeof value==='string'&&value.trim()!==''&&value.length<=max&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|\[已隐藏\]|…（已截断）/.test(value);

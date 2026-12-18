@@ -2,7 +2,7 @@ import {parentPort} from 'node:worker_threads';
 import {stat} from 'node:fs/promises';
 import {readInlineHistoryContext} from './inline-history.mjs';
 import {localDshDatabasePath,withLocalDshDatabase} from './dsh-usage.mjs';
-import {readAgentUsage} from '../components/dsh-bridge/src/usage.mjs';
+import {readAgentUsage} from './dsh-host/usage.mjs';
 
 const histories=new Map();
 let database=null;

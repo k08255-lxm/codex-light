@@ -787,10 +787,14 @@ input[type=checkbox]:disabled, .skills-switch[aria-disabled=true] { cursor: not-
 .reasoning-track.is-persistent .effort-effects { filter:hue-rotate(12deg) brightness(.65); clip-path:none; }
 .reasoning-track.is-persistent .effort-thumb { visibility:hidden; }
 #open-browser[hidden],:is(#persistent-effort,#side-persistent-effort)[hidden],#turn-recovery.hidden { display:none; }
-#account-quota .api-balance { display:flex; flex-direction:column; align-items:center; width:var(--rail-width); gap:2px; color:var(--text); padding:5px 2px; font-size:.75rem; font-variant-numeric:tabular-nums; }
-#account-quota .api-balance small { color:var(--secondary); font-size:.75rem; }
-#account-quota .api-balance strong { max-width:100%; overflow-wrap:anywhere; }
-#account-quota .api-balance:hover { background:var(--selected); border-radius:var(--r-md); }
+#account-quota .api-balance { display:flex; flex-direction:column; align-items:center; justify-content:center; width:calc(var(--rail-width) - 8px); max-width:100%; margin:0 auto; gap:2px; border:0; border-radius:var(--r-md); background:transparent; color:var(--text); padding:5px 2px; font:inherit; font-size:.75rem; line-height:1.2; text-align:center; font-variant-numeric:tabular-nums; cursor:pointer; box-sizing:border-box; }
+#account-quota .api-balance small { color:var(--secondary); font-size:.75rem; line-height:1.1; letter-spacing:.02em; }
+#account-quota .api-balance strong { max-width:100%; font-weight:600; overflow-wrap:anywhere; }
+#account-quota .api-balance:hover { background:var(--selected); }
+#account-quota .api-balance:focus-visible { outline:2px solid var(--focus, var(--chart)); outline-offset:-2px; }
+.project-choice-divider { margin:8px 0 4px; padding:4px 2px 0; border-top:1px solid var(--border); color:var(--secondary); font-size:.75rem; font-weight:550; }
+.model-option-copy { display:flex; flex-direction:column; align-items:flex-start; min-width:0; text-align:start; }
+.model-option-provider { color:var(--secondary); font-size:.75rem; line-height:1.25; }
 .reasoning-track { --effort-fill:13px; height:28px; position:relative; margin:12px 0 0; touch-action:none; }
 .reasoning-track::before { content:""; position:absolute; inset:2px 0; border-radius:12px; background:linear-gradient(to right,var(--reasoning-blue) var(--effort-fill),var(--reasoning-empty) var(--effort-fill)); box-shadow:inset 0 0 0 .5px var(--border); }
 .reasoning-track:has(:is(#reasoning-range,#side-reasoning-range):focus-visible) { outline:2px solid var(--reasoning-blue); outline-offset:4px; border-radius:14px; }

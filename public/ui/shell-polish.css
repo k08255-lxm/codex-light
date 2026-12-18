@@ -182,6 +182,8 @@ body .app{height:calc(100dvh - 38px)}
   #mobile-quota-slot #account-quota{width:auto;margin:0;display:block!important}
   #mobile-quota-slot #account-quota[hidden]{display:none!important}
   #mobile-quota-slot .account-quota-open{flex-direction:row;width:auto;gap:2px;padding:0;min-height:44px}
+  #mobile-quota-slot .api-balance{flex-direction:row;width:auto;margin:0;min-height:44px;padding:0 8px;gap:5px;font-size:.75rem;white-space:nowrap}
+  #mobile-quota-slot .api-balance small{font-size:.6875rem}
   #mobile-quota-slot .account-quota-ring{width:38px;height:38px}
   .app-titlebar #app-update-indicator{flex:none;width:44px;min-width:44px;height:44px;min-height:44px;padding:0;display:grid;place-items:center}
   .app-titlebar #app-update-indicator[hidden]{display:none}

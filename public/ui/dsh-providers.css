@@ -77,12 +77,34 @@
 @media (pointer: coarse) { .dshp-picker-option { min-height: 44px; } }
 
 /* 编辑弹窗：沿用 .provider-dialog 的形态与间距，只补充本页的宽度、写入目标与模型行。 */
-.dshp-dialog { width: min(560px, calc(100vw - 24px)); }
+.dshp-dialog { width: min(570px, calc(100vw - 24px)); }
 .dshp-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 .dshp-form { display: flex; flex-direction: column; min-height: 0; }
 .dshp-dialog .dshp-picker { margin-bottom: 14px; }
 .dshp-dialog .provider-dialog-actions { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.dshp-dialog .provider-dialog-actions .danger { margin-right: auto; }
+#providers-dsh .provider-backup { padding: 0; background: transparent; border: none; box-shadow: none; }
 .dshp-write-to { display: flex; flex-wrap: wrap; gap: 2px 6px; margin: 0 0 14px; }
+.dshp-clear-key { display: inline-flex; align-items: center; gap: 6px; margin: -6px 0 12px; font-size: .8125rem; color: var(--secondary); cursor: pointer; }
+.dshp-clear-key input { width: auto; height: auto; margin: 0; }
+.dshp-env-details { margin: 0 0 14px; }
+.dshp-env-details summary { cursor: pointer; font-size: .8125rem; color: var(--secondary); margin-bottom: 8px; }
+.dshp-model-picker-bar { display: flex; align-items: center; gap: 5px; margin: 0; }
+.dshp-model-picker-bar select { flex: 1 1 auto; min-width: 0; }
+.dshp-model-picker-bar .btn { flex: none; }
+#dshp-manual-ids { color: var(--secondary); font-size: .8125rem; margin: 10px 0 0; }
+#dshp-manual-ids summary { cursor: pointer; width: fit-content; padding: 4px 0; }
+#dshp-manual-ids label { margin: 6px 0; }
+.dshp-model-settings { display: grid; gap: 13px; margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+#dshp-efforts { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 5px; }
+#dshp-efforts label { position: relative; cursor: pointer; }
+#dshp-efforts input { position: absolute; opacity: 0; inset: 0; min-width: 0; min-height: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+#dshp-efforts span { display: block; line-height: 1.35; padding: 5px 9px; border-radius: var(--r-sm); border: 1px solid var(--border); color: var(--secondary); font-size: .75rem; }
+#dshp-efforts input:checked + span { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+#dshp-efforts input:focus-visible + span { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 2px; }
+#dshp-discovery-status:not(:empty) { color: var(--secondary); margin: 10px 0 0; }
+#dshp-discovery-status.error { color: var(--error); }
+.dshp-test-dialog p.fine { overflow-wrap: anywhere; margin: 0 0 16px; }
 .dshp-models-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 16px 0 4px; }
 .dshp-models-title { margin: 0; font-size: .875rem; font-weight: 600; }
 .dshp-models { display: grid; gap: 6px; margin: 8px 0 0; }

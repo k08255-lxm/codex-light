@@ -1,10 +1,38 @@
-# Codex Light bundled DSH MCP bridge
+# CodeCang DSH MCP Bridge (`codecang-dsh-bridge`)
 
-This bridge ships with Codex Light by default. DSH itself is optional and is **not** bundled. Without DSH, the normal Codex application continues to work. The user explicitly selects **Connect to Codex** before any MCP registration or Light-owned DSH profile is created.
+Standalone DeepSeek Harness (DSH) MCP bridge usable **both independently** (with Codex CLI, Claude Code, Cursor, or any standard MCP stdio client) **and** as CodeCang's hot-updatable DSH bridge component. DSH itself is optional and is **not** bundled.
+
+## Standalone usage (without CodeCang)
+
+Requires Node.js matching your installed DSH release (e.g. `^24.22.3 || >=26.13.1` for DSH `0.2.3-alpha.2+` and `0.3.0-rc.*`, or `>=22.15.0` for `0.2.2`):
+
+```sh
+# Install dependencies (from source checkout)
+npm ci --ignore-scripts --omit=dev
+
+# Interactive setup (registers MCP bridge + background service for Codex CLI / generic MCP)
+node src/cli.mjs setup
+
+# Or run the MCP stdio server directly from any MCP client (Claude Code, Cursor, Codex CLI, etc.)
+node src/cli.mjs mcp
+# Desktop Electron-in-Node mode (using installed DeepSeek Harness desktop app):
+node src/cli.mjs mcp --desktop
+
+# Diagnostics & agent inspection
+node src/cli.mjs doctor
+node src/cli.mjs status
+node src/cli.mjs agents --help
+```
+
+## Supported DSH versions
+
+The validator accepts `0.2.2`, `0.2.3-alpha.1` through `0.2.3-alpha.4`, `0.3.0-alpha.1`, and `0.3.0-rc.1` through `0.3.0-rc.4` (including checking each runtime's Node.js + `node:sqlite` floor).
+
+## CodeCang integration & independent updates
+
+When used with CodeCang, this repository publishes compact verified releases (`codex-light-dsh-bridge-<version>.tar.gz`, `SHA256SUMS.txt`, and `dsh-bridge-release.json`) with `bridgeContractVersion: 1`. CodeCang keeps a bundled offline baseline and can independently update or roll back this bridge without reinstalling the desktop app.
 
 Derived from `dsh-subagent-mcp` 0.8.0 under MIT (see LICENSE). The small desktop preset compatibility overlay derives from DeepSeek's MIT-licensed DSH; its notice is in `assets/DeepSeek-MIT-LICENSE`. No user configuration, sessions, credentials, private providers, or DSH binaries are included.
-
-The component uses the installed DSH desktop executable in `ELECTRON_RUN_AS_NODE=1` mode with SQLite and an independent `codex-light-bridge` profile. The validator accepts 0.2.2, 0.2.3-alpha.1 through 0.2.3-alpha.4, 0.3.0-alpha.1, and 0.3.0-rc.2. It checks each runtime's Node version. The main application supports Node.js 20+.
 
 Native CLI discovery accepts both dependency layouts: the older
 `@deepseek-ai/dsh-agent-presets` module, or the newer pair
@@ -26,7 +54,14 @@ The [alpha.2 release](https://github.com/deepseek-ai/deepseek-harness/releases/t
 
 The [alpha.3 release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.3) supplies Cordis inspection in the SDK host. The bridge uses that runner and lets each preset own its inspection tool. Provider source imports also accept independent `@deepseek-ai/dsh-llm-pi-ai/provider` declarations in composition order. The official npm CLI and the tagged Desktop host built with the alpha.3 SDK were exercised on Windows with Node 24.22.3. Both presets passed isolated create, checkpoint, resume, directory check and shutdown. The packaged alpha.2 desktop passed the same suite. The Windows public installer feed pointed to rc.5 at verification time.
 
-For each release that changes bridge behavior, bump the `-light.N` revision in this component's `package.json` and sync its npm lock. The build generates both manifests from that version. The daemon captures it at startup for every MCP handshake and status response. `codexLightUpstreamVersion` identifies the original bridge release. The desktop app, DSH runtime and callback protocol have their own versions.
+## Versioning
+
+Starting from `1.0.0`, this standalone bridge uses standard SemVer (`MAJOR.MINOR.PATCH`):
+- `PATCH` (`1.0.1`, `1.0.2`, ...): new DSH runtime compatibility and bug fixes
+- `MINOR` (`1.1.0`, ...): new MCP tools or backwards-compatible bridge features
+- `MAJOR` (`2.0.0`, ...): breaking host/bridge contract changes (`bridgeContractVersion`)
+
+`codexLightUpstreamVersion` records the original `dsh-subagent-mcp` `0.8.0` provenance. The daemon captures the bridge version at startup for every MCP handshake and status response. The desktop app, DSH runtime and callback protocol keep their own versions.
 
 Reproducible build:
 

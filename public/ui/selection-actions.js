@@ -135,9 +135,10 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
     render();onChange();
   }
   function put(ref,comment,focus){
-    if(!ref||ref.threadId!==getThread()||ref.threadId!==activeThread)return;
-    const {text,source,startLine,endLine,side,turnId,itemId,endTurnId,endItemId,threadId,startOffset,endOffset}=ref;
-    const entry={id:ref.id||win.crypto.randomUUID(),text,source,startLine,endLine,side,turnId,itemId,endTurnId,endItemId,threadId,startOffset,endOffset,note:comment};
+    const currentThread=getThread()||null;
+    if(!ref||(ref.threadId||null)!==currentThread||(ref.threadId||null)!==(activeThread||null))return;
+    const {text,source,startLine,endLine,side,turnId,itemId,endTurnId,endItemId,threadId,startOffset,endOffset,kind,label,styleCount}=ref;
+    const entry={id:ref.id||win.crypto.randomUUID(),...(kind?{kind,label,styleCount}:{}),text,source,startLine,endLine,side,turnId,itemId,endTurnId,endItemId,threadId:threadId||null,startOffset,endOffset,note:comment};
     const list=refs().slice(),i=list.findIndex(r=>r.id===entry.id);
     if(i<0)list.push(entry);else list[i]=entry;
     if(encodeAnnotationMessage(input.value,list).length>input.maxLength){notice('选文和草稿超过消息长度限制，请缩短后重试。',true);return;}
@@ -326,10 +327,54 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
     manager.style.top=Math.max(top+6,rect.top-manager.offsetHeight-6)+'px';
   }
   win.addEventListener('resize',()=>{if(manager.isConnected)positionManager();});
+  function addBrowserAnnotation({ id, label, styleCount = 0, source, text, note }) {
+    if (typeof text !== 'string' || !text.trim()) return false;
+    const entry = {
+      id: id || win.crypto.randomUUID(),
+      kind: 'browser-annotation',
+      label: label || '网页批注',
+      styleCount,
+      source: source || '网页预览',
+      text,
+      note: typeof note === 'string' ? note.trim() : '',
+      threadId: activeThread,
+    };
+    const list = refs().slice();
+    const existing = list.findIndex(r => r.id === entry.id);
+    if (existing < 0) list.push(entry); else list[existing] = entry;
+    if (encodeAnnotationMessage(input.value, list).length > input.maxLength) {
+      notice('网页批注与草稿合计超过消息长度限制，请先发送或移除旧批注。', true);
+      return false;
+    }
+    storeRefs(list);
+    return true;
+  }
   function render(){
-    tray.replaceChildren();tray.hidden=!refs().length;
-    if(refs().length){
-      const trigger=button(refs().length+' 条注释','home',()=>showManager(trigger));
+    tray.replaceChildren();
+    const list=refs();
+    tray.hidden=!list.length;
+    const browserItems=list.filter(r=>r.kind==='browser-annotation');
+    const textItems=list.filter(r=>r.kind!=='browser-annotation');
+    for(const item of browserItems){
+      const chip=el('span','browser-annotation-chip');
+      const inspect=el('button','browser-annotation-open');
+      inspect.type='button';
+      inspect.title=(item.source?item.source+'\n':'')+(item.note||'点击查看或编辑网页批注');
+      inspect.append(icon(document,'globe',{size:13}),el('span','browser-annotation-label',item.label||'网页批注'));
+      if(item.styleCount>0)inspect.append(el('span','browser-annotation-meta',item.styleCount+'项样式'));
+      if(item.note)inspect.append(el('span','browser-annotation-note',item.note));
+      inspect.addEventListener('click',()=>showEditor({...item,anchor:inspect},false));
+      const removeBtn=el('button','browser-annotation-remove');
+      removeBtn.type='button';
+      removeBtn.setAttribute('aria-label','移除网页批注 '+(item.label||''));
+      removeBtn.title='移除网页批注';
+      removeBtn.append(icon(document,'close',{size:12}));
+      removeBtn.addEventListener('click',()=>{storeRefs(refs().filter(r=>r.id!==item.id));});
+      chip.append(inspect,removeBtn);
+      tray.append(chip);
+    }
+    if(textItems.length){
+      const trigger=button(textItems.length+' 条注释','home',()=>showManager(trigger));
       trigger.setAttribute('aria-controls',manager.id);trigger.setAttribute('aria-expanded','false');
       trigger.classList.add('selection-count');tray.append(trigger);
     }
@@ -341,6 +386,7 @@ export function createSelectionActions({document,input,tray,getThread,onChange,o
       if(activeThread && element(selection?.anchorNode)?.closest('#messages'))selection.removeAllRanges();
       hide();activeThread=id;sent.clear();render();
     }},
+    addBrowserAnnotation,
     reset(){drafts.clear();sent.clear();hide();render();},
     entries:refs,dismiss,get isOpen(){return !!editing||!!current||manager.isConnected;},
     consume(rows){const ids=new Set(rows.map(r=>r.id));storeRefs(refs().filter(r=>!ids.has(r.id)));},

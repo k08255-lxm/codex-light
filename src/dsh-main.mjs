@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {DshMainHistory,publicTurn} from './dsh-main-history.mjs';
-import {dshUsageCounters,dshRequestMetadata} from '../components/dsh-bridge/src/usage.mjs';
-import {modelSelection} from '../components/dsh-bridge/src/model-defaults.mjs';
-import {SdkApprovalEvidence,reviewerMetadata} from '../components/dsh-bridge/src/approval-channel.mjs';
+import {dshUsageCounters,dshRequestMetadata} from './dsh-host/usage.mjs';
+import {modelSelection} from './dsh-host/model-defaults.mjs';
+import {SdkApprovalEvidence,reviewerMetadata} from './dsh-host/approval-channel.mjs';
 
 const fail=(message,code='DSH_UNSUPPORTED')=>Object.assign(new Error(message),{code,status:409,outcome:'notExecuted'});
 const seconds=()=>Date.now()/1000;
@@ -115,7 +115,7 @@ export class DshMain {
       if(resume){Object.assign(t,this.history.reload(t.id));this.history.threads.set(t.id,t);this.history.recoverTurn(t);}
       launch=await this.launcher.open(t,resume);
     }catch(error){unlock();throw error;}
-    const {runtime,provider,model,effort,engineCwd=t.cwd}=launch;
+    const {runtime,provider,model,effort=t.effort,engineCwd=t.cwd}=launch;
     const r={runtime,controller:null,turn:null,verified:false,unlock};
     this.live.set(t.id,r);
     runtime.on('notification',(method,p)=>{
@@ -164,18 +164,41 @@ export class DshMain {
       const thread=this.describe(t);this.event('thread/started',{threadId:t.id,thread});
       // The normal UI sends its first prompt immediately after creation.
       r.idleTimer=setTimeout(()=>void this.serial(t.id,()=>!r.turn&&this.release(t,r)).catch(e=>this.event('bridge/warning',{message:safeMessage(e.message)})),60000).unref();
-      return {thread,model:t.model,modelProvider:t.modelProvider};
+      return {thread,model:t.model,modelProvider:t.modelProvider,reasoningEffort:t.effort??null};
+    });
+  }
+  async updateReasoning(threadId,patch){
+    this.history.refresh(threadId,this.live);
+    const t=this.history.threads.get(threadId);
+    if(!t)throw fail('找不到 DSH 对话。','THREAD_NOT_FOUND');
+    return this.serial(t.id,async()=>{
+      const r=this.live.get(t.id);
+      if(r?.turn)throw fail('当前 DSH 回合正在运行，请结束后再切换模型或思考强度。','TURN_ACTIVE');
+      if(r)await this.release(t,r);
+      const unlock=this.history.lease(t.id);
+      try{
+        Object.assign(t,this.history.reload(t.id));
+        if(Object.hasOwn(patch,'provider'))t.modelProvider=patch.provider||undefined;
+        if(Object.hasOwn(patch,'model'))t.model=patch.model||undefined;
+        if(Object.hasOwn(patch,'effort'))t.effort=patch.effort||undefined;
+        if(!t.model)t.modelProvider=undefined;
+        t.updatedAt=seconds();
+        this.history.saveThread(t);
+      }finally{unlock();}
+      const result={scope:'dsh-main',provider:t.modelProvider??null,model:t.model??null,effort:t.effort??null};
+      this.event('bridge/threadReasoningChanged',{threadId:t.id,scope:'dsh-main',patch:{provider:result.provider,model:result.model,effort:result.effort}});
+      return result;
     });
   }
   async call(method,params,{userEvidence}={}){
     this.history.refresh(params.threadId,this.live);
     const t=this.history.threads.get(params.threadId);
     if(!t)throw fail(this.history.invalid.has(params.threadId)?'此 DSH 对话索引损坏，无法打开。':'找不到 DSH 对话。','THREAD_NOT_FOUND');
-    if(method==='thread/read')return {thread:this.describe(t,params.includeTurns===true),model:t.model,modelProvider:t.modelProvider};
+    if(method==='thread/read')return {thread:this.describe(t,params.includeTurns===true),model:t.model,modelProvider:t.modelProvider,reasoningEffort:t.effort??null};
     if(method==='thread/turns/list'||method==='thread/items/list')return this.history.readPage(t,method,params);
     return this.serial(t.id,async()=>{
       const r=this.live.get(t.id);
-      if(method==='thread/resume')return {thread:this.describe(t,!params.excludeTurns),model:t.model,modelProvider:t.modelProvider};
+      if(method==='thread/resume')return {thread:this.describe(t,!params.excludeTurns),model:t.model,modelProvider:t.modelProvider,reasoningEffort:t.effort??null};
       if(method==='thread/unsubscribe'){if(r?.turn)return {status:'retained',activeTurnId:r.turn.id,state:'active'};await this.release(t,r);return {status:'unsubscribed'};}
       if(method==='turn/start')return this.prompt(t,params,userEvidence);
       if(method==='turn/steer'){

@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {isolatedWslEnvironment,wslPathToHost} from './wsl-runtime.mjs';
-import {Runtime} from '../components/dsh-bridge/src/runtime.mjs';
-import {providerEnvironment} from '../components/dsh-bridge/src/platform.mjs';
+import {Runtime} from './dsh-host/runtime.mjs';
+import {providerEnvironment} from './dsh-host/platform.mjs';
 import {legacyDesktopInstallation} from './dsh-default-migration.mjs';
-import {builtinModel,builtinProvider,readModelDefaults,readPermissionDefault} from '../components/dsh-bridge/src/model-defaults.mjs';
+import {builtinModel,builtinProvider,readModelDefaults,readPermissionDefault} from './dsh-host/model-defaults.mjs';
 
 const unavailable=message=>Object.assign(new Error(message),{code:'DSH_MAIN_UNAVAILABLE',status:503,outcome:'notExecuted'});
 
@@ -49,7 +49,8 @@ export class DshMainRuntime {
     const file=path.join(this.bundle.configDir,'installation.json');
     if(!fs.existsSync(file))return null;
     const record=JSON.parse(fs.readFileSync(file,'utf8'));
-    if(record.owner!=='codex-light'||path.resolve(record.root)!==this.bundle.root)throw unavailable('DSH 安装记录不属于当前内置桥。');
+    if(record.owner!=='codex-light')throw unavailable('DSH 安装记录不属于当前内置桥。');
+    if(path.resolve(record.root)!==this.bundle.root)return null;
     return record;
   }
   status(){
@@ -70,9 +71,13 @@ export class DshMainRuntime {
     const executable=bundle.executable(legacy?.executablePath??installed?.node)??bundle.detect().executablePath;
     if(!executable)throw unavailable('未找到本机 DeepSeek Harness 桌面程序。');
     const probe=await bundle.probeForDefault(executable);
-    if(!installed){bundle.prepare(probe,legacy?.runtimeDefaults,legacy?.configDir);installed=this.installation();}
+    if(!installed){
+      try{bundle.prepare(probe,legacy?.runtimeDefaults,legacy?.configDir);installed=this.installation();}
+      catch(err){if(err?.code!=='DSH_STATE_CONFLICT')throw err;}
+    }
     const configDir=legacy?.configDir??bundle.configDir;
-    const env={...bundle.env,...installed.env,...legacy?.runtimeDefaults,DSH_SUBAGENT_CONFIG:configDir,DSH_DESKTOP_EXECUTABLE:executable,ELECTRON_RUN_AS_NODE:'1'};
+    const fallbackEnv={...bundle.registration(executable).env,DSH_HOME:bundle.dshHome,DSH_BRIDGE_PROFILE:'codex-light-bridge',DSH_DESKTOP_EXECUTABLE:executable,DSH_DESKTOP_PROVIDER_CONFIG:path.join(bundle.dshHome,'profiles','desktop','cordis.patch.yml')};
+    const env={...bundle.env,...(installed?.env??fallbackEnv),...legacy?.runtimeDefaults,DSH_SUBAGENT_CONFIG:configDir,DSH_DESKTOP_EXECUTABLE:executable,ELECTRON_RUN_AS_NODE:'1'};
     if(legacy)env.CODECANG_ROOT_PROVIDER_STATE=legacy.stateDir;
     if(env.CODECANG_LEGACY_PROVIDER_DIR)Object.assign(env,providerEnvironment(env.CODECANG_LEGACY_PROVIDER_DIR));
     const selection=readModelDefaults(configDir).selection;

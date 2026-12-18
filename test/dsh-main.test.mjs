@@ -145,3 +145,40 @@ test('DSH root uses the selected reviewer only for a verified action and records
   assert.deepEqual(history.thread.turns[0].approvals[0],{id:audit,outcome:'rejected',toolName:'pwsh',reviewer:'selected-model',reviewProvider:'fixture',reviewModel:'review-model',reviewId:'r1'});
   event('turn/end',{reason:{kind:'completed'}});rt.send('session.status',{status:'idle'});
 });
+test('DSH /api/session/reasoning updates provider, model, and effort on idle threads and rejects while running',async t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-reasoning-')),launcher=launchers();
+  const app=await createServer({demo:true,dshMainLauncher:launcher,projectsRoot:directory});
+  await app.started;
+  t.after(async()=>{await app.close();fs.rmSync(directory,{recursive:true,force:true});});
+  const post=async(url,body)=>{
+    const res=await fetch(app.origin+url,{method:'POST',headers:{Authorization:'Bearer '+app.token,Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    return {status:res.status,body:await res.json()};
+  };
+  const rpc=async(method,params,extra={})=>post('/api/rpc',{method,params,requestId:app.operations.serverInstance+':'+Date.now()+':'+randomUUID(),...extra});
+  const started=await rpc('thread/start',{cwd:directory},{engine:'dsh',dshModel:{provider:'prov-a',model:'model-a',effort:'low'}});
+  assert.equal(started.status,200);
+  const {id}=started.body.thread;
+  assert.equal(started.body.reasoningEffort,'low');
+  // Read current reasoning via /api/session/reasoning
+  const read1=await post('/api/session/reasoning',{threadId:id});
+  assert.equal(read1.status,200);
+  assert.deepEqual(read1.body,{scope:'dsh-main',provider:'prov-a',model:'model-a',effort:'low'});
+  // Update provider, model, and effort while idle
+  const updated=await post('/api/session/reasoning',{threadId:id,scope:'dsh-main',provider:'prov-b',model:'model-b',effort:'high'});
+  assert.equal(updated.status,200);
+  assert.deepEqual(updated.body,{scope:'dsh-main',provider:'prov-b',model:'model-b',effort:'high'});
+  // Clearing effort back to null persists cleanly
+  const cleared=await post('/api/session/reasoning',{threadId:id,scope:'dsh-main',effort:null});
+  assert.equal(cleared.status,200);
+  assert.deepEqual(cleared.body,{scope:'dsh-main',provider:'prov-b',model:'model-b',effort:null});
+  // Next turn/start opens runtime with the newly selected provider/model
+  const turn=await rpc('turn/start',{threadId:id,cwd:directory,input:[{type:'text',text:'hello'}]});
+  assert.equal(turn.status,200);
+  assert.equal(launcher.launched.at(-1).runtime.init.provider,'prov-b');
+  assert.equal(launcher.launched.at(-1).runtime.init.model,'model-b');
+  // Changing reasoning while a turn is active is rejected with TURN_ACTIVE
+  const blocked=await post('/api/session/reasoning',{threadId:id,scope:'dsh-main',effort:'medium'});
+  assert.equal(blocked.status,409);
+  assert.equal(blocked.body.code,'TURN_ACTIVE');
+  await rpc('turn/interrupt',{threadId:id,turnId:turn.body.turn.id});
+});

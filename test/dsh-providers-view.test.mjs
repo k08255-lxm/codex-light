@@ -167,41 +167,59 @@ test('editing saves into the selected target with its revision and sends no key 
   assert.equal(h.document.activeElement?.dataset?.dshpFocus, 'edit:deepseek-official', 'focus returns to the edited row');
 });
 
-test('a new provider needs a protocol, address and model, and a pasted key is refused before any request', async () => {
-  const configured={id:'my-provider',displayName:'',api:'openai-responses',baseURL:'https://gateway.invalid/v1',apiKeyEnv:'MY_API_KEY',models:[{id:'new-model'}]};
-  const h = harness([snapshot(), snapshot({ revision:revision('2'),providers:[provider(),configured] })]);
+test('a new provider supports direct API key entry, protocol selection, model discovery, and per-model metadata editing', async () => {
+  const configured = {
+    id: 'my-provider', displayName: 'My Provider', api: 'openai-responses', baseURL: 'https://gateway.invalid/v1',
+    apiKeyEnv: 'MY_API_KEY', apiKey: 'sk-live-abcdef',
+    models: [{ id: 'new-model', name: 'New Model', input: ['text', 'image'], reasoningEfforts: { high: 'high' }, contextWindow: 128000, maxTokens: 8192 }],
+  };
+  const h = harness([
+    snapshot(),
+    { models: ['new-model'], modelMetadata: { 'new-model': { name: 'New Model', input: ['text', 'image'], contextWindow: 128000, maxTokens: 8192 } }, modelMetadataSources: { 'new-model': { name: 'models.dev', input: 'models.dev', contextWindow: 'models.dev', maxTokens: 'models.dev' } } },
+    snapshot({ revision: revision('2'), providers: [provider(), { ...configured, apiKey: undefined, hasApiKey: true, apiKeySource: 'saved' }] }),
+  ]);
   await h.openDsh();
   h.byText(h.panel(), 'button', '添加供应商').click();
   const dialog = h.dialog();
   const form = dialog.querySelector('form');
+  dialog.querySelector('#dshp-field-displayName').value = 'My Provider';
   dialog.querySelector('#dshp-field-id').value = 'my-provider';
+  // Invalid env var name in apiKeyEnv is still refused
   dialog.querySelector('#dshp-field-apiKeyEnv').value = 'sk-live-abcdef';
   form.dispatch('submit');
   await settle();
-  assert.equal(h.calls.length, 1, 'nothing is sent while the draft is invalid');
+  assert.equal(h.calls.length, 1, 'nothing is sent while apiKeyEnv is invalid');
   assert.match(dialog.textContent, /只接受环境变量名/);
   assert.equal(dialog.querySelector('#dshp-field-apiKeyEnv').getAttribute('aria-invalid'), 'true');
   const env = dialog.querySelector('#dshp-field-apiKeyEnv');
   env.value = 'MY_API_KEY';
   env.dispatch('input');
-  form.dispatch('submit');
-  await settle();
-  assert.equal(h.calls.length, 1, 'a protocol must be chosen explicitly');
-  assert.match(dialog.textContent, /请选择协议/);
+  const key = dialog.querySelector('#dshp-field-apiKey');
+  assert.equal(key.type, 'password');
+  key.value = 'sk-live-abcdef';
+  key.dispatch('input');
   const protocol = dialog.querySelector('#dshp-protocol-picker');
   protocol.dispatch('keydown', { key: 'ArrowDown' });
   const list = h.document.body.querySelector('#dshp-protocol-picker-list');
   list.querySelectorAll('[role="option"]')[1].dispatch('click');
-  form.dispatch('submit');
-  assert.equal(h.calls.length,1);assert.match(dialog.textContent,/请填写 API 基础地址/);
-  const url=dialog.querySelector('#dshp-field-baseURL');url.value=configured.baseURL;url.dispatch('input');
-  form.dispatch('submit');
-  assert.equal(h.calls.length,1);assert.match(dialog.textContent,/至少添加一个模型/);
-  h.byText(dialog,'button','添加模型').click();
-  const model=dialog.querySelector('[data-model-control="id"]');model.value='new-model';model.dispatch('input');
+  const url = dialog.querySelector('#dshp-field-baseURL');
+  url.value = configured.baseURL;
+  url.dispatch('input');
+  // Discover models via the 1:1 model menu tab
+  dialog.querySelector('#dshp-model-tab').click();
+  await settle();
+  assert.equal(h.calls[1][0], '/api/dsh/providers/models');
+  assert.equal(h.calls[1][1].apiKey, 'sk-live-abcdef');
+  assert.equal(dialog.querySelector('#dshp-model-name').value, 'New Model');
+  assert.equal(dialog.querySelector('#dshp-model-window').value, '128000');
+  assert.equal(dialog.querySelector('#dshp-model-max-tokens').value, '8192');
+  // Enable high reasoning effort via pill checkbox
+  const highBox = [...dialog.querySelector('#dshp-efforts').querySelectorAll('input')].find(x => x.value === 'high');
+  highBox.checked = true;
+  dialog.querySelector('#dshp-efforts').dispatch('change', { target: highBox });
   form.dispatch('submit');
   await settle();
-  assert.deepEqual(h.calls[1], ['/api/dsh/providers/save', {
+  assert.deepEqual(h.calls[2], ['/api/dsh/providers/save', {
     targetId: desktop.id, expectedRevision: revision('1'), ...configured,
   }]);
 });

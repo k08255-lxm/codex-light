@@ -29,15 +29,18 @@ test('the new-chat engine choice is remembered, validated, and falls back to Cod
 
 // ---------- Request envelope ----------
 const INSTANCE='a'.repeat(32), NOW=1794400000000, uuid=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
-test('the engine travels only with thread/start, only as an explicit dsh, and never enters the durable marker',()=>{
-  const dsh=makeMutation(INSTANCE,'thread/start',{cwd:'/p'},{now:NOW,uuid:uuid(1),engine:'dsh'});
+test('the engine and optional dshModel travel only with thread/start, only as an explicit dsh, and never enter the durable marker',()=>{
+  const dsh=makeMutation(INSTANCE,'thread/start',{cwd:'/p'},{now:NOW,uuid:uuid(1),engine:'dsh',dshModel:{provider:'deepseek-official',model:'deepseek-chat',effort:'high'}});
   assert.equal(dsh.envelope.engine,'dsh');
+  assert.deepEqual(dsh.envelope.dshModel,{provider:'deepseek-official',model:'deepseek-chat',effort:'high'});
+  assert.ok(!Object.hasOwn(dsh.marker,'dshModel'));
   assert.equal(makeMutation(INSTANCE,'thread/start',{cwd:'/p'},{now:NOW,uuid:uuid(2),engine:'codex'}).envelope.engine,undefined,'Codex stays the unspecified original path');
   assert.equal(makeMutation(INSTANCE,'thread/start',{cwd:'/p'},{now:NOW,uuid:uuid(3)}).envelope.engine,undefined);
   assert.equal(makeMutation(INSTANCE,'turn/start',{threadId:'t',input:[]},{now:NOW,uuid:uuid(4)}).envelope.engine,undefined);
   assert.ok(!Object.hasOwn(dsh.marker,'engine'));
   assert.throws(()=>makeMutation(INSTANCE,'turn/start',{threadId:'t'},{now:NOW,uuid:uuid(5),engine:'dsh'}),/引擎参数无效/);
   assert.throws(()=>makeMutation(INSTANCE,'thread/start',{cwd:'/p'},{now:NOW,uuid:uuid(6),engine:'claude'}),/引擎参数无效/);
+  assert.throws(()=>makeMutation(INSTANCE,'thread/start',{cwd:'/p'},{now:NOW,uuid:uuid(7),engine:'codex',dshModel:{provider:'p',model:'m'}}),/DSH 模型参数无效/);
 });
 
 // ---------- Session controls under a DSH engine ----------
@@ -53,7 +56,7 @@ function controlsFixture({engine=()=>'codex',id=null,stored={scope:'current-acco
   return {controller,notices,reads,label,fast,chip,document,menu:document.getElementById('permission-menu')};
 }
 
-test('a DSH conversation reports its own permission preset read-only and contributes no Codex field',async()=>{
+test('a DSH conversation reports its own permission preset read-only on open threads and allows choosing presets on new drafts',async()=>{
   const h=controlsFixture({engine:()=>'dsh',id:'one',stored:{scope:'dsh-main',mode:'request',sandbox:'workspace-write'}});
   assert.deepEqual(h.controller.snapshot(),{permission:null,serviceTier:null});
   assert.deepEqual(h.controller.params(h.controller.snapshot(),'thread'),{});
@@ -64,9 +67,19 @@ test('a DSH conversation reports its own permission preset read-only and contrib
   h.controller.adopt('created','dsh');await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(h.reads.at(-1),{threadId:'created'});
   h.controller.invalidate();assert.deepEqual(h.controller.snapshot(),{permission:null,serviceTier:null},'a disconnect never blocks a DSH send');
-  h.menu.querySelector('[data-value="full"]').click();
-  assert.equal(h.reads.filter(row=>row.mode).length,0,'a DSH conversation cannot be re-approved from here');
+  h.menu.querySelector('[data-value="danger-full-access"]').click();
+  assert.equal(h.reads.filter(row=>row.mode).length,0,'an existing DSH conversation cannot be re-approved from here');
   assert.equal(h.notices.at(-1)[0],'DSH 主引擎使用创建会话时的权限预设，不能在此更改。');
+
+  const draft=controlsFixture({engine:()=>'dsh',id:null});
+  assert.equal(draft.chip.disabled,false,'a new DSH draft allows choosing its permission preset');
+  assert.deepEqual(draft.controller.params(draft.controller.snapshot(),'thread'),{});
+  draft.menu.querySelector('[data-value="read-only"]').click();
+  assert.equal(draft.label.textContent,'DSH · 只读');
+  assert.deepEqual(draft.controller.params(draft.controller.snapshot(),'thread'),{sandbox:'read-only'});
+  draft.menu.querySelector('[data-value="danger-full-access"]').click();
+  assert.equal(draft.label.textContent,'DSH · 完全访问');
+  assert.deepEqual(draft.controller.params(draft.controller.snapshot(),'thread'),{sandbox:'danger-full-access'});
 });
 
 test('a Codex conversation keeps its real approval fields and permission reads',async()=>{

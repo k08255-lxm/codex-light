@@ -279,7 +279,11 @@ export function mountStatistics(host, { api, notice = () => {}, onPickFolder = n
       if(generation!==quotaGeneration||!active)return;
       if(result.balances?.length){
         quotaWindows=[];balance.hidden=false;balanceTitle.textContent='API 余额';
-        balanceRows.replaceChildren(el(document,'strong','',formatBalance(result.balances)));
+        balanceRows.replaceChildren(...result.balances.map(row=>{
+          const item=el(document,'div','balance-window balance-api-row');
+          item.append(el(document,'span','balance-period',row.currency),el(document,'strong','',formatBalance([row])));
+          return item;
+        }));
         balanceNote.textContent='供应商返回 · '+localTime(result.checkedAt);
         range.updateReset();return;
       }

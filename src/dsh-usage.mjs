@@ -1,8 +1,8 @@
 import path from 'node:path';
-import {readAgentUsage,dshUsageCounters} from '../components/dsh-bridge/src/usage.mjs';
+import {readAgentUsage,dshUsageCounters} from './dsh-host/usage.mjs';
 import {estimateTokenCost} from '../public/token-pricing.js';
-import {DshEventJournal} from '../components/dsh-bridge/src/event-journal.mjs';
-import {DshRunHistory,recentRuns} from '../components/dsh-bridge/src/run-history.mjs';
+import {DshEventJournal} from './dsh-host/event-journal.mjs';
+import {DshRunHistory,recentRuns} from './dsh-host/run-history.mjs';
 
 export function localDshRunSources(){
   const sources=new Map();
