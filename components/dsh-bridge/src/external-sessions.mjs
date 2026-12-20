@@ -7,6 +7,14 @@ import {privateDirectory} from './platform.mjs';
 
 const active=a=>['starting','running','interrupting'].includes(a.status);
 const textOf=message=>(message?.content??[]).filter(b=>b.type==='text').map(b=>b.text).join('\n');
+function context(a,event){
+  if(event.type==='request/context'){
+    const window=Number.isSafeInteger(event.data?.contextWindow)&&event.data.contextWindow>0?event.data.contextWindow:null;
+    if(window===null)delete a.context_window;else a.context_window=window;
+  }else if(event.type==='assistant/message'&&Number.isSafeInteger(event.data?.usage?.totalTokens)){
+    a.context_tokens=event.data.usage.totalTokens;
+  }
+}
 
 export class ExternalSessions {
   constructor(manager) {this.manager=manager;this.live=new Map();this.opening=new Map();}
@@ -100,6 +108,7 @@ export class ExternalSessions {
       if(event.type==='turn/start') {a.finish_reason=null;a.answer='';}
       if(event.type==='assistant/message')a.answer=textOf(event.data.message);
       if(event.type==='turn/end')a.finish_reason=event.data.reason;
+      context(a,event);
     }
     this.manager.save(a);
     for(const {event} of frame.records)this.record(id,event);
@@ -129,6 +138,7 @@ export class ExternalSessions {
     if(e.type==='turn/start'){a.status='running';a.finish_reason=null;a.answer='';a.partial_text='';}
     if(e.type==='assistant/message')a.answer=textOf(e.data.message);
     if(e.type==='turn/end')a.finish_reason=e.data.reason;
+    context(a,e);
     a.last_event=e.type;this.manager.save(a);this.record(id,e);
     this.settle(id,runtime);
   }

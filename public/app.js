@@ -1956,7 +1956,7 @@ async function loadSavedContext(id,generation,rebind=false) {
     const {snapshot}=await api('/api/thread/context',{threadId:id});
     if(!current()||snapshot?.threadId!==id||state.contexts.get(id)!==previous)return;
     const value=contextSnapshot({threadId:id,turnId:snapshot.turnId,tokenUsage:{last:snapshot.last,total:snapshot.total,modelContextWindow:snapshot.window}});
-    if(value)cacheContext(value,snapshot.source==='history'?'history':'live');
+    if(value)cacheContext(value,snapshot.source==='dsh'?'dsh':snapshot.source==='history'?'history':'live');
   }catch{/* Missing or unavailable history stays unknown until an official update arrives. */}
   finally{if(pendingContextRead===request){pendingContextRead=null;renderContext();}}
 }
@@ -2535,7 +2535,7 @@ function onEvent(message) {
   if(message.method==='bridge/pricingChanged'){sessionUsage.refresh(false);statsView.usageUpdated();return;}
   if(message.method==='bridge/providerLogin'){providersView.updateLogin(message.params);return;}
   if(message.method==='bridge/accountLogin'){accountLoginPanel.update(message.params);if(['completed','loggedOut'].includes(message.params?.state)){accountIdentity.reset();resetAccountScopedViews('账户已改变');}return;}
-  if(message.method==='thread/tokenUsage/updated'){if(!state.connected&&message.params?.engine!=='dsh'&&currentEngine()!=='dsh')return;const snapshot=contextSnapshot(message.params);if(snapshot){cacheContext(snapshot,'live');if(snapshot.threadId===state.thread?.id)renderContext();}statsView.usageUpdated();return;}
+  if(message.method==='thread/tokenUsage/updated'){if(!state.connected&&message.params?.engine!=='dsh'&&currentEngine()!=='dsh')return;const snapshot=contextSnapshot(message.params);if(snapshot){if(message.params?.engine==='dsh')cacheContext(snapshot,'dsh');else cacheContext(snapshot,'live');if(snapshot.threadId===state.thread?.id)renderContext();}statsView.usageUpdated();return;}
   if(message.method==='bridge/threadReads'){
     const {scope, reads} = message.params;
     const changedScope = threadReadReporter.connect(scope);

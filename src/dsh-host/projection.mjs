@@ -53,8 +53,8 @@ export function receipt(value, operation) {
 }
 
 function context(value) {
-  const limit = contextLimitTokens(value.provider);
   if (!value.context_tokens) return {};
+  const limit = Number.isSafeInteger(value.context_window)&&value.context_window>0 ? value.context_window : contextLimitTokens(value.provider);
   return limit ? {context_tokens: value.context_tokens, context_limit_tokens: limit} : {context_tokens: value.context_tokens};
 }
 
@@ -99,7 +99,7 @@ function entry(value) {
   if (failed) out.finish_reason = failed;
   if (value.error) out.error = clip(String(value.error));
   if (value.status === 'running' && value.last_event) out.progress = value.last_event;
-  if (value.context_tokens) out.context_tokens = value.context_tokens;
+  Object.assign(out, context(value));
   if (value.updated_at) out.updated_at = value.updated_at;
   out.agent_id = value.id;
   return out;

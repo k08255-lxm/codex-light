@@ -53,6 +53,18 @@ export class DshMain {
     return {...remote,data:[...local,...remote.data]};
   }
   event(method,params,id){this.onEvent({method,params:{...params,engine:'dsh'},...(id!==undefined?{id}:{})});}
+  usageEvent(t,turnId,last,window){
+    const modelContextWindow=Number.isSafeInteger(window)&&window>0?window:null;
+    this.event('thread/tokenUsage/updated',{threadId:t.id,turnId,tokenUsage:{total:t.usage??last,last,modelContextWindow}});
+  }
+  context(threadId){
+    this.history.refresh(threadId,this.live);
+    const t=this.history.threads.get(threadId);
+    if(!t)return null;
+    const last=t.lastUsage??null,window=Number.isSafeInteger(t.contextWindow)&&t.contextWindow>0?t.contextWindow:null;
+    if(!last&&window===null)return null;
+    return {threadId:t.id,turnId:t.lastUsageTurnId??null,used:last?.totalTokens??null,window,last,total:t.usage??null,source:'dsh'};
+  }
   serial(id,run){
     const pending=(this.queues.get(id)??Promise.resolve()).catch(()=>{}).then(()=>{
       if(this.closed)throw fail('DSH 主引擎正在关闭。','CLIENT_CLOSING');
@@ -306,6 +318,13 @@ export class DshMain {
     }
     if(type==='step/start'){r.step={turn:data.turn,step:data.step,time:p.event.time};return;}
     if(type==='turn/end'){r.reason=data.reason;return;}
+    if(type==='request/context'){
+      const window=Number.isSafeInteger(data.contextWindow)&&data.contextWindow>0?data.contextWindow:null;
+      if(window===null)delete t.contextWindow;else t.contextWindow=window;
+      this.history.saveThread(t);
+      if(t.lastUsage)this.usageEvent(t,t.lastUsageTurnId??turn.id,t.lastUsage,window);
+      return;
+    }
     if(type==='assistant/message'){
       const text=(data.message?.content??[]).filter(b=>b.type==='text').map(b=>b.text).join('\n');
       const id=r.draft?.id??data.message?.id??randomUUID();
@@ -318,9 +337,10 @@ export class DshMain {
       if(text||r.draft)this.item(t,turn,{type:'agentMessage',id,text:text||r.draft?.text||''});else this.history.saveTurn(t,turn);
       r.draft=null;
       if(tokens){
+        t.lastUsage={...tokens};t.lastUsageTurnId=turn.id;
         const total={...tokens};if(t.usage)for(const k of Object.keys(total))total[k]=total[k]!=null&&t.usage[k]!=null?total[k]+t.usage[k]:null;
         t.usage=total;this.history.saveThread(t);
-        this.event('thread/tokenUsage/updated',{threadId:t.id,turnId:turn.id,tokenUsage:{total,last:tokens,modelContextWindow:null}});
+        this.usageEvent(t,turn.id,tokens,t.contextWindow);
       }
     }
     if(type==='tool/call'||type==='tool/result'){

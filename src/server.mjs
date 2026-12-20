@@ -1182,7 +1182,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     }
     if(url.pathname==='/api/thread/context'){
      if(!input||Object.keys(input).join(',')!=='threadId'||typeof input.threadId!=='string'||!input.threadId||input.threadId.length>256||/[\x00-\x20\x7f]/.test(input.threadId))throw new Error('上下文用量参数无效');
-     json(res,200,{snapshot:await readThreadContext(input.threadId)});return;
+     json(res,200,{snapshot:dshMain.has(input.threadId)?dshMain.context(input.threadId):await readThreadContext(input.threadId)});return;
     }
     if(url.pathname==='/api/session/permission'){
      const keys=Object.keys(input||{}).sort().join(',');

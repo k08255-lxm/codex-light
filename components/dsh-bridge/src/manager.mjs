@@ -244,6 +244,11 @@ export class Manager extends EventEmitter {
           this.stepStarts.delete(id);
         if(e.data.usage?.totalTokens)a.context_tokens=e.data.usage.totalTokens;
       } else if(e.type==='turn/end') {a.finish_reason=e.data.reason;a.run_ended_at=new Date().toISOString();this.parentRequests.delete(id);this.parentQueues.delete(id);this.event(id,e.type,{...e.data,generationId:a.callback_generation},a.run_ended_at);}
+      else if(e.type==='request/context') {
+        const window=Number.isSafeInteger(e.data?.contextWindow)&&e.data.contextWindow>0?e.data.contextWindow:null;
+        if(window===null)delete a.context_window;else a.context_window=window;
+        this.event(id,e.type,{...e.data,session_seq:e.seq});
+      }
       else if(/^(tool\/|turn\/|step\/|permission\/|sandbox\/|approval\/)/.test(e.type)) {
           if(e.type==='step/start')this.stepStarts.set(id,{turn:e.data.turn,step:e.data.step,time:e.time});
         this.event(id,e.type,{...e.data,session_seq:e.seq,...reviewer});
@@ -297,7 +302,7 @@ export class Manager extends EventEmitter {
     if(a.status==='closed')throw new Error('Agent is closed');
     if(['running','starting','interrupting'].includes(a.status))throw new Error('Agent is busy; interrupt it before redirecting, or wait until idle.');
     if(a.status==='context_exhausted')throw new Error('Agent exhausted its model context; start a new agent with a self-contained handoff (last_completed_answer is in dsh_wait/dsh_status legacy output).');
-    const limit=contextLimitTokens(a.provider);
+    const limit=a.context_window??contextLimitTokens(a.provider);
     if(a.preset==='minimal'&&limit&&a.context_tokens>=limit*.75)
       throw new Error(`Agent context is ${a.context_tokens} of ${limit} tokens and the minimal preset does not compact; start a new agent for this task.`);
     if(permission!==undefined&&permission!==a.permission){

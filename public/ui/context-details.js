@@ -49,7 +49,7 @@ export function mountContextDetails(document) {
     meter.classList.toggle('hidden',!threadId);
     if(!popover.open)return;
     status.textContent=loading&&!snapshot?'正在读取此对话的上下文用量…':!snapshot?'此对话暂无可用用量记录。':
-      snapshot.source==='history'?'来自该对话的最近一条历史用量记录。':'来自 Codex 最近一次用量更新。';
+      snapshot.source==='history'?'来自该对话的最近一条历史用量记录。':snapshot.source==='dsh'?'来自 DSH 最近一次用量记录。':'来自 Codex 最近一次用量更新。';
     setRows(windowRows,{used:snapshot?.used,remaining:view.remaining,window:snapshot?.window});
     setRows(lastRows,snapshot?.last);
     setRows(totalRows,snapshot?.total);
