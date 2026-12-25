@@ -51,6 +51,12 @@ export function apply(ctx) {
   };
   const transport = new JsonRpcLineTransport(process.stdin, process.stdout);
   const mailbox=createParentMailbox((method,params)=>transport.notify(method,params));
+  const canonicalCwd=async dir=>{
+    const fsService=ctx.get('fs');
+    if(!fsService||typeof fsService.resolve!=='function'||typeof fsService.processPath!=='function')return dir;
+    try{return fsService.processPath(await fsService.resolve(dir));}catch{return dir;}
+  };
+  const sameCwd=async(actual,expected)=>actual===expected||(await canonicalCwd(actual))===(await canonicalCwd(expected));
   class Bridge extends HarnessSdkJsonRpcServer {
     shutdown() {
       return this.bridgeShutdown ??= this.closeOwnedSessions();
@@ -75,7 +81,7 @@ export function apply(ctx) {
         provider: this.provider, model: this.model, reasoningEffort: this.reasoningEffort,
       };
       const setup = async (agentCtx, agent) => {
-        if (agent.session.header.cwd !== this.cwd) throw new Error('Stored session cwd differs from requested cwd');
+        if (!(await sameCwd(agent.session.header.cwd, this.cwd))) throw new Error('Stored session cwd differs from requested cwd');
         if ((agent.session.header.agentPreset ?? null) !== (this.preset ?? null)) throw new Error('Stored session preset differs from requested preset');
         if (this.preset) await ctx.agentPresets.mount(agentCtx, this.preset);
         if(!this.parent && this.rootThreadId===String(agent.session.id))agentCtx.tools.register(defineTool({
@@ -175,10 +181,11 @@ export function apply(ctx) {
     if (method === 'session/prepare') {
       const rec = await bridge.getOrCreateSession(params.sessionId);
       const agent = rec.handle.agent;
-      // A restored 0.2.3 session can have moved to a worktree while retaining
+      // A restored 0.2.3+ session can have moved to a worktree while retaining
       // its original header. Check the directory that governs workspace-write.
-      const cwd = usesWorkingDirectory ? await ctx.workingDirectory.ensure(agent) : agent.session.header.cwd;
-      if (cwd !== bridge.cwd) throw new Error('Active session cwd differs from requested cwd');
+      const workingDirectory = ctx.get('workingDirectory');
+      const cwd = workingDirectory ? await workingDirectory.ensure(agent) : agent.session.header.cwd;
+      if (!(await sameCwd(cwd, bridge.cwd))) throw new Error('Active session cwd differs from requested cwd');
       const workspace = await ctx.workspaceRegistry.resolveByPath(cwd);
       return {session_id:String(agent.session.id), status:agent.status, cwd, preset: agent.session.header.agentPreset ?? null, permission: ctx.permissionPresets.current(agent.session), title: ctx.sessionTitle.get(agent.session)?.title ?? null, workspace_id: workspace.id, session_ids: [...workspace.sessionIds]};
     }

@@ -4,7 +4,7 @@ Standalone DeepSeek Harness (DSH) MCP bridge usable **both independently** (with
 
 ## Standalone usage (without CodeCang)
 
-Requires Node.js matching your installed DSH release (e.g. `^24.22.3 || >=26.13.1` for DSH `0.2.3-alpha.2+` and `0.3.0-rc.*`, or `>=22.15.0` for `0.2.2`):
+Requires Node.js matching your installed DSH release (e.g. `^24.22.3 || >=26.13.1` for DSH `0.2.3-alpha.2+`, `0.3.0-rc.*`, and `0.4.0-alpha.1`, or `>=22.15.0` for `0.2.2`):
 
 ```sh
 # Install dependencies (from source checkout)
@@ -26,7 +26,7 @@ node src/cli.mjs agents --help
 
 ## Supported DSH versions
 
-The validator accepts `0.2.2`, `0.2.3-alpha.1` through `0.2.3-alpha.4`, `0.3.0-alpha.1`, and `0.3.0-rc.1` through `0.3.0-rc.4` (including checking each runtime's Node.js + `node:sqlite` floor).
+The validator accepts `0.2.2`, `0.2.3-alpha.1` through `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1` through `0.3.0-rc.5`, and `0.4.0-alpha.1` (including checking each runtime's Node.js + `node:sqlite` floor).
 
 ## CodeCang integration & independent updates
 

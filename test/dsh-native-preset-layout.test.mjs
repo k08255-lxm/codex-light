@@ -35,7 +35,7 @@ test('legacy CLI retains original preset and old-session compositions', t=>{
   assert.doesNotMatch(readFileSync(file,'utf8'),/dsh-agent-preset-registry/);
  }
 });
-for(const version of ['0.2.3-alpha.2','0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4'])test(version+' composes presets over its own SDK host',t=>{
+for(const version of ['0.2.3-alpha.2','0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5','0.4.0-alpha.1'])test(version+' composes presets over its own SDK host',t=>{
  const {home,cli}=fixture(t,split,version);
  const dir=join(home,'node_modules','@deepseek-ai','dsh-web-app','presets');
  mkdirSync(dir,{recursive:true});
@@ -47,6 +47,13 @@ for(const version of ['0.2.3-alpha.2','0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alp
  else{
   assert.doesNotMatch(patch,/dsh-tool-cordis\/host|id: cordis-host-runner/);
   assert.match(patch,/id: tool-cordis\n  disabled: true/);
+ }
+ if(version==='0.4.0-alpha.1'){
+  assert.match(patch,/id: progress-updates\n  disabled: true/);
+  assert.doesNotMatch(patch,/id: workflow-ptc|id: tool-workflow/);
+ }else{
+  assert.doesNotMatch(patch,/id: progress-updates/);
+  assert.match(patch,/id: workflow-ptc\r?\n  disabled: true/);
  }
  assert.doesNotMatch(patch,/id: workspace\n|id: preset-standard/);
  assert.deepEqual(runtimeLaunch(config,{preset:'minimal'},{}).args.slice(-4),['--patch',files[0],'--patch',files[1]]);
@@ -64,7 +71,9 @@ test('desktop and native probes apply the Node floor of the selected DSH release
   ['0.3.0-rc.2','24.22.2',false],['0.3.0-rc.2','24.22.3',true],['0.3.0-rc.2','26.13.1',true],
   ['0.3.0-rc.3','24.22.2',false],['0.3.0-rc.3','24.22.3',true],['0.3.0-rc.3','26.13.1',true],
   ['0.3.0-rc.4','24.22.2',false],['0.3.0-rc.4','24.22.3',true],['0.3.0-rc.4','26.13.1',true],
-  ['0.3.0-alpha.2','26.13.1',false],['0.2.3-alpha.2','',false]
+  ['0.3.0-rc.5','24.22.2',false],['0.3.0-rc.5','24.22.3',true],['0.3.0-rc.5','26.13.1',true],
+  ['0.4.0-alpha.1','24.22.2',false],['0.4.0-alpha.1','24.22.3',true],['0.4.0-alpha.1','26.13.1',true],
+  ['0.3.0-alpha.2','26.13.1',false],['0.4.0-alpha.2','26.13.1',false],['0.2.3-alpha.2','',false]
  ])assert.equal(versions.supportsNode(dsh,node),ok,`${dsh} on ${node}`);
 });
 test('native alpha.1 reports an incomplete Cordis loader before registering',async t=>{

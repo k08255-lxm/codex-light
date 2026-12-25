@@ -1,13 +1,13 @@
 {
   "component": "codex-light-dsh-bridge",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "upstreamVersion": "0.8.0",
   "bridgeContractVersion": 1,
   "minAppVersion": "1.0.1",
   "entry": "src/light-entry.mjs",
-  "dshRuntime": "0.2.2 / 0.2.3-alpha.1 / 0.2.3-alpha.2 / 0.2.3-alpha.3 / 0.2.3-alpha.4 / 0.3.0-alpha.1 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.3.0-rc.3 / 0.3.0-rc.4",
+  "dshRuntime": "0.2.2 / 0.2.3-alpha.1 / 0.2.3-alpha.2 / 0.2.3-alpha.3 / 0.2.3-alpha.4 / 0.3.0-alpha.1 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.3.0-rc.3 / 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1",
   "nodeRuntime": "DSH-version-matched Node with SQLite",
   "dependencyCount": 96,
-  "lockSha256": "69d25c562d74a8e901588a5e13b89bae1bf7c41cba111934c72e14c9763b03f8",
+  "lockSha256": "0c7cd05dec905f60edfd23a6d8c08fcd36d67c79ee374e929a7e4c0aaff004ba",
   "licenses": "licenses/manifest.json"
 }

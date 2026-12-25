@@ -33,18 +33,26 @@ export function runtimeConfig(state=stateDirectory(),cli=resolveDshCli()) {
   const desktop=Boolean(process.env.DSH_DESKTOP_EXECUTABLE);
   const split=desktop || resolvePresetLayout(cli)==='split';
   const manifest=JSON.parse(readFileSync(join(dirname(dirname(cli)),'package.json'),'utf8'));
-  const currentPresets=/^0\.(?:2\.3|3\.0)(?:-|$)/.test(manifest.version);
+  const currentPresets=/^0\.(?:2\.3|3\.0|4\.0)(?:-|$)/.test(manifest.version);
   const installedPresetPatches=currentPresets ? ['standard','minimal'].map(id=>
     createRequire(cli).resolve(`@deepseek-ai/dsh-web-app/presets/${id}.patch.yml`)) : [];
   const assets=join(projectRoot,'assets/desktop-0.2');
   let presetPatch=split ? readFileSync(join(assets,'preset-host.patch.yml'),'utf8')+
     (currentPresets?'':readFileSync(join(assets,'presets.patch.yml'),'utf8')) : '';
+  if(split && !runtimeVersions.hasWorkflowInBase(manifest.version)) {
+    presetPatch=presetPatch
+      .replace(/\r?\n- id: workflow-ptc\r?\n  disabled: true\r?\n/,'\n')
+      .replace(/\r?\n- id: tool-workflow\r?\n  disabled: true\r?\n/,'\n');
+  }
   // 0.2.3's SDK bundle provides workspace. The bridge owns schedule activation;
   // keep it disabled when replacing the SDK server that normally provides it.
   // alpha.3 provides the host runner in the SDK bundle. Its former /host
   // export is gone; the session presets supply the agent-facing tool.
   const sdkHasCordis=runtimeVersions.hasCordisInSdk(manifest.version);
   if(sdkHasCordis)presetPatch+='\n- id: tool-cordis\n  disabled: true\n';
+  // 0.4.0's SDK bundle inserts progress-updates on the host plane while the
+  // standard preset owns it per session and minimal omits it.
+  if(runtimeVersions.hasProgressUpdatesInSdk(manifest.version))presetPatch+='\n- id: progress-updates\n  disabled: true\n';
   const hostRows=sdkHasCordis ? '' : currentPresets ? `    - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'
     - id: cordis-inspect-providers

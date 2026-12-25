@@ -11,7 +11,7 @@ const src = new URL(process.argv.includes('--bundled') ? '../components/dsh-brid
 const {desktopCli} = await import(new URL('runtime-launch.mjs',src));
 const cli = desktop ? desktopCli(process.execPath) : path.resolve(process.argv[2]);
 const {version} = JSON.parse(fs.readFileSync(path.join(path.dirname(path.dirname(cli)),'package.json'),'utf8'));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codecang-dsh-sdk-')));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codecang-dsh-sdk-')));
 try {
   const systemKeys = new Set(['SYSTEMROOT','PATH','COMSPEC','PATHEXT','WINDIR','ELECTRON_RUN_AS_NODE','LANG']);
   for (const key of Object.keys(process.env)) {
@@ -54,7 +54,7 @@ try {
         else await rpc('session/rename',{sessionId,title:'Preserved session title'});
         assert.equal(identity.preset,preset);
         assert.ok(identity.session_ids.includes(parent));
-        if (version.startsWith('0.2.3-') && resume) {
+        if (/^0\.(?:2\.3|3\.0|4\.0)-/.test(version) && resume) {
           const moved=fs.mkdtempSync(path.join(root,'worktree-'));
           await rpc('session/working-directory/set',{sessionId,path:moved});
           await assert.rejects(rpc('session/prepare',{sessionId}),/Active session cwd differs/);

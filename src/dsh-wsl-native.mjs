@@ -19,7 +19,7 @@ export class WslNativeDshBridge {
   Object.assign(this,{runtime,candidate,_componentRoot:componentRoot,bundle:bundle||new BundledDshBridge({componentRoot})});this.lastProbe=null;this.queueDescriptor=queueDescriptor;
  }
  get root(){return this.bundle?.root||this._componentRoot;}
- capabilities(){return {mode:'native-wsl',transport:'stdio',sharedWorkspace:true,requires:'DSH CLI 0.2.2 / 0.2.3 / 0.3.0-rc and a matching Linux Node with node:sqlite in the selected distribution',providerScope:'Linux user only; Windows provider credentials are never imported',verifiedOnWsl:false,completionMode:this.queueDescriptor?'gui-queue':'dsh_wait',automaticWakeup:!!this.queueDescriptor};}
+ capabilities(){return {mode:'native-wsl',transport:'stdio',sharedWorkspace:true,requires:'DSH CLI 0.2.2 / 0.2.3 / 0.3.0-rc / 0.4.0-alpha and a matching Linux Node with node:sqlite in the selected distribution',providerScope:'Linux user only; Windows provider credentials are never imported',verifiedOnWsl:false,completionMode:this.queueDescriptor?'gui-queue':'dsh_wait',automaticWakeup:!!this.queueDescriptor};}
  bundled(){return this.bundle.bundled();}
  async modelStatus(){return (await this.invoke('model-status')).settings;}
  async permissionStatus(){return (await this.invoke('permission-status')).settings.permission;}

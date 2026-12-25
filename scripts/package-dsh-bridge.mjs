@@ -160,13 +160,17 @@ import { runtimeConfig } from '../src/config.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-test('supported DSH versions cover 0.2.2 through 0.3.0-rc.4 with strict Node floors', () => {
-  for (const v of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4']) {
+test('supported DSH versions cover 0.2.2 through 0.3.0-rc.5 and 0.4.0-alpha.1 with strict Node floors', () => {
+  for (const v of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1']) {
     assert.equal(runtimeVersions.supportsNode(v, '24.22.3'), true, v);
     assert.equal(runtimeVersions.supportsNode(v, '26.13.1'), true, v);
     assert.equal(runtimeVersions.supportsNode(v, '24.22.2'), false, v);
     assert.equal(runtimeVersions.hasCordisInSdk(v), true, v);
   }
+  assert.equal(runtimeVersions.hasProgressUpdatesInSdk('0.3.0-rc.5'), false);
+  assert.equal(runtimeVersions.hasProgressUpdatesInSdk('0.4.0-alpha.1'), true);
+  assert.equal(runtimeVersions.hasWorkflowInBase('0.3.0-rc.5'), true);
+  assert.equal(runtimeVersions.hasWorkflowInBase('0.4.0-alpha.1'), false);
   assert.equal(runtimeVersions.supportsNode('0.2.2-rc.5', '22.15.0'), true);
 });
 
@@ -179,27 +183,35 @@ test('standalone CLI runs --version and --help without CodeCang', () => {
   assert.match(help, /mcp \[--desktop\]/);
 });
 
-test('runtimeConfig composes 0.3.0-rc.4 presets without legacy host rows', t => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-standalone-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const pkgRoot = path.join(home, 'node_modules', '@deepseek-ai', 'dsh');
-  const cli = path.join(pkgRoot, 'bin', 'dsh.mjs');
-  fs.mkdirSync(path.dirname(cli), { recursive: true });
-  fs.writeFileSync(cli, '');
-  fs.writeFileSync(path.join(pkgRoot, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.4' }));
-  for (const mod of ['dsh-agent-preset', 'dsh-agent-preset-registry']) {
-    const dir = path.join(home, 'node_modules', '@deepseek-ai', mod);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'index.js'), '');
+test('runtimeConfig composes 0.3.0-rc.5 and 0.4.0-alpha.1 presets without legacy host rows', t => {
+  for (const version of ['0.3.0-rc.5', '0.4.0-alpha.1']) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-standalone-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const pkgRoot = path.join(home, 'node_modules', '@deepseek-ai', 'dsh');
+    const cli = path.join(pkgRoot, 'bin', 'dsh.mjs');
+    fs.mkdirSync(path.dirname(cli), { recursive: true });
+    fs.writeFileSync(cli, '');
+    fs.writeFileSync(path.join(pkgRoot, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version }));
+    for (const mod of ['dsh-agent-preset', 'dsh-agent-preset-registry']) {
+      const dir = path.join(home, 'node_modules', '@deepseek-ai', mod);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'index.js'), '');
+    }
+    const presets = path.join(home, 'node_modules', '@deepseek-ai', 'dsh-web-app', 'presets');
+    fs.mkdirSync(presets, { recursive: true });
+    fs.writeFileSync(path.join(presets, 'standard.patch.yml'), '[]\\n');
+    fs.writeFileSync(path.join(presets, 'minimal.patch.yml'), '[]\\n');
+    const cfg = runtimeConfig(path.join(home, 'state'), cli);
+    const patch = fs.readFileSync(cfg.patch, 'utf8');
+    assert.match(patch, /id: tool-cordis\\n  disabled: true/);
+    assert.doesNotMatch(patch, /dsh-tool-cordis\\/host/);
+    if (version === '0.4.0-alpha.1') {
+      assert.match(patch, /id: progress-updates\\n  disabled: true/);
+      assert.doesNotMatch(patch, /id: workflow-ptc|id: tool-workflow/);
+    } else {
+      assert.doesNotMatch(patch, /id: progress-updates/);
+    }
   }
-  const presets = path.join(home, 'node_modules', '@deepseek-ai', 'dsh-web-app', 'presets');
-  fs.mkdirSync(presets, { recursive: true });
-  fs.writeFileSync(path.join(presets, 'standard.patch.yml'), '[]\\n');
-  fs.writeFileSync(path.join(presets, 'minimal.patch.yml'), '[]\\n');
-  const cfg = runtimeConfig(path.join(home, 'state'), cli);
-  const patch = fs.readFileSync(cfg.patch, 'utf8');
-  assert.match(patch, /id: tool-cordis\\n  disabled: true/);
-  assert.doesNotMatch(patch, /dsh-tool-cordis\\/host/);
 });
 `;
 

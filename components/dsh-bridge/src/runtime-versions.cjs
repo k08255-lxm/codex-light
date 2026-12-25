@@ -1,10 +1,18 @@
 // Match the CLI engines of the supported releases. Desktop probes pass the
 // actual Electron Node version, while WSL passes the selected Linux Node.
-const modern = ['0.2.3-alpha.2','0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4'];
-const cordisInSdk = new Set(['0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4']);
+const modern = ['0.2.3-alpha.2','0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5','0.4.0-alpha.1'];
+const cordisInSdk = new Set(['0.2.3-alpha.3','0.2.3-alpha.4','0.3.0-alpha.1','0.3.0-rc.1','0.3.0-rc.2','0.3.0-rc.3','0.3.0-rc.4','0.3.0-rc.5','0.4.0-alpha.1']);
+const progressUpdatesInSdk = new Set(['0.4.0-alpha.1']);
+const workflowRemovedInBase = new Set(['0.4.0-alpha.1']);
 const supported = ['0.2.2','0.2.3-alpha.1',...modern].join(' / ');
 function hasCordisInSdk(version) {
   return cordisInSdk.has(version);
+}
+function hasProgressUpdatesInSdk(version) {
+  return progressUpdatesInSdk.has(version);
+}
+function hasWorkflowInBase(version) {
+  return !workflowRemovedInBase.has(version);
 }
 function nodeRequirement(version) {
   if (/^0\.2\.2(?:-[\w.-]+)?$/.test(version)) return '>=22.15.0';
@@ -23,4 +31,4 @@ function supportsNode(version,node) {
     default: return false;
   }
 }
-module.exports = {supported,nodeRequirement,supportsNode,hasCordisInSdk};
+module.exports = {supported,nodeRequirement,supportsNode,hasCordisInSdk,hasProgressUpdatesInSdk,hasWorkflowInBase};
