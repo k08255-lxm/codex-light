@@ -14,21 +14,27 @@ export class DshProviderManagement {
   constructor({desktop,registration,wsl,candidate,nativeBundle,windowsBundle,readCatalog,demo=false}) {
     Object.assign(this,{desktop,registration,wsl,candidate,nativeBundle,windowsBundle,readCatalog,demo});
     this.protocolCache=null;
+    this.protocolPending=new Map();
   }
   async desktopProtocols(executable) {
     if (!executable) throw error('DSH_NOT_FOUND','找不到 DSH 桌面程序，请先安装或连接 DSH');
     const artifact=fs.statSync(path.join(path.dirname(executable),'resources','app.asar'));
     const key=[executable,artifact.size,artifact.mtimeMs].join('\0');
     if (this.protocolCache?.key===key) return this.protocolCache.apis;
-    try {
-      const {stdout}=await this.desktop.runCatalog(executable,['--expose-internals','--conditions=import',
-        path.join(this.desktop.root,'src','model-catalog.mjs'),'--provider-protocols'],
-        {env:{SystemRoot:process.env.SystemRoot,ELECTRON_RUN_AS_NODE:'1'},windowsHide:true,timeout:12000,maxBuffer:4096});
-      const apis=JSON.parse(stdout);
-      if (!Array.isArray(apis) || !apis.length || apis.some(api=>typeof api!=='string')) throw Error();
-      this.protocolCache={key,apis};
-      return apis;
-    } catch { throw error('DSH_ADAPTER_MISSING','无法读取已安装 DSH 的供应商协议'); }
+    if (this.protocolPending.has(key)) return this.protocolPending.get(key);
+    const pending=(async()=>{
+      try {
+        const {stdout}=await this.desktop.runCatalog(executable,['--expose-internals','--conditions=import',
+          path.join(this.desktop.root,'src','model-catalog.mjs'),'--provider-protocols'],
+          {env:{SystemRoot:process.env.SystemRoot,ELECTRON_RUN_AS_NODE:'1'},windowsHide:true,timeout:12000,maxBuffer:4096});
+        const apis=JSON.parse(stdout);
+        if (!Array.isArray(apis) || !apis.length || apis.some(api=>typeof api!=='string')) throw Error();
+        this.protocolCache={key,apis};
+        return apis;
+      } catch { throw error('DSH_ADAPTER_MISSING','无法读取已安装 DSH 的供应商协议'); }
+    })().finally(()=>{if(this.protocolPending.get(key)===pending)this.protocolPending.delete(key);});
+    this.protocolPending.set(key,pending);
+    return pending;
   }
   host(registration,{unknownSource=false,standalone=false}={}) {
     const desktop=this.desktop;
@@ -83,8 +89,10 @@ export class DshProviderManagement {
       const host=this.host(null,{standalone:true});
       const hostSelected=typeof input?.targetId==='string' && input.targetId.startsWith('host:');
       if (hostSelected) {
-        const linux=await this.linux('list',{}).catch(()=>({activeTargetId:null,targets:[]}));
-        const hostResult=await host.execute(action,input);
+        const [linux,hostResult]=await Promise.all([
+          this.linux('list',{}).catch(()=>({activeTargetId:null,targets:[]})),
+          host.execute(action,input),
+        ]);
         return {...hostResult,bridgeFollowsDesktop:false,activeTargetId:linux.activeTargetId,targets:[...linux.targets,...hostResult.targets.map(row=>({...row,active:false}))]};
       }
       const local=await host.targets().catch(()=>({targets:[]}));

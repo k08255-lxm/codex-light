@@ -26,31 +26,40 @@ namespace CodexLight.Runtime {
    return null;
   }
   internal static IEnumerable<string> CandidatePaths(string applicationDirectory,List<string>? diagnostics=null){
-   var candidates=new List<string>{System.IO.Path.Combine(applicationDirectory,"runtime","node.exe"),System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"nodejs","node.exe")};
+   var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   static string? NormalizeCandidate(string candidate,List<string>? diagnostics){
+    try{return System.IO.Path.GetFullPath(candidate);}
+    catch(Exception error)when(error is ArgumentException||error is NotSupportedException||error is PathTooLongException){diagnostics?.Add("忽略无效 Node.js 路径："+error.GetType().Name);return null;}
+   }
+   static string? DirectoryCandidate(string directory,List<string>? diagnostics,string source){
+    try{
+     string? root=System.IO.Path.GetPathRoot(directory);
+     if(string.IsNullOrEmpty(root)||root=="\\"||root.EndsWith(":",StringComparison.Ordinal)){diagnostics?.Add("忽略 "+source+" 中的相对目录");return null;}
+     return System.IO.Path.GetFullPath(System.IO.Path.Combine(directory,"node.exe"));
+    }catch(Exception error)when(error is ArgumentException||error is NotSupportedException||error is PathTooLongException){diagnostics?.Add("忽略 "+source+" 中的无效目录："+error.GetType().Name);return null;}
+   }
+   foreach(string direct in new[]{System.IO.Path.Combine(applicationDirectory,"runtime","node.exe"),System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"nodejs","node.exe")}){
+    string? full=NormalizeCandidate(direct,diagnostics);
+    if(full!=null&&seen.Add(full))yield return full;
+   }
    foreach(var hive in new[]{RegistryHive.LocalMachine,RegistryHive.CurrentUser})foreach(var view in new[]{RegistryView.Registry64,RegistryView.Registry32}){
+    string? location=null;
     try{using(var root=RegistryKey.OpenBaseKey(hive,view))using(var key=root.OpenSubKey(@"SOFTWARE\Node.js")){
-     string? location=key?.GetValue("InstallPath") as string;
-     if(!string.IsNullOrWhiteSpace(location))AddDirectory(candidates,location!,diagnostics,"注册表 "+hive+"/"+view);
+     location=key?.GetValue("InstallPath") as string;
     }}catch(Exception error)when(error is System.Security.SecurityException||error is UnauthorizedAccessException||error is IOException){diagnostics?.Add("无法读取 Node.js 注册表 "+hive+"/"+view+"："+error.GetType().Name);}
+    if(!string.IsNullOrWhiteSpace(location)){
+     string? full=DirectoryCandidate(location!,diagnostics,"注册表 "+hive+"/"+view);
+     if(full!=null&&seen.Add(full))yield return full;
+    }
    }
    // A newly installed MSI updates the registry, not the already running process's PATH.
    foreach(string entry in (Environment.GetEnvironmentVariable("PATH")??"").Split(';')){
     string directory=entry.Trim().Trim('"');
-    if(directory.Length>0)AddDirectory(candidates,directory,diagnostics,"PATH");
+    if(directory.Length>0){
+     string? full=DirectoryCandidate(directory,diagnostics,"PATH");
+     if(full!=null&&seen.Add(full))yield return full;
+    }
    }
-   var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-   foreach(string candidate in candidates){
-    string full;
-    try{full=System.IO.Path.GetFullPath(candidate);}catch(Exception error)when(error is ArgumentException||error is NotSupportedException||error is PathTooLongException){diagnostics?.Add("忽略无效 Node.js 路径："+error.GetType().Name);continue;}
-    if(seen.Add(full))yield return full;
-   }
-  }
-  static void AddDirectory(List<string> candidates,string directory,List<string>? diagnostics,string source){
-   try{
-    string? root=System.IO.Path.GetPathRoot(directory);
-    if(string.IsNullOrEmpty(root)||root=="\\"||root.EndsWith(":",StringComparison.Ordinal)){diagnostics?.Add("忽略 "+source+" 中的相对目录");return;}
-    candidates.Add(System.IO.Path.GetFullPath(System.IO.Path.Combine(directory,"node.exe")));
-   }catch(Exception error)when(error is ArgumentException||error is NotSupportedException||error is PathTooLongException){diagnostics?.Add("忽略 "+source+" 中的无效目录："+error.GetType().Name);}
   }
   internal static NodeRuntimeInfo? Probe(string executable,out string failure){
    failure="无法启动";

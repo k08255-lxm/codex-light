@@ -11,7 +11,7 @@ const speed=value=>value==null?'—':rate.format(value)+' tok/s';
 
 export function mountSessionSpeed(document,read){
   const get=id=>document.getElementById(id),button=get('session-speed'),panel=get('speed-details');
-  let threadId=null,value=null,pending=null,queued=null,timer=null,problem='';
+  let threadId=null,value=null,pending=null,queued=null,timer=null,problem='',fetched=false;
   const popover=mountStatPopover(button,panel,{onOpen:()=>refresh()});
   function draw(){
     const label=value?.tps!=null?speed(value.tps):'会话速度';
@@ -41,9 +41,9 @@ export function mountSessionSpeed(document,read){
   }
   return {refresh,activity(item){
     if(threadId && !timer && (popover.open || item?.type==='agentMessage'))timer=setTimeout(()=>refresh(false),1000);
-  },close:popover.close,get open(){return popover.open;},select(id){
-    if(id===threadId)return;
-    clearTimeout(timer);timer=null;popover.close();threadId=id;pending=null;queued=null;value=null;problem='';
-    button.classList.toggle('hidden',!id);draw();if(id)refresh();
+  },close:popover.close,get open(){return popover.open;},select(id,{deferFetch=false}={}){
+    if(id===threadId){if(id&&!deferFetch&&!fetched){fetched=true;refresh();}return;}
+    clearTimeout(timer);timer=null;popover.close();threadId=id;pending=null;queued=null;value=null;problem='';fetched=false;
+    button.classList.toggle('hidden',!id);draw();if(id&&!deferFetch){fetched=true;refresh();}
   }};
 }

@@ -1563,7 +1563,7 @@ export function mountConversation(host, { onLocalLink, getCwd = () => '', getThr
     const info=describeItem(items.at(-1),now);
     updateOperationSummary(process.summary,process.label.dataset.caption,`${info.verb}${!info.code&&info.target?' · '+info.target.slice(0,90):''}`);
   } }
-  function clear() { timeline?.clear();usageSource?.clear();longPositions.clear(); lastList=[];heights.clear();placeholders.clear();touchedTurns.clear(); for(const view of turns.values())releaseTurn(view);turns.clear(); longPositions.clear(); userOpen.clear(); agentExpanded.clear(); workChoices.clear(); fileState.clear(); noticeNodes.clear(); noticePlacement.clearReceipts(); expandedNotices.clear(); runningClocks = []; host.replaceChildren(); artifacts?.clear(); }
+  function clear({ preserveArtifacts = false } = {}) { timeline?.clear();usageSource?.clear();longPositions.clear(); lastList=[];heights.clear();placeholders.clear();touchedTurns.clear(); for(const view of turns.values())releaseTurn(view);turns.clear(); longPositions.clear(); userOpen.clear(); agentExpanded.clear(); workChoices.clear(); fileState.clear(); noticeNodes.clear(); noticePlacement.clearReceipts(); expandedNotices.clear(); runningClocks = []; host.replaceChildren(); if (!preserveArtifacts) artifacts?.clear(); }
   function revealItem(itemId) {
     const turn = lastList.find(row => row.items?.some(item => item.id === itemId));
     if (!turn) return null;

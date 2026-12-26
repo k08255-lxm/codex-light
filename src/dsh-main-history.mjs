@@ -28,6 +28,7 @@ export function publicTurn(turn,items=true){
 export class DshMainHistory {
   constructor(root){
     this.root=root;this.threads=new Map();this.invalid=new Set();this.timestamps=new Map();
+    this.turnCache=new Map();this.turnMeta=new Map();
     if(!fs.existsSync(root))return;
     for(const id of fs.readdirSync(root).filter(id=>uuid.test(id))){
       const file=path.join(root,id,'thread.json');
@@ -93,9 +94,65 @@ export class DshMainHistory {
     turn.completedAt=Date.now()/1000;this.saveTurn(t,turn);
     delete t.activeTurnId;this.saveThread(t);
   }
+  _summarizeTurn(t,turn){
+    const timestamp=new Date(turn.startedAt*1000).toISOString();
+    const valid=turn.receipts.filter(r=>r.tokens);
+    const totals=valid.length?{...valid[0].tokens}:{};
+    for(const r of valid.slice(1))for(const k of Object.keys(totals))totals[k]=totals[k]!=null&&r.tokens[k]!=null?totals[k]+r.tokens[k]:null;
+    const statsBase={
+      id:JSON.stringify([t.id,turn.id]),kind:'turn',timestamp,startedAt:timestamp,
+      completedAt:turn.completedAt?new Date(turn.completedAt*1000).toISOString():null,status:turn.status,
+      submissionCount:turn.items.filter(i=>i.type==='userMessage').length,performance:{},tokens:totals,
+      tokensComplete:valid.length>0&&valid.length===turn.receipts.length,
+      outputTokensComplete:valid.length>0&&valid.length===turn.receipts.length&&totals.outputTokens!=null,
+    };
+    const statsRequests=valid.map(r=>({
+      responseId:r.id,timestamp:r.timestamp,tokens:r.tokens,agentId:t.id,sessionSeq:r.sessionSeq,
+      model:r.model??null,provider:r.provider??null,performance:r.performance??{},
+    }));
+    return {
+      itemCount:turn.items.length,
+      publicMeta:publicTurn(turn,false),
+      statsBase,
+      statsRequests,
+    };
+  }
+  _loadTurnEntry(t,id,{needFull=true}={}){
+    const key=t.id+':'+id,file=path.join(this.root,t.id,id+'.json');
+    const info=fs.statSync(file,{bigint:true});
+    const sig=`${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+    if(!needFull){
+      const cachedMeta=this.turnMeta.get(key);
+      if(cachedMeta&&cachedMeta.sig===sig){
+        this.turnMeta.delete(key);this.turnMeta.set(key,cachedMeta);
+        return {meta:cachedMeta.value};
+      }
+    }
+    const cachedFull=this.turnCache.get(key);
+    if(cachedFull&&cachedFull.sig===sig){
+      this.turnCache.delete(key);this.turnCache.set(key,cachedFull);
+      let meta=this.turnMeta.get(key);
+      if(!meta||meta.sig!==sig){
+        meta={sig,value:this._summarizeTurn(t,cachedFull.turn)};
+        this.turnMeta.set(key,meta);
+      }
+      return {turn:cachedFull.turn,meta:meta.value};
+    }
+    const turn=read(file);
+    const summary=this._summarizeTurn(t,turn);
+    this.turnMeta.delete(key);this.turnMeta.set(key,{sig,value:summary});
+    if(this.turnMeta.size>4096)this.turnMeta.delete(this.turnMeta.keys().next().value);
+    this.turnCache.delete(key);this.turnCache.set(key,{sig,turn});
+    if(this.turnCache.size>256)this.turnCache.delete(this.turnCache.keys().next().value);
+    return {turn,meta:summary};
+  }
   saveThread(t){save(path.join(this.root,t.id,'thread.json'),t);this.threads.set(t.id,t);}
-  turn(t,id){return read(path.join(this.root,t.id,id+'.json'));}
-  saveTurn(t,turn){save(path.join(this.root,t.id,turn.id+'.json'),turn);}
+  turn(t,id){return this._loadTurnEntry(t,id,{needFull:true}).turn;}
+  saveTurn(t,turn){
+    const key=t.id+':'+turn.id;
+    this.turnCache.delete(key);this.turnMeta.delete(key);
+    save(path.join(this.root,t.id,turn.id+'.json'),turn);
+  }
   describe(t,active,turns=false){
     const {id,cwd,name,preview,createdAt,updatedAt,model,modelProvider}=t;
     return {id,cwd,name,preview,createdAt,updatedAt,model,modelProvider,engine:'dsh',source:'appServer',
@@ -107,14 +164,16 @@ export class DshMainHistory {
     if(desc)ids.reverse();
     if(method==='thread/turns/list'){
       const result=page(ids,params);
-      return {...result,data:result.data.map(id=>publicTurn(this.turn(t,id),params.itemsView!=='notLoaded'))};
+      const includeItems=params.itemsView!=='notLoaded';
+      return {...result,data:result.data.map(id=>includeItems?publicTurn(this.turn(t,id),true):this._loadTurnEntry(t,id,{needFull:false}).meta.publicMeta)};
     }
     const cursor=params.cursor??'0';
     if(!/^\d{1,12}$/.test(cursor))throw Error('DSH 分页游标无效');
     let skip=Number(cursor);const limit=params.limit??50,rows=[];
     for(const turnId of ids){
-      const turn=this.turn(t,turnId),items=desc?turn.items.reverse():turn.items;
-      if(skip>=items.length){skip-=items.length;continue;}
+      const {meta}=this._loadTurnEntry(t,turnId,{needFull:false});
+      if(skip>=meta.itemCount){skip-=meta.itemCount;continue;}
+      const turn=this.turn(t,turnId),items=desc?[...turn.items].reverse():turn.items;
       for(const item of items.slice(skip)){
         if(rows.length===limit)return {data:rows,nextCursor:String(Number(cursor)+limit)};
         rows.push({turnId,item,startedAtMs:turn.startedAt*1000,completedAtMs:turn.completedAt?turn.completedAt*1000:null});
@@ -128,16 +187,10 @@ export class DshMainHistory {
     for(const t of this.threads.values()){
       if(threadId&&threadId!==t.id)continue;
       for(const id of t.turnIds){
-        const turn=this.turn(t,id),timestamp=new Date(turn.startedAt*1000).toISOString();
+        const {meta}=this._loadTurnEntry(t,id,{needFull:false});
         const scope={source:'dsh',engine:'dsh',role:'root',threadId:t.id,turnId:id,model:t.model,provider:t.modelProvider,account:null};
-        const valid=turn.receipts.filter(r=>r.tokens);
-        const totals=valid.length?{...valid[0].tokens}:{};
-        for(const r of valid.slice(1))for(const k of Object.keys(totals))totals[k]=totals[k]!=null&&r.tokens[k]!=null?totals[k]+r.tokens[k]:null;
-        turns.push({...scope,id:JSON.stringify([t.id,id]),kind:'turn',timestamp,startedAt:timestamp,
-          completedAt:turn.completedAt?new Date(turn.completedAt*1000).toISOString():null,status:turn.status,submissionCount:turn.items.filter(i=>i.type==='userMessage').length,
-          performance:{},tokens:totals,tokensComplete:valid.length>0&&valid.length===turn.receipts.length,outputTokensComplete:valid.length>0&&valid.length===turn.receipts.length&&totals.outputTokens!=null});
-        for(const r of valid)requests.push({...scope,responseId:r.id,timestamp:r.timestamp,tokens:r.tokens,
-          agentId:t.id,sessionSeq:r.sessionSeq,model:r.model??t.model,provider:r.provider??t.modelProvider,performance:r.performance??{}});
+        turns.push({...scope,...meta.statsBase});
+        for(const r of meta.statsRequests)requests.push({...scope,...r,model:r.model??t.model,provider:r.provider??t.modelProvider});
       }
     }
     return {turns,requests};

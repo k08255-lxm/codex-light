@@ -97,8 +97,9 @@ export class DshEventJournal {
     }).filter(item=>item && !(item.type==='assistant/message' && !item.text));
     let start=0;
     if (offset && projected[0]) start=0;
-    const visible=[]; let continuation;
+    const visible=[]; let continuation; let visibleLen=0;
     const base=()=>({events:visible,next_cursor:continuation ?? (visible.at(-1)?.event_id ?? (eventId ?? afterSeq)),has_more:false});
+    const baseShellLen=JSON.stringify({...base(),events:[],has_more:true}).length;
     for (let i=start;i<projected.length && visible.length<limit;i++) {
       const original=projected[i]; let item=original;
       if (offset && i===0) {
@@ -106,8 +107,9 @@ export class DshEventJournal {
         else if (item.data!==undefined) {const s=JSON.stringify(item.data);item={...item,data_chunk:s.slice(offset),encoding:'json',__total:s.length};}
       }
       const full=JSON.stringify(item);
-      if (visible.length && JSON.stringify({...base(),events:[...visible,item],has_more:true}).length>budget) { continuation=visible.at(-1).event_id; break; }
-      if (full.length>budget || (JSON.stringify({...base(),events:[...visible,item],has_more:true}).length>budget)) {
+      const nextEst=baseShellLen+visibleLen+(visible.length?1:0)+full.length+64;
+      if (visible.length && nextEst>budget && JSON.stringify({...base(),events:[...visible,item],has_more:true}).length>budget) { continuation=visible.at(-1).event_id; break; }
+      if (full.length>budget || (nextEst>budget && JSON.stringify({...base(),events:[...visible,item],has_more:true}).length>budget)) {
         const field=item.text!==undefined?'text':'data_chunk'; const source=field==='text'?String(item.text):String(item.data_chunk ?? JSON.stringify(item.data));
         let n=Math.max(1,source.length); const make=n=>{const {__total,...clean}=item; return field==='text'?{...clean,text:source.slice(0,n)}:{event_id:clean.event_id,seq:clean.seq,type:clean.type,data_chunk:source.slice(0,n),encoding:'json'};};
         while(n>1 && JSON.stringify({...base(),events:[...visible,{...make(n),continuation_cursor:`${item.event_id}:0:${(offset||0)+n}`}],next_cursor:`${item.event_id}:0:${(offset||0)+n}`,has_more:true}).length>budget)n=Math.floor(n*.9);
@@ -116,6 +118,7 @@ export class DshEventJournal {
         if (total === undefined || (offset||0)+n < total) { continuation=`${item.event_id}:0:${(offset||0)+n}`; item.continuation_cursor=continuation; }
         visible.push(item); break;
       }
+      visibleLen+=(visible.length?1:0)+full.length;
       visible.push(item);
     }
     const consumed=continuation ? false : visible.length>=projected.length;

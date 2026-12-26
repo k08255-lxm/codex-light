@@ -96,6 +96,17 @@ function angledPath(value, context) {
 // Link destinations allow one level of balanced parentheses, e.g. `Program Files (x86)`, or `<…>` with spaces.
 const DEST = '<[^<>\\n]{1,2048}>|(?:[^()\\n]|\\([^()\\n]{0,256}\\)){1,2048}';
 const INLINE = new RegExp(String.raw`\\([\\` + '`' + String.raw`*_\[\]()<>])|(` + '`' + String.raw`{1,3})([^` + '`' + String.raw`\n]{0,4096})\2|\*\*([^\n]{1,4096}?)\*\*|__([^\n]{1,4096}?)__|!?\[([^\]\n]{0,512})\]\((` + DEST + String.raw`)\)|<([^<>\n]{1,2048})>|:codex-annotation\{index="([1-9]\d{0,5})"(?: id="([^"\r\n]{1,256})")?\}`, 'g');
+const INLINE_POOL = Array.from({ length: MARKDOWN_LIMITS.depth }, () => new RegExp(INLINE.source, 'g'));
+const fenceCloseCache = new Map();
+function fenceClosePattern(mark, length) {
+  const key = `${mark}:${length}`;
+  let re = fenceCloseCache.get(key);
+  if (!re) {
+    re = new RegExp(`^ {0,3}${mark === '`' ? '`' : '~'}{${length},}\\s*$`);
+    if (fenceCloseCache.size < 64) fenceCloseCache.set(key, re);
+  }
+  return re;
+}
 
 function destination(raw) {
   let value = safeText(raw).trim();
@@ -110,7 +121,9 @@ function inline(source, context, depth = 0) {
   if (context.astLeft <= 0) { context.truncated = true; return tokens; }
   const push = token => { if (context.astLeft-- > 0) tokens.push(token); else context.truncated = true; };
   if (depth >= MARKDOWN_LIMITS.depth || context.inlineLeft <= 0) { push({ type: 'text', text }); return tokens; }
-  const pattern = new RegExp(INLINE.source, 'g'); let match;
+  const pattern = INLINE_POOL[depth] || new RegExp(INLINE.source, 'g');
+  pattern.lastIndex = 0;
+  let match;
   while (context.inlineLeft > 0 && context.astLeft > 0 && (match = pattern.exec(text))) {
     if (match.index > previous) push({ type: 'text', text: text.slice(previous, match.index) });
     context.inlineLeft--;
@@ -173,8 +186,8 @@ function blocks(lines, context, depth = 0, onBoundary) {
     }
     const open = fence(lines[i]); const h = heading(lines[i]); const li = listItem(lines[i]); const quote = quoted(lines[i]);
     if (open) {
-      const mark = open[1][0]; const length = open[1].length; const code = []; i++;
-      while (i < lines.length && !(new RegExp(`^ {0,3}${mark === '`' ? '`' : '~'}{${length},}\\s*$`)).test(lines[i])) code.push(lines[i++]);
+      const mark = open[1][0]; const length = open[1].length; const closeFence = fenceClosePattern(mark, length); const code = []; i++;
+      while (i < lines.length && !closeFence.test(lines[i])) code.push(lines[i++]);
       if (i < lines.length) i++;
       add({ type: 'codeBlock', language: open[2].trim().split(/\s+/)[0].slice(0, 48), text: code.join('\n') });
     } else if (h) { add({ type: 'heading', level: h[1].length, children: inline(h[2], context) }); i++; }
@@ -211,24 +224,53 @@ function blocks(lines, context, depth = 0, onBoundary) {
 function parseContext(cwd) {
   return { inlineLeft: MARKDOWN_LIMITS.inlineTokens, astLeft: MARKDOWN_LIMITS.nodes, blockLeft: MARKDOWN_LIMITS.blocks, truncated: false, cwd };
 }
-function parse(value, cwd, imageRefs) {
-  const original = safeText(value); const context = parseContext(cwd);
+const MAX_PARSE_CACHE = 256;
+const MAX_PARSE_CACHE_CHARS = 2 * 1024 * 1024;
+const parseCache = new Map();
+let parseCacheChars = 0;
+function parse(value, cwd) {
+  const original = safeText(value);
+  const scope = safeText(cwd);
+  const cacheable = original.length <= 32768;
+  const key = cacheable ? `${scope}\0${original}` : null;
+  if (key !== null) {
+    const hit = parseCache.get(key);
+    if (hit) {
+      parseCache.delete(key);
+      parseCache.set(key, hit);
+      return hit;
+    }
+  }
+  const context = parseContext(cwd);
+  const imageRefs = original.includes('![') ? [] : null;
   context.imageRefs = imageRefs;
   context.truncated = original.length > MARKDOWN_LIMITS.chars;
   const ast = blocks(original.slice(0, MARKDOWN_LIMITS.chars).replace(/\r\n?/g, '\n').split('\n'), context);
-  return { ast, truncated: context.truncated };
+  const entry = { ast, truncated: context.truncated, imageRefs: imageRefs || [], size: original.length };
+  if (key !== null) {
+    parseCache.set(key, entry);
+    parseCacheChars += entry.size;
+    while (parseCache.size > MAX_PARSE_CACHE || parseCacheChars > MAX_PARSE_CACHE_CHARS) {
+      const [oldestKey, oldestEntry] = parseCache.entries().next().value;
+      parseCache.delete(oldestKey);
+      parseCacheChars -= oldestEntry.size;
+      if (parseCache.size === 0) parseCacheChars = 0;
+    }
+  }
+  return entry;
 }
 export function parseMarkdown(value, { cwd = '' } = {}) {
   const { ast, truncated } = parse(value, cwd);
-  if (truncated) ast.push({ type: 'paragraph', children: [{ type: 'text', text: TRUNCATED }] });
-  return ast;
+  const out = ast.slice();
+  if (truncated) out.push({ type: 'paragraph', children: [{ type: 'text', text: TRUNCATED }] });
+  return out;
 }
 
 // Use the same Markdown grammar as the message, including inline code and fenced blocks.
 export function markdownImageRefs(source, cwd = '') {
   if (!source?.includes('![')) return [];
-  const refs = [];
-  return parse(source, cwd, refs).truncated ? [] : refs;
+  const parsed = parse(source, cwd);
+  return parsed.truncated ? [] : parsed.imageRefs.slice();
 }
 
 async function copyText(document, value, onCopy) {

@@ -142,11 +142,15 @@ export function list(values, {full = false, limit = 20, maxChars = 12000, state,
   };
   const items = [];
   let bound = 'row limit';
+  let itemsLen = 0;
+  const shellLen = JSON.stringify(shape([], rows.length, 'size budget')).length + 32;
   for (const value of rows) {
     if (items.length >= limit) break;
     const item = full ? status(value, {full: true}) : entry(value);
+    const itemLen = JSON.stringify(item).length;
     // The budget covers the whole projection, the way publicEvents measures its own.
-    if (items.length && JSON.stringify(shape([...items, item], rows.length - items.length - 1, 'size budget')).length > maxChars) { bound = 'size budget'; break; }
+    if (items.length && shellLen + itemsLen + itemLen + 1 > maxChars && JSON.stringify(shape([...items, item], rows.length - items.length - 1, 'size budget')).length > maxChars) { bound = 'size budget'; break; }
+    itemsLen += (items.length ? 1 : 0) + itemLen;
     items.push(item);
   }
   return shape(items, rows.length - items.length, bound);

@@ -7,6 +7,29 @@ const URL='https://models.dev/api.json';
 const MAX_BYTES=32*1024*1024;
 const validProvider=value=>typeof value==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(value);
 const validModel=value=>typeof value==='string'&&value.length>0&&value.length<=200&&!/[\x00-\x1f\x7f]/.test(value);
+function cloneCost(cost){
+ const out={};
+ for(const [key,val] of Object.entries(cost)){
+  out[key]=val&&typeof val==='object'?structuredClone(val):val;
+ }
+ return out;
+}
+async function readBoundedHandle(handle,initialSize,maxBytes,tooLargeMessage){
+ let capacity=Math.min(Math.max(initialSize+1,1),maxBytes+1);
+ let bytes=Buffer.allocUnsafe(capacity);let count=0;
+ for(;;){
+  if(count===bytes.length){
+   if(count>maxBytes)throw new Error(tooLargeMessage);
+   capacity=Math.min(Math.max(capacity*2,count+4096),maxBytes+1);
+   const next=Buffer.allocUnsafe(capacity);bytes.copy(next,0,0,count);bytes=next;
+  }
+  const read=await handle.read(bytes,count,bytes.length-count,null);
+  if(!read.bytesRead)break;
+  count+=read.bytesRead;
+  if(count>maxBytes)throw new Error(tooLargeMessage);
+ }
+ return bytes.subarray(0,count);
+}
 const identity=entry=>JSON.stringify([entry.provider,entry.model]);
 export async function noLinks(target){for(let p=path.resolve(target);;p=path.dirname(p)){try{if((await fs.lstat(p)).isSymbolicLink())throw new Error('价格缓存路径是链接');}catch(error){if(error.code!=='ENOENT')throw error;}if(path.dirname(p)===p)return;}}
 // No startup network request. Opening statistics may refresh public prices; no private data sent.
@@ -38,8 +61,8 @@ export class PricingService {
   if(!this.root)return;let handle;
   try{
    const file=path.join(this.root,'pricing.json');await noLinks(file);handle=await fs.open(file,'r');const stat=await handle.stat();if(!stat.isFile()||stat.size>MAX_BYTES)throw new Error('价格缓存过大');
-   const bytes=Buffer.alloc(MAX_BYTES+1);let count=0;while(count<bytes.length){const read=await handle.read(bytes,count,bytes.length-count,null);if(!read.bytesRead)break;count+=read.bytesRead;}if(count>MAX_BYTES)throw new Error('价格缓存过大');
-   const data=JSON.parse(bytes.subarray(0,count).toString('utf8'));if(data.version!==1||!Array.isArray(data.manual)||!Array.isArray(data.aliases)||data.manual.length>1000||data.aliases.length>1000)throw new Error('价格缓存无效');
+   const content=await readBoundedHandle(handle,stat.size,MAX_BYTES,'价格缓存过大');
+   const data=JSON.parse(content.toString('utf8'));if(data.version!==1||!Array.isArray(data.manual)||!Array.isArray(data.aliases)||data.manual.length>1000||data.aliases.length>1000)throw new Error('价格缓存无效');
    const restored=new PricingService();if(data.catalog){restored.acceptCatalog(data.catalog);if(typeof data.fetchedAt!=='string'||!Number.isFinite(Date.parse(data.fetchedAt)))throw new Error('价格缓存时间无效');restored.fetchedAt=data.fetchedAt;}
    for(const entry of data.manual)restored.setManual(entry);
    for(const entry of data.aliases){if((entry.provider!==null&&!validProvider(entry.provider))||!validModel(entry.model)||!validProvider(entry.catalogProvider)||!validModel(entry.catalogModel)||!['base','standard'].includes(entry.referenceTier))throw new Error('价格映射无效');restored.aliases.push({provider:entry.provider,model:entry.model,catalogProvider:entry.catalogProvider,catalogModel:entry.catalogModel,referenceTier:entry.referenceTier});}
@@ -90,7 +113,7 @@ export class PricingService {
      if(!rate&&!known)continue;
      if(known)hasCapabilities=true;
      if(rate)priced++;
-     models[model]={...metadata,...(rate?{cost:structuredClone(value.cost)}:{})};if(++modelCount>100000)throw new Error('价格目录超过 100000 个模型上限');
+     models[model]={...metadata,...(rate?{cost:cloneCost(value.cost)}:{})};if(++modelCount>100000)throw new Error('价格目录超过 100000 个模型上限');
     }
     catalog[provider]={models,...(typeof entry.api==='string'&&entry.api.length<=2048?{api:entry.api}:{})};
    }

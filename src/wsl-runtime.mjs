@@ -59,7 +59,7 @@ export function isolatedWslEnvironment(source){
  return env;
 }
 export class WslRuntime {
- constructor({platform=process.platform,env=process.env,run=exec}={}){Object.assign(this,{platform,env,run});this.command=wslExecutable(env);}
+ constructor({platform=process.platform,env=process.env,run=exec}={}){Object.assign(this,{platform,env,run});this.command=wslExecutable(env);this._toLinuxCache=new Map();this._toLinuxPending=new Map();}
  async invoke(args,{encoding='utf8',maxBuffer=128*1024,timeout=10000,input}={}){
   if(this.platform!=='win32')throw fail('WSL is available only on Windows','WSL_UNAVAILABLE');
   const run=this.run(this.command,args,{encoding,env:isolatedWslEnvironment(this.env),windowsHide:true,shell:false,timeout,maxBuffer});
@@ -71,9 +71,9 @@ export class WslRuntime {
   return (await run).stdout;
  }
  async distributions({runningOnly=false,timeout=10000,strict=false}={}){const raw=await this.invoke(['--list',...(runningOnly?['--running']:[]),'--quiet'],{encoding:'buffer',timeout});const names=decodeList(raw).replace(/^\uFEFF/,'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);if(strict&&names.some(name=>!safeName(name)))throw fail('WSL 列表包含无法识别的条目','WSL_LIST_UNVERIFIED');return [...new Set(names.filter(safeName))];}
- async probe(input,{runningOnly=false,timeout=10000}={}){
+ async probe(input,{runningOnly=false,timeout=10000,verifiedDistribution=false}={}){
   const selection=validateWslSelection(input);if(!selection)throw fail('Select a WSL distribution');
-  if(!(await this.distributions({runningOnly,timeout})).includes(selection.distribution))throw fail(runningOnly?'发行版已停止，未自动启动':'WSL distribution is not registered',runningOnly?'WSL_NOT_RUNNING':'WSL_NOT_FOUND');
+  if(!verifiedDistribution&&!(await this.distributions({runningOnly,timeout})).includes(selection.distribution))throw fail(runningOnly?'发行版已停止，未自动启动':'WSL distribution is not registered',runningOnly?'WSL_NOT_RUNNING':'WSL_NOT_FOUND');
   // Windows' WSL filesystem share uses the distribution's default user. Keep
   // execution on that same identity; arbitrary --user would split permissions.
   const args=['--distribution',selection.distribution,'--cd','~','--exec','/bin/sh',runningOnly?'-c':'-lc',PROBE,'codecang-probe',selection.codexPath||''];
@@ -88,7 +88,7 @@ export class WslRuntime {
  }
  async discover(){
   let names;try{names=await this.distributions();}catch{return {available:false,candidates:[],diagnostic:'WSL 不可用或无法查询，未更改系统设置'};}
-  const candidates=[];for(const distribution of names){try{candidates.push(await this.probe({distribution}));}catch(error){candidates.push({distribution,available:false,diagnostic:error.code||'WSL_PROBE_FAILED'});}}
+  const candidates=await Promise.all(names.map(async distribution=>{try{return await this.probe({distribution},{verifiedDistribution:true});}catch(error){return {distribution,available:false,diagnostic:error.code||'WSL_PROBE_FAILED'};}}));
   return {available:true,candidates};
  }
  // Coalesce background requests. Probe only distributions observed running,
@@ -125,9 +125,18 @@ export class WslRuntime {
  async toLinux(value,candidate){
   if(!/^[A-Za-z]:[\\/]/.test(value))return hostPathToWsl(value,candidate.distribution);
   if(!cleanPath(value))throw fail('Invalid workspace path');
-  const result=String(await this.invoke(['--distribution',candidate.distribution,'--user',candidate.user,'--exec','wslpath','-a','-u',value])).trim();
-  if(!result.startsWith('/')||!cleanPath(result))throw fail('Could not map the Windows path into WSL','WSL_PATH_UNSUPPORTED');
-  return result;
+  const cacheKey=JSON.stringify([candidate.distribution,candidate.user,value]);
+  if(this._toLinuxCache.has(cacheKey))return this._toLinuxCache.get(cacheKey);
+  if(this._toLinuxPending.has(cacheKey))return this._toLinuxPending.get(cacheKey);
+  const pending=(async()=>{
+   const result=String(await this.invoke(['--distribution',candidate.distribution,'--user',candidate.user,'--exec','wslpath','-a','-u',value])).trim();
+   if(!result.startsWith('/')||!cleanPath(result))throw fail('Could not map the Windows path into WSL','WSL_PATH_UNSUPPORTED');
+   this._toLinuxCache.set(cacheKey,result);
+   if(this._toLinuxCache.size>256)this._toLinuxCache.delete(this._toLinuxCache.keys().next().value);
+   return result;
+  })().finally(()=>{if(this._toLinuxPending.get(cacheKey)===pending)this._toLinuxPending.delete(cacheKey);});
+  this._toLinuxPending.set(cacheKey,pending);
+  return pending;
  }
  async gitRead(cwd,args,candidate){
   if(this.platform!=='win32')throw fail('WSL is available only on Windows','WSL_UNAVAILABLE');

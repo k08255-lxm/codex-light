@@ -152,7 +152,7 @@ export class TurnFileCache {
       this.memo.delete(turnId);
       if(size<=this.threadBytes)this.memo.set(turnId,{cwd,running,diff,keys,files,size});
       let bytes=0,count=0;
-      for(const [id,v] of [...this.memo].reverse())if((bytes+=v.size)>this.threadBytes||++count>32)this.memo.delete(id);
+      for(const [id,v] of [...this.memo].reverse())if((bytes+=v.size)>this.threadBytes||++count>256)this.memo.delete(id);
     }
     return files;
   }

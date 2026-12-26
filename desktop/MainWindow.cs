@@ -165,7 +165,8 @@ internal sealed class MainWindow : CaptionWindow {
    }
    string root=Path.Combine(AppContext.BaseDirectory,"app"),script=Path.Combine(root,"src","desktop-backend.mjs");
    if(!File.Exists(script))throw new InvalidOperationException("缺少 app/src/desktop-backend.mjs，请使用完整发行目录。");
-   var nodeRuntime=await Task.Run(()=>CodexLight.Runtime.NodeRuntimeDetection.FindCompatible(AppContext.BaseDirectory));
+   var probe=await Task.Run(()=>(nodeRuntime:CodexLight.Runtime.NodeRuntimeDetection.FindCompatible(AppContext.BaseDirectory),updateTransport:VelopackApplyLauncher.Available?"velopack":"msi"));
+   var nodeRuntime=probe.nodeRuntime;
    if(nodeRuntime==null)throw new FileNotFoundException("未发现 Node.js 20+，请运行安装器补齐运行环境。");
    if(closing)return;
    string node=nodeRuntime.Path;SetStartupStage("创建后台进程",StartupPhase.Backend);job=new ChildJob();
@@ -178,9 +179,31 @@ internal sealed class MainWindow : CaptionWindow {
    if(!backend.Start())throw new InvalidOperationException("无法启动 Node 后台。");
    SetStartupStage("绑定后台进程",StartupPhase.Backend);try{job.Assign(backend);}catch{backend.Kill(true);throw;}
    backend.ErrorDataReceived+=(_,_)=>{};backend.BeginErrorReadLine(); // never persist secrets/diagnostics
-   SetStartupStage("后台握手",StartupPhase.Backend);nativeStorage=new StorageNativeService(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexLight"),profile,AcquireStorageMaintenance);await WriteHostAsync(JsonSerializer.Serialize(new{action="start",storageNative=NativeStorageReady,updateTransport=VelopackApplyLauncher.Available?"velopack":"msi"}));
+   SetStartupStage("后台握手",StartupPhase.Backend);nativeStorage=new StorageNativeService(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexLight"),profile,AcquireStorageMaintenance);await WriteHostAsync(JsonSerializer.Serialize(new{action="start",storageNative=NativeStorageReady,updateTransport=probe.updateTransport}));
    using var timeout=CancellationTokenSource.CreateLinkedTokenSource(hostMessages.Token);timeout.CancelAfter(TimeSpan.FromSeconds(30));
-   string line=await ReadBoundedLineAsync(backend.StandardOutput,timeout.Token);
+   var handshakeTask=ReadBoundedLineAsync(backend.StandardOutput,timeout.Token);
+   SetStartupStage("初始化 WebView2",StartupPhase.Renderer);
+   Controls.Remove(view);view.Dispose();
+   var webViewTask=WebViewRuntime.StartAsync(this,profile,WebViewRuntime.Discover(AppContext.BaseDirectory),message=>{if(!closing&&!failed){loading.SetProgress(StartupPhase.Renderer,message);loading.BringToFront();}},hostMessages.Token);
+   string line;WebViewSession session;
+   try{
+    await Task.WhenAll(handshakeTask,webViewTask);
+    line=await handshakeTask;session=await webViewTask;
+   }catch{
+    if(webViewTask.IsCompletedSuccessfully)view=webViewTask.Result.View;
+    if(webViewTask.IsFaulted&&webViewTask.Exception?.InnerException is WebViewStartupException webErr)throw webErr;
+    if(handshakeTask.IsFaulted){
+     if(backend is {HasExited:true} dead&&!closing&&!updateShutdownAttempted){
+      if(!failed)ShowFailure($"本地后台退出（{startupStage}，退出码 {dead.ExitCode}）。请重新打开应用。");
+      await StopBackendAsync();return;
+     }
+     await handshakeTask;
+    }
+    throw;
+   }
+   view=session.View;var environment=session.Environment;
+   _ = Task.Run(()=>WriteStartupReport(session.Attempts,true));
+   if(closing||failed)return;
    using var result=JsonDocument.Parse(line);string? url=result.RootElement.GetProperty("url").GetString();
    if(!Uri.TryCreate(url,UriKind.Absolute,out var uri)||uri.Scheme!="http"||uri.Host!="127.0.0.1"||uri.Port<=0||uri.AbsolutePath!="/"||uri.Query!=""||uri.UserInfo!=""||!Regex.IsMatch(uri.Fragment,"^#token=[a-f0-9]{64}$"))throw new InvalidOperationException("后台返回了无效本地地址。");
    if(result.RootElement.TryGetProperty("runtime",out var runtime)){
@@ -190,13 +213,7 @@ internal sealed class MainWindow : CaptionWindow {
      activeWslDistribution=distro.GetString();
     }else if(runtimeKind.GetString()!="native")throw new InvalidDataException("Unknown runtime identity.");
    }
-   if(closing)return;origin=new Uri(uri.GetLeftPart(UriPartial.Authority));
-   SetStartupStage("初始化 WebView2",StartupPhase.Renderer);
-   Controls.Remove(view);view.Dispose();
-   var session=await WebViewRuntime.StartAsync(this,profile,WebViewRuntime.Discover(AppContext.BaseDirectory),message=>{if(!closing&&!failed){loading.SetProgress(StartupPhase.Renderer,message);loading.BringToFront();}},hostMessages.Token);
-   view=session.View;var environment=session.Environment;
-   WriteStartupReport(session.Attempts,true);
-   if(closing)return;
+   origin=new Uri(uri.GetLeftPart(UriPartial.Authority));
    var core=view.CoreWebView2;var settings=core.Settings;
    settings.AreDevToolsEnabled=false;settings.AreDefaultContextMenusEnabled=true;settings.AreBrowserAcceleratorKeysEnabled=false;
    var previewMenu=new ImagePreviewMenu(this,name=>ImagePreviewMenu.PickFile(this,name));
@@ -253,10 +270,12 @@ internal sealed class MainWindow : CaptionWindow {
      }));
     }
    };
-   await core.AddScriptToExecuteOnDocumentCreatedAsync(LocalPathLinks.ClickScript);
-   await core.AddScriptToExecuteOnDocumentCreatedAsync("window.codeCangFileReferences=true;window.codeCangBrowser=true");
-   await core.AddScriptToExecuteOnDocumentCreatedAsync(CloseBehaviorBridge.Script(closeBehaviorNonce));
-   await core.AddScriptToExecuteOnDocumentCreatedAsync(questionNotifications.Script);
+   var initScripts=new List<Task>{
+    core.AddScriptToExecuteOnDocumentCreatedAsync(LocalPathLinks.ClickScript),
+    core.AddScriptToExecuteOnDocumentCreatedAsync("window.codeCangFileReferences=true;window.codeCangBrowser=true"),
+    core.AddScriptToExecuteOnDocumentCreatedAsync(CloseBehaviorBridge.Script(closeBehaviorNonce)),
+    core.AddScriptToExecuteOnDocumentCreatedAsync(questionNotifications.Script),
+   };
    core.PermissionRequested+=(_,e)=>{e.State=CoreWebView2PermissionState.Deny;e.Handled=true;};
    core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated)QueueExternal(e.Uri);};
    core.NavigationStarting+=(_,e)=>{if(!IsOwn(e.Uri)){e.Cancel=true;if(e.IsUserInitiated && !e.IsRedirected)QueueExternal(e.Uri);}else{documentId++;DisposePreview();SetImagePreviewOpen(false);pendingFileReferences.Clear();questionNotifications?.ClearAll();companion.Dispose();}};
@@ -270,9 +289,10 @@ internal sealed class MainWindow : CaptionWindow {
    if(HasIntegratedCaption){
     // The WebView owns the integrated title bar; Windows retains the native frame behavior.
     settings.IsNonClientRegionSupportEnabled=true;
-    await core.AddScriptToExecuteOnDocumentCreatedAsync("document.addEventListener('DOMContentLoaded',()=>{document.documentElement.classList.add('native-caption-integrated','native-web-caption');});");
+    initScripts.Add(core.AddScriptToExecuteOnDocumentCreatedAsync("document.addEventListener('DOMContentLoaded',()=>{document.documentElement.classList.add('native-caption-integrated','native-web-caption');});"));
     EnableWebCaption();
    }
+   await Task.WhenAll(initScripts);
    SetStartupStage("载入界面",StartupPhase.Interface);core.Navigate(uri.AbsoluteUri);
    _ = ReadHostMessagesAsync(backend.StandardOutput);
   }catch(Exception error){

@@ -57,7 +57,7 @@ export function createDshView({ document, state, $, dshLive, dshTasks, api, rpc,
   }
   function syncDshLiveContext() {
     dshLive.setContext({
-      threadId: state.demo ? null : state.thread?.id || null,
+      threadId: state.demo || state.thread?.engine === 'dsh' ? null : state.thread?.id || null,
       connected: state.connected,
       visible: document.visibilityState !== 'hidden' && !$('chat-page').classList.contains('hidden'),
       serverInstance: state.serverInstance,

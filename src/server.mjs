@@ -31,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import {GitCommandActions} from './git-command-actions.mjs';
-import {nativeCodex,resolveCodexRuntime,probeCodexVersion,parseCodexVersion} from './runtime-path.mjs';
+import {nativeCodex,resolveCodexRuntime,resolveCodexRuntimeAsync,probeCodexVersion,probeCodexVersionAsync,parseCodexVersion} from './runtime-path.mjs';
 import {WslRuntime,WslSelectionStore,validateWslSelection,wslProfileId,wslPathToHost,hostPathToWsl,mapWslRequest,mapWslResponse} from './wsl-runtime.mjs';
 import {RuntimeManager,windowsRuntimeOccupied} from './runtime-manager.mjs';
 import {RuntimeAutomation,RuntimeAutomationStore} from './runtime-automation.mjs';
@@ -140,6 +140,36 @@ publicFiles['/ui/cost-currency.js']='ui/cost-currency.js';
 publicFiles['/ui/dsh-theme.css']='ui/dsh-theme.css';
 const types={'.mjs':'text/javascript; charset=utf-8','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.webp':'image/webp'};
 const gzipStatic=promisify(gzip);
+const staticAssetCache=new Map();
+async function loadStaticAsset(filename){
+ const fullPath=path.join(publicDir,filename);
+ const info=await stat(fullPath,{bigint:true});
+ const sig=`${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`;
+ const cached=staticAssetCache.get(filename);
+ if(cached&&cached.sig===sig)return cached;
+ const raw=await readFile(fullPath);
+ const extension=path.extname(filename),html=filename==='index.html';
+ const entry={
+  sig,raw,extension,html,
+  htmlText:html?raw.toString('utf8'):null,
+  rawTag:html?null:`"${createHash('sha256').update(raw).digest('base64url')}"`,
+  gz:null,gzTag:null,gzPromise:null,
+ };
+ staticAssetCache.set(filename,entry);
+ return entry;
+}
+async function getStaticGzip(entry){
+ if(entry.gz)return entry;
+ if(!entry.gzPromise){
+  entry.gzPromise=gzipStatic(entry.raw,{level:1}).then(gz=>{
+   entry.gz=gz;
+   entry.gzTag=entry.rawTag?entry.rawTag.slice(0,-1)+'-gzip"':null;
+   entry.gzPromise=null;
+   return entry;
+  },error=>{entry.gzPromise=null;throw error;});
+ }
+ return entry.gzPromise;
+}
 function acceptsGzip(value) {
  const encodings=new Map(String(value??'').toLowerCase().split(',').map(part=>{
   const [encoding,...params]=part.trim().split(';');
@@ -179,24 +209,33 @@ for(const file of ['history-auto-load.js','format.js','chart.js','stats-view.js'
 for(const file of ['app-confirm-dialog.js','lan-confirm-dialog.js','history-viewport.js','engine-onboarding.js','engine-onboarding.css','activity-feed.js','activity-feed.css','agent-notices.js','projects.js','project-navigation.js','project-navigation.css'])publicFiles['/'+file]=file;
 async function body(req,limit=512*1024){const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw new Error('请求太大');chunks.push(chunk);}try{return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw new Error('无效 JSON');}}
 export async function createServer({client,cwd='',command='codex',demo=false,port=0,reopen=false,desktop=false,desktopUpdateTransport='msi',onDesktopTheme,onDesktopKeepAwake,onDesktopPickFolder,desktopBrowser=false,onDesktopLaunchInstaller,desktopStateRoot,nativeStorage,storageMaintenance,storageRoot,projectStore,projectsRoot,openProjectFolder=openProjectDirectory,fileAttachmentRoot,token=randomBytes(32).toString('hex'),prReviewService,runtimeManager,appUpdateService,contextHistoryReader=readInlineHistoryContext,statisticsRoot,lanOptions,tunnelPreferenceStore,sshRelayService,dshConfigSourcesService,dshSharedProvidersService,dshConnectionService,dshBridgeManager,dshMainLauncher,reviewChildApproval,dshCallbackRoot,wslRuntimeService,wslSelectionStore:providedWslSelectionStore,engineNativeCandidate}={}){
- let runtimeSource='configured',wslCandidate=null,wslLaunch=null,runtimeStartupError=null;
+ let runtimeSource='configured',wslCandidate=null,wslLaunch=null,runtimeStartupError=null,initialDiscovery=null;
  const wslRuntime=wslRuntimeService||new WslRuntime();
  const wslSelectionStore=providedWslSelectionStore||new WslSelectionStore(desktopStateRoot?{root:desktopStateRoot}:{});
  const runtimeAutomation=desktop&&!demo&&!client&&process.platform==='win32'?new RuntimeAutomation({store:new RuntimeAutomationStore(wslSelectionStore.root)}):null;
  if(runtimeAutomation){
   runtimeAutomation.explicit=!!process.env.CODEX_LIGHT_CODEX||!!command&&!['codex','codex.exe'].includes(command);
-  await runtimeAutomation.load();
  }
- const detectSetupNative=engineNativeCandidate||(async()=>{let candidate;try{candidate=resolveCodexRuntime();}catch(error){if(error.code==='CODEX_NOT_FOUND')return null;throw error;}const version=candidate[candidate.source]?.version||candidate.version||(candidate.source==='env'?probeCodexVersion(candidate.path):null);if(!version)throw new Error('Windows Codex exists but its version could not be verified');return {available:true,version,path:candidate.path,source:candidate.source};});
+ const detectSetupNative=engineNativeCandidate||(async()=>{let candidate;try{candidate=await resolveCodexRuntimeAsync();}catch(error){if(error.code==='CODEX_NOT_FOUND')return null;throw error;}const version=candidate[candidate.source]?.version||candidate.version||(candidate.source==='env'?await probeCodexVersionAsync(candidate.path):null);if(!version)throw new Error('Windows Codex exists but its version could not be verified');return {available:true,version,path:candidate.path,source:candidate.source};});
  const engineSetup=new EngineOnboarding({store:new EngineSetupStore(wslSelectionStore.root),supported:desktop&&!demo&&wslRuntime.platform==='win32',nativeCandidate:detectSetupNative,listDistributions:()=>wslRuntime.distributions(),discoverRunning:typeof wslRuntime.discoverRunning==='function'?()=>wslRuntime.discoverRunning():null,probeDistribution:distribution=>wslRuntime.probe({distribution}),saveSelection:async selection=>{if(selection.target==='native'&&!(await detectSetupNative())?.available)throw new Error('Windows runtime is no longer available');return saveRuntimeSelection(selection);},current:()=>wslCurrent,busy:()=>runtime.upgrading||sessions.queues.size>0||sessions.snapshot().threads.some(t=>t.state!=='idle')});
- await engineSetup.initialize();
- let wslSelection=null;
+ const shouldCheckWsl=(!client||wslRuntimeService)&&!demo&&wslRuntime.platform==='win32';
+ const [,,readWslSelection,packageJsonRaw]=await Promise.all([
+  runtimeAutomation?runtimeAutomation.load():null,
+  engineSetup.initialize(),
+  shouldCheckWsl?wslSelectionStore.read().catch(error=>{runtimeStartupError=error;return null;}):null,
+  readFile(new URL('../package.json',import.meta.url),'utf8'),
+ ]);
+ const appVersion=JSON.parse(packageJsonRaw).version;
+ let wslSelection=readWslSelection,nativeResolvePromise=null;
  if((!client||wslRuntimeService)&&!demo){
   try{
-   if(wslRuntime.platform==='win32')wslSelection=await wslSelectionStore.read();
    if(wslSelection){wslCandidate=await wslRuntime.probe(wslSelection);wslPathToHost(wslCandidate.home,wslCandidate.distribution);wslPathToHost(wslCandidate.codexHome,wslCandidate.distribution);wslLaunch=wslRuntime.launch(wslCandidate);command=wslLaunch.command;runtimeSource='wsl';}
-   else if(!client&&(!command||command==='codex'||command==='codex.exe')){const resolved=resolveCodexRuntime({preferredSource:runtimeAutomation?.state.source});command=resolved.path;runtimeSource=resolved.source;}
-   else if(!client){command=nativeCodex({env:{...process.env,CODEX_LIGHT_CODEX:command}});runtimeSource='configured';}
+   else if(!runtimeStartupError&&!client&&(!command||command==='codex'||command==='codex.exe')){
+    nativeResolvePromise=resolveCodexRuntimeAsync({preferredSource:runtimeAutomation?.state.source}).then(resolved=>{
+     command=resolved.path;runtimeSource=resolved.source;initialDiscovery=resolved;
+    },error=>{runtimeStartupError=error;});
+   }
+   else if(!runtimeStartupError&&!client){command=nativeCodex({env:{...process.env,CODEX_LIGHT_CODEX:command}});runtimeSource='configured';}
   }catch(error){runtimeStartupError=error;wslCandidate=null;wslLaunch=null;}
  }else runtimeSource=demo?'demo':(client?'client':'configured');
  const wslActive=!!wslSelection;
@@ -281,14 +320,14 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   return openProviderAuthSession({command,wslCandidate,wslRuntime,initialAuth});
  }
  const providerLogin=new ProviderLogin({openSession:()=>createAuthSession(),saveAuth:data=>profiles.importData(data)});
- const windowsMcp=desktop&&!demo&&!client&&!wslActive&&process.platform==='win32'
-  ?await openWindowsMcp(path.join(desktopState.root,'computer-use')):null;
+ let windowsMcp=null;
+ const windowsMcpPromise=desktop&&!demo&&!client&&!wslActive&&process.platform==='win32'
+  ?openWindowsMcp(path.join(desktopState.root,'computer-use')).then(value=>{windowsMcp=value;}):Promise.resolve();
  const rpc=client || (demo?new DemoClient():new ProviderRuntime({store:profiles,assertIdle:assertProviderIdle,createAuthSession,
   createClient:profile=>{
    const base=wslLaunch?{...wslLaunch,mapRequest:params=>mapWslRequest(params,value=>wslRuntime.toLinux(value,wslCandidate)),mapResponse:value=>mapWslResponse(value,wslCandidate.distribution)}:{command,cwd:cwd||os.homedir()};
    return new RpcClient(providerLaunchOptions(windowsMcp?.launch(base)??base,profile,{wsl:wslActive}));
   }}));
- if(runtimeStartupError){if(client)rpc.connected=false;rpc.start=async()=>{throw runtimeStartupError;};}
  let balanceRead=null;
  async function activeBalance(fresh=false){
   const profile=rpc.activeProfile;
@@ -304,9 +343,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const providerQuota=new ProviderQuota({store:profiles,rpc,openSession:()=>createAuthSession()});
  const metadataRoot=statisticsRoot??(!demo&&!client?defaultStatisticsRoot():null);
  const ignoredQuestions=new IgnoredQuestions(metadataRoot,runtimeProfile||['native',process.env.CODEX_HOME||os.homedir()]);
- await ignoredQuestions.load();
  const contextWindows=new ModelContextWindows(metadataRoot,runtimeProfile||['native',process.env.CODEX_HOME||os.homedir()]);
- await contextWindows.load();
  const modelWindowCatalog=()=>readModelWindowCatalog(wslActive
   ? (wslCandidate?wslPathToHost(wslCandidate.codexHome,wslCandidate.distribution):null) : rpc.codexHome);
  const dshBridge=dshBridgeManager||new DshBridgeManager({demo});
@@ -507,7 +544,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(generation!==accountIdentityGeneration||!rpc.connected)throw new Error('Codex 账户已变化，请重新读取对话批准方式。');
   return observedPermissionIdentity=accountIdentityKey(result);
  }
- const pricing=new PricingService({root:metadataRoot});await pricing.load();
+ const pricing=new PricingService({root:metadataRoot});
  const exchangeRates=new ExchangeRates({root:metadataRoot});
  let ratesLoaded=null;
  const recentModelDiscovery=new Map();
@@ -542,7 +579,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(warning)snapshot.warning=[snapshot.warning,warning].filter(Boolean).join(' ');
   return snapshot;
  }
- const statistics=new StatisticsService({pricing,root:metadataRoot,getActiveProvider:threadId=>rpc.statisticsProvider?.(threadId)});await statistics.load();
+ const statistics=new StatisticsService({pricing,root:metadataRoot,getActiveProvider:threadId=>rpc.statisticsProvider?.(threadId)});
  const nativeDshUsage=new DshSessionStatistics();
  async function queryStatistics(input){
   if(demo||input?.cursor||input?.appType==='codex')return statistics.query(input);
@@ -664,7 +701,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }
  const titleSummary=new TitleSummaryService(rpc,{root:metadataRoot,demo,...(wslCandidate?{
   codexHome:wslCandidate.codexHome,scratchRoot:wslPathToHost('/tmp',wslCandidate.distribution),toHost:value=>wslPathToHost(value,wslCandidate.distribution),
- }:{ }),onEvent:message=>{mobileNotifications.observe(message);broadcast(message);}});await titleSummary.load();
+ }:{ }),onEvent:message=>{mobileNotifications.observe(message);broadcast(message);}});
  let accountIdentityGeneration=0,accountIdentityPending=null;
  let quotaEstimateRead=null;
  async function readQuotaEstimate(){
@@ -814,7 +851,6 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const prReview=prReviewService||new PrReviewService();
  const fileUploads=new FileAttachmentStore(fileAttachmentRoot?{root:fileAttachmentRoot}:{});
  const loginTimers=new Set();
- const appVersion=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8')).version;
  const updateReservation=new UpdateReservation();
  const storageReservation=new StorageOperationReservation();
  const nodeUpdates=desktop&&!demo&&process.platform==='win32'?new NodeUpdateCheck():null;
@@ -823,7 +859,19 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(typeof onDesktopLaunchInstaller!=='function')throw Object.assign(new Error('当前桌面宿主不支持启动应用安装程序'),{outcome:'notExecuted',code:'APP_UPDATE_HOST_UNAVAILABLE'});
   return onDesktopLaunchInstaller(file,metadata);
  }}:{})});
- const uploads=new UploadStore();const streams=new Map();const operations=new OperationStore();const runtime=runtimeManager||new RuntimeManager({currentPath:runtimeStartupError?'':command,currentSource:runtimeSource,operations,rpc,...(process.platform==='win32'&&!client?{occupancy:windowsRuntimeOccupied}:{})});let origin;let stopping=false;let closing;let serviceShutdown;let shutdownError=null;let engineStopped=false;let reopener;let reopenError=null;let remoteEnvironment=null;const remoteClients=new Set();let remotePairing=null;let pairingTimer;let stopAutomaticUpdates;
+ let initialDesktopPreferences=null,desktopPreferencesError=false;
+ await Promise.all([
+  nativeResolvePromise,
+  windowsMcpPromise,
+  ignoredQuestions.load(),
+  contextWindows.load(),
+  pricing.load(),
+  statistics.load(),
+  titleSummary.load(),
+  desktopState?desktopState.preferences().then(value=>{initialDesktopPreferences=value;},()=>{desktopPreferencesError=true;}):null,
+ ]);
+ if(runtimeStartupError){if(client)rpc.connected=false;rpc.start=async()=>{throw runtimeStartupError;};}
+ const uploads=new UploadStore();const streams=new Map();const operations=new OperationStore();const runtime=runtimeManager||new RuntimeManager({currentPath:runtimeStartupError?'':command,currentSource:runtimeSource,initialDiscovery,operations,rpc,...(process.platform==='win32'&&!client?{occupancy:windowsRuntimeOccupied}:{})});let origin;let stopping=false;let closing;let serviceShutdown;let shutdownError=null;let engineStopped=false;let reopener;let reopenError=null;let remoteEnvironment=null;const remoteClients=new Set();let remotePairing=null;let pairingTimer;let stopAutomaticUpdates;
  const desktopSleep=desktop&&onDesktopKeepAwake?new DesktopSleep({apply:onDesktopKeepAwake,sessions:{entries:sessions.entries,snapshot:threadSnapshot},streams,readDsh:(threadId,agentId)=>dsh.read({threadId,agentId,kind:'status'})}):null;
  async function resolveMessageAttachments(input,{hostPaths=false,model,threadId,dshThread=false}={}){
   const images=input.attachmentIds===undefined?[]:await uploads.resolveInline(input.attachmentIds);
@@ -880,8 +928,8 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   if(desktopState?.persistenceWarning===sleepPreferenceWarning)desktopState.persistenceWarning=null;
  }
  if(desktopState){
-  try{const preferences=await desktopState.preferences();applySleepPreferences(preferences);configureCompanionFeed(preferences);}
-  catch{if(desktopSleep)desktopState.persistenceWarning=sleepPreferenceWarning;}
+  if(!desktopPreferencesError&&initialDesktopPreferences){applySleepPreferences(initialDesktopPreferences);configureCompanionFeed(initialDesktopPreferences);}
+  else if(desktopPreferencesError&&desktopSleep)desktopState.persistenceWarning=sleepPreferenceWarning;
  }
  if(runtimeAutomation)runtimeAutomation.emit=()=>broadcast({method:'bridge/runtimeUpdate',params:runtimeAutomation.snapshot()},{localOnly:true});
  let automaticStartup;
@@ -891,9 +939,28 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  }
  function clearPairing(){clearTimeout(pairingTimer);remotePairing=null;for(const entry of operations.entries.values())if(entry.method==='remoteControl/pairing/start'&&entry.result){delete entry.result.pairingCode;delete entry.result.manualPairingCode;entry.result.expired=true;}}
  const storage=storageMaintenance||new NativeStorageMaintenance({native:nativeStorage,reservation:storageReservation,root:storageRoot||(process.platform==='win32'&&process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'CodexLight'):null),activeProfile:process.env.CODEX_LIGHT_ACTIVE_WEBVIEW_PROFILE||null,imageFiles:()=>uploads.storageFiles?.()||[...uploads.records.values()].map(r=>({path:r.path,size:r.size,ownedTemp:true,cleanupEligible:false})),imageLease:fn=>uploads.withMaintenance?uploads.withMaintenance(fn):fn(),busy:()=>!!(uploads.reserved||uploads.writes?.size||appUpdates.downloading||appUpdates.installing||sessions.queues.size||dshMain.queues.size||rpc.requests.size||threadSnapshot().threads.some(t=>t.state!=='idle')||[...terminal.sessions.values()].some(t=>!['exited','error','disconnected'].includes(t.state))||[...dsh.threads.values()].some(t=>[...t.tasks.values()].some(x=>!['completed','failed','cancelled','canceled','interrupted','context_exhausted'].includes(String(x.status).toLowerCase()))))});
- const json=(res,status,data)=>{if(res.destroyed || res.writableEnded)return;res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));};
+ const json=(res,status,data)=>{
+  if(res.destroyed || res.writableEnded)return;
+  const payload=Buffer.from(JSON.stringify(data));
+  if(res._compressApi&&payload.length>=4096){
+   gzipStatic(payload,{level:1}).then(gz=>{
+    if(res.destroyed||res.writableEnded)return;
+    res.setHeader('Vary','Accept-Encoding');
+    res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Content-Encoding':'gzip','Content-Length':gz.length});
+    res.end(gz);
+   },()=>{
+    if(res.destroyed||res.writableEnded)return;
+    res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Content-Length':payload.length});
+    res.end(payload);
+   });
+   return;
+  }
+  res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Content-Length':payload.length});
+  res.end(payload);
+ };
  const handle=async(req,res,context)=>{
   const requestOrigin=context?.origin??origin,requestToken=context?.token??token,requestAccess=context?.access==='lan'?'lan':'local',requestDesktop=desktop&&requestAccess==='local';
+  res._compressApi=requestAccess==='lan'&&acceptsGzip(req.headers['accept-encoding']);
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
   const styleNonce=randomBytes(24).toString('base64');
   res.setHeader('Content-Security-Policy',`default-src 'self'; script-src 'self'; style-src 'self' 'nonce-${styleNonce}'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
@@ -1005,17 +1072,22 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(action==='status'){json(res,200,dshBridge.status());return;}
      if(action==='check'){json(res,200,await dshBridge.check());return;}
      const next=action==='install'?await dshBridge.install(input):action==='installLocal'?dshBridge.installLocal(input):dshBridge.rollback();
+     dshConnection.invalidateCache?.();
      const registrationSync=await dshConnection.syncManagedRegistration();
      json(res,200,{...next,registrationSync});return;
     }
     if(url.pathname.startsWith('/api/dsh/providers/')){
      const action=url.pathname.slice('/api/dsh/providers/'.length);
      if(!['list','save','remove','models','test','balance','activate','export','import'].includes(action))throw Object.assign(new Error('未知 DSH 供应商操作'),{code:'INVALID_INPUT',status:400});
-     json(res,200,await dshProviders.execute(action,await body(req)));return;
+     const result=await dshProviders.execute(action,await body(req));
+     if(['save','remove','activate','import'].includes(action))dshConnection.invalidateCache?.();
+     json(res,200,result);return;
     }
     if(url.pathname.startsWith('/api/dsh/config-sources/')){
      const action=url.pathname.slice('/api/dsh/config-sources/'.length),input=await body(req);
-     json(res,200,action==='status'?dshConfigSources.status(input):await dshConfigSources.execute(action,input));return;
+     const result=action==='status'?dshConfigSources.status(input):await dshConfigSources.execute(action,input);
+     if(action!=='status')dshConnection.invalidateCache?.();
+     json(res,200,result);return;
     }
     if(url.pathname==='/api/desktop/theme'){
      if(!desktop||typeof onDesktopTheme!=='function'){json(res,409,{error:'当前窗口不支持原生主题同步'});return;}
@@ -1297,15 +1369,15 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      const action=url.pathname.slice('/api/config-settings/'.length);
      if(action==='read'){
       if(Object.keys(input).some(k=>k!=='cwd'))throw new Error('配置读取参数无效');
-      const settings=await configSettings.read(input);
-      json(res,200,{...settings,contextWindows:contextWindows.snapshot(),windowCatalog:await modelWindowCatalog()});return;
+      const [settings,windowCatalog]=await Promise.all([configSettings.read(input),modelWindowCatalog()]);
+      json(res,200,{...settings,contextWindows:contextWindows.snapshot(),windowCatalog});return;
      }
      if(action==='window-catalog'){if(Object.keys(input).length)throw new Error('模型目录读取参数无效');json(res,200,await modelWindowCatalog());return;}
      if(action==='context-window'){json(res,200,{contextWindows:await contextWindows.update(input)});return;}
      if(action==='plan'){if(Object.keys(input).some(k=>k!=='edits'))throw new Error('配置计划参数无效');json(res,200,configSettings.plan(input.edits));return;}
      if(action==='apply'){const {requestId,...params}=input;json(res,200,await operations.execute(requestId,'config/apply',params,async()=>{
       const result=await configSettings.apply(params);
-      if(result.outcome==='succeeded')broadcast({method:'bridge/configDefaultsChanged',params:{}});
+      if(result.outcome==='succeeded'){dshConnection.invalidateCache?.();broadcast({method:'bridge/configDefaultsChanged',params:{}}); }
       return result;
      }));return;}
      throw new Error('未知配置操作');
@@ -1554,8 +1626,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(demo)throw new Error('演示模式不读取真实运行引擎，也不联网或升级');
      const action=url.pathname.slice('/api/runtime/'.length);
      if(action==='status'||action==='check'){
-      if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)throw new Error('运行引擎参数无效');
-      const status=await runtime[action]();
+      const keys=input&&typeof input==='object'&&!Array.isArray(input)?Object.keys(input):null;
+      const validStatus=action==='status'&&keys&&keys.length===0;
+      const validCheck=action==='check'&&keys&&(keys.length===0||(keys.length===1&&keys[0]==='ifStale'&&typeof input.ifStale==='boolean'));
+      if(!validStatus&&!validCheck)throw new Error('运行引擎参数无效');
+      const status=action==='check'?await runtime.check({ifStale:input.ifStale===true}):await runtime.status();
       if(action==='check'&&runtimeAutomation){runtimeAutomation.checkError=null;await runtimeAutomation.consider(status);}
       json(res,200,runtimeView(status));return;
      }
@@ -1774,24 +1849,26 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   }
   if(!['GET','HEAD'].includes(req.method)){json(res,405,{error:'不支持的操作'});return;}
   const filename=publicFiles[url.pathname];if(!filename){json(res,404,{error:'不存在'});return;}
-   let bytes;
-   try { bytes=await readFile(path.join(publicDir,filename)); }
+   let asset;
+   try { asset=await loadStaticAsset(filename); }
    catch {json(res,404,{error:'资源未找到'});return;}
-   const extension=path.extname(filename),html=filename==='index.html';
+   const {extension,html}=asset;
+   let bytes=asset.raw;
    const compressible=extension!=='.webp'&&bytes.length>=1024;
    const compressed=compressible&&acceptsGzip(req.headers['accept-encoding']);
    if(compressible)res.setHeader('Vary','Accept-Encoding');
    if(html){
-    bytes=Buffer.from(bytes.toString('utf8').replace(/<head>/i,`<head><meta name="codex-light-style-nonce" content="${styleNonce}"><meta name="codex-light-trusted-link-hosts" content="${trustedExternalHosts}">`));
+    bytes=Buffer.from(asset.htmlText.replace(/<head>/i,`<head><meta name="codex-light-style-nonce" content="${styleNonce}"><meta name="codex-light-trusted-link-hosts" content="${trustedExternalHosts}">`));
+    if(compressed){bytes=await gzipStatic(bytes,{level:1});res.setHeader('Content-Encoding','gzip');}
    }else{
-    const tag=`"${createHash('sha256').update(bytes).digest('base64url')}${compressed?'-gzip':''}"`;
+    const tag=compressed?asset.rawTag.slice(0,-1)+'-gzip"':asset.rawTag;
     res.setHeader('Cache-Control','private, no-cache');
     res.setHeader('ETag',tag);
     if(String(req.headers['if-none-match']??'').split(',').map(value=>value.trim().replace(/^W\//,'')).some(value=>value===tag||value==='*')){
      res.writeHead(304).end();return;
     }
+    if(compressed){bytes=(await getStaticGzip(asset)).gz;res.setHeader('Content-Encoding','gzip');}
    }
-   if(compressed){bytes=await gzipStatic(bytes,{level:4});res.setHeader('Content-Encoding','gzip');}
    res.writeHead(200,{'Content-Type':types[extension],'Content-Length':bytes.length});
    res.end(req.method==='GET'?bytes:undefined);
  };
@@ -1874,7 +1951,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
   }
   if(threadId&&dsh.isReaderThread(threadId))return;
   childUsage.observe(message);
-  if(['account/updated','account/rateLimits/updated','bridge/providerChanged'].includes(message.method))providerQuota.invalidate();
+  if(message.method==='account/rateLimits/updated')providerQuota.invalidate(rpc.activeProfile?.id??null);
+  else if(['account/updated','bridge/providerChanged'].includes(message.method))providerQuota.invalidate();
+  if(['account/updated','bridge/providerChanged'].includes(message.method)||(message.method==='bridge/status'&&message.params?.connected===false))dshConnection.invalidateCache?.();
   if(message.method==='account/login/completed'&&message.params?.success===true){resetThreadReads();pluginActions.clear();}
   threadReads.observe(message);
   mobileNotifications.observe(message);
@@ -1935,7 +2014,6 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
    interval:55*60*1000,setTimer:(callback,delay)=>setTimeout(callback,delay).unref(),
   });
  }
- void dshWakeup?.refreshAccount();
  dshWakeup?.start();
  void lan.restore().catch(()=>{});
  void tunnel.restore();

@@ -22,10 +22,10 @@ export class BundledDshBridge {
  async modelStatus(){return (await modelSettings()).readModelDefaults(this.configDir);}
  async saveModel(value){return (await modelSettings()).saveModelDefaults(this.configDir,value);}
  async dismissModelReminder(){return (await modelSettings()).dismissModelReminder(this.configDir);}
- constructor({componentRoot=fileURLToPath(new URL('../components/dsh-bridge/',import.meta.url)),bridgeManager=null,env=process.env,home=os.homedir(),stateRoot,spawnSyncFn=spawnSync,runCatalogFn=runCatalog}={}){this.bridgeManager=bridgeManager;this._staticRoot=path.resolve(componentRoot);this.env=env;this.home=home;this.dshHome=env.DSH_HOME&&path.isAbsolute(env.DSH_HOME)?env.DSH_HOME:path.join(home,'.dsh');this.stateRoot=stateRoot||(process.platform==='win32'?path.join(env.LOCALAPPDATA||path.join(home,'AppData','Local'),'CodexLight','dsh'):path.join(env.XDG_DATA_HOME||path.join(home,'.local','share'),'codex-light','dsh'));this.configDir=path.join(this.stateRoot,'config');this.stateDir=path.join(this.stateRoot,'state');this.spawnSync=spawnSyncFn;this.runCatalog=runCatalogFn;}
+ constructor({componentRoot=fileURLToPath(new URL('../components/dsh-bridge/',import.meta.url)),bridgeManager=null,env=process.env,home=os.homedir(),stateRoot,spawnSyncFn=spawnSync,runCatalogFn=runCatalog}={}){this.bridgeManager=bridgeManager;this._staticRoot=path.resolve(componentRoot);this.env=env;this.home=home;this.dshHome=env.DSH_HOME&&path.isAbsolute(env.DSH_HOME)?env.DSH_HOME:path.join(home,'.dsh');this.stateRoot=stateRoot||(process.platform==='win32'?path.join(env.LOCALAPPDATA||path.join(home,'AppData','Local'),'CodexLight','dsh'):path.join(env.XDG_DATA_HOME||path.join(home,'.local','share'),'codex-light','dsh'));this.configDir=path.join(this.stateRoot,'config');this.stateDir=path.join(this.stateRoot,'state');this.spawnSync=spawnSyncFn;this.runCatalog=runCatalogFn;this._catalogCache=null;this._catalogPending=new Map();}
  get root(){return this.bridgeManager?this.bridgeManager.activeRoot():this._staticRoot;}
  set root(value){this._staticRoot=path.resolve(value);}
- ownsRoot(candidate){if(typeof candidate!=='string'||!candidate)return false;const resolved=path.resolve(candidate);return resolved===this.root||(this.bridgeManager?this.bridgeManager.ownsRoot(resolved):false);}
+ ownsRoot(candidate){if(typeof candidate!=='string'||!candidate)return false;const resolved=path.resolve(candidate);return this.bridgeManager?this.bridgeManager.ownsRoot(resolved):resolved===this._staticRoot;}
  async modelCatalog(){
   const {modelChoices}=await modelSettings();
   let providers={},catalog={},catalogError=null,installation=null;
@@ -43,13 +43,37 @@ export class BundledDshBridge {
   if(executable&&this.bundled().available){
    try{
     const providerIds=Object.keys(providers).filter(id=>!providers[id].models?.length);
-    const env={SystemRoot:process.env.SystemRoot,ELECTRON_RUN_AS_NODE:'1'};
-    const args=['--expose-internals','--conditions=import',path.join(this.root,'src','model-catalog.mjs'),JSON.stringify(providerIds)];
-    const {stdout}=await this.runCatalog(executable,args,{env,windowsHide:true,timeout:8000,maxBuffer:1024*1024});
-    const installed=JSON.parse(stdout);
-    if(!plain(installed))throw new Error('Invalid DSH model catalog');
-    catalog=installed;
-    catalogError??=catalog.error??null;
+    const activeRoot=this.root;
+    let cacheKey=null;
+    try{
+     const asar=fs.statSync(path.join(path.dirname(executable),'resources','app.asar'));
+     cacheKey=JSON.stringify([executable,asar.size,asar.mtimeMs,activeRoot,providerIds]);
+    }catch{}
+    if(cacheKey&&this._catalogCache?.key===cacheKey){
+     catalog=this._catalogCache.catalog;
+     catalogError??=catalog.error??null;
+    }else{
+     const load=async()=>{
+      const env={SystemRoot:process.env.SystemRoot,ELECTRON_RUN_AS_NODE:'1'};
+      const args=['--expose-internals','--conditions=import',path.join(activeRoot,'src','model-catalog.mjs'),JSON.stringify(providerIds)];
+      const {stdout}=await this.runCatalog(executable,args,{env,windowsHide:true,timeout:8000,maxBuffer:1024*1024});
+      const parsed=JSON.parse(stdout);
+      if(!plain(parsed))throw new Error('Invalid DSH model catalog');
+      if(cacheKey&&!parsed.error)this._catalogCache={key:cacheKey,catalog:parsed};
+      return parsed;
+     };
+     let installed;
+     if(cacheKey){
+      let pending=this._catalogPending.get(cacheKey);
+      if(!pending){
+       pending=load().finally(()=>{if(this._catalogPending.get(cacheKey)===pending)this._catalogPending.delete(cacheKey);});
+       this._catalogPending.set(cacheKey,pending);
+      }
+      installed=await pending;
+     }else installed=await load();
+     catalog=installed;
+     catalogError??=catalog.error??null;
+    }
    }catch{
     catalogError??='无法读取已安装 DSH 的模型目录。';
    }
@@ -59,19 +83,23 @@ export class BundledDshBridge {
  bundled(){
   try {
    const resolved=this.bridgeManager?this.bridgeManager.resolve():null;
+   const activeRoot=resolved?resolved.root:this._staticRoot;
    const extra=resolved?{source:resolved.source,baselineVersion:resolved.baselineVersion,dshRuntime:resolved.dshRuntime,contractVersion:resolved.contractVersion}:{};
-   const manifest=json(path.join(this.root,'manifest.json'));
+   if(resolved?.format==='codex-light-dsh-bundle-v1'){
+    return {available:true,version:resolved.version,dependenciesReady:true,...extra};
+   }
+   const manifest=json(path.join(activeRoot,'manifest.json'));
    if(Object.hasOwn(manifest,'format')) {
     // A damaged release must never fall back to whatever dependencies happen to be installed.
-    const verified=verifyDshBundle(this.root);
+    const verified=verifyDshBundle(activeRoot);
     return {available:true,version:verified.version,dependenciesReady:true,...extra};
    }
    // Source checkouts remain usable after a real dependency install. Package metadata
    // alone is not evidence that the executable dependency graph exists.
-   const entry=path.join(this.root,'src','light-entry.mjs');
+   const entry=path.join(activeRoot,'src','light-entry.mjs');
    if(manifest.component!=='codex-light-dsh-bridge'||manifest.entry!=='src/light-entry.mjs'||!fs.statSync(entry).isFile())throw Error('Invalid development entry');
-   const require=createRequire(path.join(this.root,'package.json'));
-   const modules=fs.realpathSync(path.join(this.root,'node_modules'));
+   const require=createRequire(path.join(activeRoot,'package.json'));
+   const modules=fs.realpathSync(path.join(activeRoot,'node_modules'));
    const ready=['@modelcontextprotocol/sdk/server/mcp.js','ws','zod','yaml'].every(name=>{
     const file=fs.realpathSync(require.resolve(name)),relative=path.relative(modules,file);
     return relative&&!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative)&&fs.statSync(file).isFile();
@@ -203,13 +231,23 @@ export class DshConnectionService {
   if(input.dismiss){await this.bundle.dismissModelReminder();return {needed:false};}
   return {needed:!(await this.bundle.modelStatus()).acknowledged};
  }
- constructor({rpc,probeConnection,bundle=new BundledDshBridge(),bundles=null,callbackStatus=()=>null,clock=()=>Date.now(),demo=false}={}){this.rpc=rpc;this.probeConnection=probeConnection;this.bundle=bundle;this.bundles=bundles;this.callbackStatus=callbackStatus;this.clock=clock;this.demo=demo;this.plans=new Map();this.pending=false;this.connectionTests=new Map();}
+ constructor({rpc,probeConnection,bundle=new BundledDshBridge(),bundles=null,callbackStatus=()=>null,clock=()=>Date.now(),demo=false}={}){this.rpc=rpc;this.probeConnection=probeConnection;this.bundle=bundle;this.bundles=bundles;this.callbackStatus=callbackStatus;this.clock=clock;this.demo=demo;this.plans=new Map();this.pending=false;this.connectionTests=new Map();this._readingConfig=null;this._testCache=new Map();}
+ invalidateCache(){this._testCache.clear();}
  selectBundle(mode){if(!this.bundles){if(mode!==undefined)throw error('INVALID_INPUT','Bridge mode is only available with WSL');return this.bundle;}if(typeof mode!=='string'||!Object.hasOwn(this.bundles,mode))throw error('DSH_MODE_REQUIRED','Select the Windows or WSL DSH bridge explicitly');return this.bundles[mode];}
- async read(){let result;try{result=await this.rpc.call('config/read',{includeLayers:true});}catch{throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);}if(!plain(result?.config))throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);const user=result.layers?.find(layer=>layer?.name?.type==='user'),table=result.config.mcp_servers,exists=plain(table)&&Object.hasOwn(table,SERVER),value=exists?table[SERVER]:null,origin=result.origins?.['mcp_servers.'+SERVER]?.name?.type;
-  const prefix='mcp_servers.'+SERVER;
-  const foreignOrigin=Object.entries(result.origins??{}).some(([key,info])=>(key===prefix||key.startsWith(prefix+'.'))&&info?.name?.type&&info.name.type!=='user');
-  const userRegistration=!exists||(!foreignOrigin&&(!plain(user?.config)||Object.hasOwn(user.config.mcp_servers??{},SERVER)));
-  return {exists,value,userRegistration,version:user?.version,writable:typeof user?.version==='string'&&user.version.length>0&&user.disabledReason==null&&!managed.has(origin)};}
+ async read({fresh=false}={}){
+  if(!fresh&&this._readingConfig)return this._readingConfig;
+  const run=(async()=>{
+   let result;try{result=await this.rpc.call('config/read',{includeLayers:true});}catch{throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);}if(!plain(result?.config))throw error('CODEX_CONFIG_UNAVAILABLE','无法读取 Codex MCP 配置',503);const user=result.layers?.find(layer=>layer?.name?.type==='user'),table=result.config.mcp_servers,exists=plain(table)&&Object.hasOwn(table,SERVER),value=exists?table[SERVER]:null,origin=result.origins?.['mcp_servers.'+SERVER]?.name?.type;
+   const prefix='mcp_servers.'+SERVER;
+   const foreignOrigin=Object.entries(result.origins??{}).some(([key,info])=>(key===prefix||key.startsWith(prefix+'.'))&&info?.name?.type&&info.name.type!=='user');
+   const userRegistration=!exists||(!foreignOrigin&&(!plain(user?.config)||Object.hasOwn(user.config.mcp_servers??{},SERVER)));
+   return {exists,value,userRegistration,version:user?.version,writable:typeof user?.version==='string'&&user.version.length>0&&user.disabledReason==null&&!managed.has(origin)};
+  })();
+  if(fresh)return run;
+  const tracked=run.finally(()=>{if(this._readingConfig===tracked)this._readingConfig=null;});
+  this._readingConfig=tracked;
+  return tracked;
+ }
  async runtime(){
   try{
    let cursor;
@@ -282,11 +320,20 @@ export class DshConnectionService {
  }
  // Page entry and manual rechecks share one in-flight read-only probe per environment.
  testConnection(input={}){
-  strict(input,['mode']);
+  strict(input,['mode','ifFresh']);
+  if(input.ifFresh!==undefined&&typeof input.ifFresh!=='boolean')throw error('INVALID_INPUT','DSH 连接参数无效');
   const bundle=this.selectBundle(input.mode);
   const key=input.mode??'desktop';
+  if(input.ifFresh===true&&this.rpc?.connected!==false){
+   const cached=this._testCache.get(key);
+   if(cached&&cached.result?.outcome==='passed'&&this.clock()-cached.at<30000)return Promise.resolve(cached.result);
+  }
   if(this.connectionTests.has(key))return this.connectionTests.get(key);
-  const pending=this._testConnection(bundle,input.mode).finally(()=>this.connectionTests.delete(key));
+  const pending=this._testConnection(bundle,input.mode).then(result=>{
+   if(result?.outcome==='passed')this._testCache.set(key,{at:this.clock(),result});
+   else this._testCache.delete(key);
+   return result;
+  }).finally(()=>this.connectionTests.delete(key));
   this.connectionTests.set(key,pending);
   return pending;
  }
@@ -318,12 +365,12 @@ export class DshConnectionService {
    return checked('failed',reason,runtime);
   }
  }
- async plan(input={}){strict(input,['executablePath','mode']);const bundle=this.selectBundle(input.mode);if(this.demo)throw error('DSH_DEMO_DISABLED','演示模式不注册 MCP');const bundled=await bundle.bundled();if(!bundled.available||!bundled.dependenciesReady)throw error('DSH_COMPONENT_UNAVAILABLE','随包 DSH 桥或依赖未就绪',503);const config=await this.read();if(config.exists)throw error('MCP_ALREADY_CONFIGURED','已存在 DSH MCP 配置，已保留，不会覆盖',409);if(!config.writable)throw error('CODEX_CONFIG_READONLY','Codex 用户配置不可写',409);const candidate=input.executablePath??(await bundle.detect()).executablePath,probe=await bundle.probe(candidate),id=randomUUID(),expiresAt=this.clock()+300000;for(const [key,plan] of this.plans)if(plan.expiresAt<this.clock())this.plans.delete(key);if(this.plans.size>=8)throw error('TOO_MANY_PLANS','已有过多连接计划，请稍后再试',429);this.plans.set(id,{mode:input.mode,version:config.version,probe,expiresAt,state:'prepared'});return {planId:id,mode:input.mode,capabilities:await bundle.capabilities?.()??null,expiresAt,serverName:SERVER,dsh:{executablePath:probe.executablePath,version:probe.version},scope:'user',preservesExisting:true};}
-  async connect(input){strict(input,['planId','confirmed']);if(input.confirmed!==true||typeof input.planId!=='string')throw error('CONFIRMATION_REQUIRED','请明确确认连接操作');const plan=this.plans.get(input.planId);if(!plan||plan.expiresAt<this.clock())throw error('PLAN_EXPIRED','连接计划已失效，请重新检查',409);if(plan.state!=='prepared')throw error('CONNECTION_ALREADY_ATTEMPTED','这次连接请求已经处理，请刷新连接状态',409);if(this.pending)throw error('CONNECTION_BUSY','已有 DSH 连接操作正在处理',409);this.pending=true;const bundle=this.selectBundle(plan.mode);let writeStarted=false;try{const fresh=await this.read();if(fresh.exists)throw error('MCP_ALREADY_CONFIGURED','已有 DSH MCP 配置，已保留，不会覆盖',409);if(!fresh.writable||fresh.version!==plan.version)throw error('REVISION_CONFLICT','Codex 配置已变化，请重新检查连接',409);const bundled=await bundle.bundled();if(!bundled.available||!bundled.dependenciesReady)throw error('DSH_COMPONENT_UNAVAILABLE','Bundled DSH component verification failed',503);await bundle.prepare(plan.probe);plan.state='attempted';writeStarted=true;const written=await this.rpc.call('config/batchWrite',{edits:[{keyPath:'mcp_servers.'+SERVER,value:await bundle.registration(plan.probe.executablePath,plan.probe),mergeStrategy:'replace'}],expectedVersion:fresh.version,reloadUserConfig:false});if(!['ok','okOverridden'].includes(written?.status))throw Error('unknown write status');if(written.status==='okOverridden')return {registered:true,registration:{state:'unknown',serverName:SERVER},reload:{queued:false,error:{code:'MCP_CONFIG_OVERRIDDEN',message:'用户配置已写入，但被更高优先级配置覆盖'}},runtime:{state:null},warning:'已保存但未生效，请检查 Codex 管理配置'};let queued=false;try{await this.rpc.call('config/mcpServer/reload');queued=true;}catch{}return {registered:true,registration:{state:'bundled',serverName:SERVER},reload:{queued,error:queued?null:{code:'MCP_RELOAD_PENDING',message:'已注册；此客户端暂未完成 MCP 刷新，请重新打开会话'}},runtime:{state:null},warning:queued?null:'配置已写入，尚未确认运行时连接'};}catch(e){if(writeStarted)throw error('CONNECTION_OUTCOME_UNKNOWN','未收到配置写入结果，请刷新连接状态',500,'unknown');throw e;}finally{this.pending=false;}}
+ async plan(input={}){strict(input,['executablePath','mode']);const bundle=this.selectBundle(input.mode);if(this.demo)throw error('DSH_DEMO_DISABLED','演示模式不注册 MCP');const bundled=await bundle.bundled();if(!bundled.available||!bundled.dependenciesReady)throw error('DSH_COMPONENT_UNAVAILABLE','随包 DSH 桥或依赖未就绪',503);const config=await this.read({fresh:true});if(config.exists)throw error('MCP_ALREADY_CONFIGURED','已存在 DSH MCP 配置，已保留，不会覆盖',409);if(!config.writable)throw error('CODEX_CONFIG_READONLY','Codex 用户配置不可写',409);const candidate=input.executablePath??(await bundle.detect()).executablePath,probe=await bundle.probe(candidate),id=randomUUID(),expiresAt=this.clock()+300000;for(const [key,plan] of this.plans)if(plan.expiresAt<this.clock())this.plans.delete(key);if(this.plans.size>=8)throw error('TOO_MANY_PLANS','已有过多连接计划，请稍后再试',429);this.plans.set(id,{mode:input.mode,version:config.version,probe,expiresAt,state:'prepared'});return {planId:id,mode:input.mode,capabilities:await bundle.capabilities?.()??null,expiresAt,serverName:SERVER,dsh:{executablePath:probe.executablePath,version:probe.version},scope:'user',preservesExisting:true};}
+  async connect(input){strict(input,['planId','confirmed']);if(input.confirmed!==true||typeof input.planId!=='string')throw error('CONFIRMATION_REQUIRED','请明确确认连接操作');const plan=this.plans.get(input.planId);if(!plan||plan.expiresAt<this.clock())throw error('PLAN_EXPIRED','连接计划已失效，请重新检查',409);if(plan.state!=='prepared')throw error('CONNECTION_ALREADY_ATTEMPTED','这次连接请求已经处理，请刷新连接状态',409);if(this.pending)throw error('CONNECTION_BUSY','已有 DSH 连接操作正在处理',409);this.pending=true;const bundle=this.selectBundle(plan.mode);let writeStarted=false;try{const fresh=await this.read({fresh:true});if(fresh.exists)throw error('MCP_ALREADY_CONFIGURED','已有 DSH MCP 配置，已保留，不会覆盖',409);if(!fresh.writable||fresh.version!==plan.version)throw error('REVISION_CONFLICT','Codex 配置已变化，请重新检查连接',409);const bundled=await bundle.bundled();if(!bundled.available||!bundled.dependenciesReady)throw error('DSH_COMPONENT_UNAVAILABLE','Bundled DSH component verification failed',503);await bundle.prepare(plan.probe);plan.state='attempted';writeStarted=true;const written=await this.rpc.call('config/batchWrite',{edits:[{keyPath:'mcp_servers.'+SERVER,value:await bundle.registration(plan.probe.executablePath,plan.probe),mergeStrategy:'replace'}],expectedVersion:fresh.version,reloadUserConfig:false});this.invalidateCache();if(!['ok','okOverridden'].includes(written?.status))throw Error('unknown write status');if(written.status==='okOverridden')return {registered:true,registration:{state:'unknown',serverName:SERVER},reload:{queued:false,error:{code:'MCP_CONFIG_OVERRIDDEN',message:'用户配置已写入，但被更高优先级配置覆盖'}},runtime:{state:null},warning:'已保存但未生效，请检查 Codex 管理配置'};let queued=false;try{await this.rpc.call('config/mcpServer/reload');queued=true;}catch{}return {registered:true,registration:{state:'bundled',serverName:SERVER},reload:{queued,error:queued?null:{code:'MCP_RELOAD_PENDING',message:'已注册；此客户端暂未完成 MCP 刷新，请重新打开会话'}},runtime:{state:null},warning:queued?null:'配置已写入，尚未确认运行时连接'};}catch(e){if(writeStarted)throw error('CONNECTION_OUTCOME_UNKNOWN','未收到配置写入结果，请刷新连接状态',500,'unknown');throw e;}finally{this.pending=false;}}
  async syncManagedRegistration(){
   if(this.demo||!this.rpc?.connected)return {synced:false,reason:'notConnected'};
   try{
-   const config=await this.read();
+   const config=await this.read({fresh:true});
    if(!config.exists||!config.writable||!(await this.bundle.owns(config.value)))return {synced:false,reason:'notManaged'};
    const executablePath=this.bundle.executable(config.value?.command);
    if(!executablePath)return {synced:false,reason:'executableMissing'};
@@ -332,6 +379,7 @@ export class DshConnectionService {
    const probe=await this.bundle.probeForDefault(executablePath);
    this.bundle.prepare(probe);
    const written=await this.rpc.call('config/batchWrite',{edits:[{keyPath:'mcp_servers.'+SERVER,value:{...config.value,args:nextReg.args},mergeStrategy:'replace'}],expectedVersion:config.version,reloadUserConfig:false});
+   this.invalidateCache();
    if(!['ok','okOverridden'].includes(written?.status))return {synced:false,reason:'writeFailed'};
    let reloadQueued=false;
    try{await this.rpc.call('config/mcpServer/reload');reloadQueued=true;}catch{}

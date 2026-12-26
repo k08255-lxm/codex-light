@@ -87,13 +87,13 @@ export class ConversationChildUsage {
     const issues=new Set();
     // Explicit parent metadata also protects against older engines silently
     // ignoring the ancestor filter. Never assign an unfiltered listing to root.
-    for(const archived of [false,true]){
+    await Promise.all([false,true].map(async archived=>{
       let cursor=null;
       const seen=new Set();
       while(current()){
         try{
           const result=await this.rpc.call('thread/list',{ancestorThreadId:root,sourceKinds:['subAgent','subAgentThreadSpawn'],modelProviders:[],archived,limit:64,...(cursor&&{cursor})});
-          if(!current())return '';
+          if(!current())return;
           if(!Array.isArray(result?.data)){issues.add('引擎未返回子代理目录。');break;}
           for(const thread of result.data)if(validId(parentOf(thread)))this.remember(thread);
           if(!result.nextCursor)break;
@@ -102,7 +102,8 @@ export class ConversationChildUsage {
           cursor=result.nextCursor;
         }catch{issues.add('读取子代理目录失败。');break;}
       }
-    }
+    }));
+    if(!current())return '';
     // MCP children do not appear in the native index. Persisted spawn items
     // also recover native lineage on older engines. A copied item in a user
     // fork needs independent evidence of the original owner.

@@ -173,7 +173,16 @@ export class StatisticsService {
   let handle;
   try{
    const file=path.join(this.root,'live.json');await noLinks(file);handle=await fs.open(file,'r');const stat=await handle.stat();if(!stat.isFile()||stat.size>MAX_BYTES)throw new Error('Statistics file too large');
-   const buffer=Buffer.alloc(MAX_BYTES+1);let count=0;while(count<buffer.length){const read=await handle.read(buffer,count,buffer.length-count,null);if(!read.bytesRead)break;count+=read.bytesRead;}if(count>MAX_BYTES)throw new Error('Statistics file grew beyond limit');
+   let capacity=Math.min(Math.max(stat.size+1,1),MAX_BYTES+1);let buffer=Buffer.allocUnsafe(capacity);let count=0;
+   for(;;){
+    if(count===buffer.length){
+     if(count>MAX_BYTES)throw new Error('Statistics file grew beyond limit');
+     capacity=Math.min(Math.max(capacity*2,count+4096),MAX_BYTES+1);
+     const next=Buffer.allocUnsafe(capacity);buffer.copy(next,0,0,count);buffer=next;
+    }
+    const read=await handle.read(buffer,count,buffer.length-count,null);if(!read.bytesRead)break;count+=read.bytesRead;
+    if(count>MAX_BYTES)throw new Error('Statistics file grew beyond limit');
+   }
    const data=JSON.parse(buffer.subarray(0,count).toString('utf8'));if(data.version!==1||!Array.isArray(data.rows)||data.rows.length>this.limit)throw new Error('Invalid statistics file');
    for(const [route,name] of Object.entries(data.providerNames??{}))this.rememberProvider(route,name);
    const loaded=data.rows.map(cleanRow);for(const row of loaded){if(row.status==='inProgress')row.status='unknown';this.rows.set(row.id,row);}this.truncated=data.truncated===true;

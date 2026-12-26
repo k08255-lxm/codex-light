@@ -17,7 +17,7 @@ export function mountConversationScroll(container) {
   const originalAnchor = container.style.overflowAnchor; container.style.overflowAnchor = 'none';
   let following = true, saved = null, frame = null, writing = null, lastTop = container.scrollTop;
   let disclosure = null, sampleTimer = null;
-  let userUntil = 0, userDirection = 0, touchY = null, layoutPending = false, smoothUntil = 0, destroyed = false;
+  let userUntil = 0, userDirection = 0, touchY = null, layoutPending = false, smoothUntil = 0, destroyed = false, batching = false;
   const gap = () => container.scrollHeight - container.scrollTop - container.clientHeight;
   function capture() {
     const viewport = container.getBoundingClientRect(), top = viewport.top;
@@ -75,11 +75,22 @@ export function mountConversationScroll(container) {
       else if (!preserveMotion) write(snapshot.top);
     }
     saved = capture(); layoutPending = false;
+    if (frame !== null) { window.cancelAnimationFrame(frame); frame = null; }
   }
   function schedule() {
-    if (destroyed) return;
+    if (destroyed || batching) return;
     layoutPending = true;
     if (frame === null) frame = window.requestAnimationFrame(() => { frame = null; restore(saved, {preserveMotion:true}); });
+  }
+  function batch(fn) {
+    if (batching) return fn();
+    batching = true;
+    try { return fn(); }
+    finally {
+      const records = mutation.takeRecords?.();
+      if (records?.length) observeChildren();
+      batching = false;
+    }
   }
   function pause(control, { keepVisible = true } = {}) {
     if (smoothUntil > Date.now()) container.scrollTo({ top:container.scrollTop, behavior:'instant' });
@@ -153,7 +164,7 @@ export function mountConversationScroll(container) {
   const mutation = new window.MutationObserver(() => { observeChildren(); schedule(); });
   mutation.observe(container, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['open', 'class', 'style', 'hidden'] });
   observeChildren(); saved = capture();
-  return { capture, restore, toBottom, pause, get following() { return following; }, get atBottom() { return gap() <= EPSILON; }, destroy() {
+  return { capture, restore, toBottom, pause, batch, get following() { return following; }, get atBottom() { return gap() <= EPSILON; }, destroy() {
     destroyed = true; if (frame !== null) window.cancelAnimationFrame(frame); window.clearTimeout(sampleTimer);container.removeEventListener('scrollend',samplePosition);resize.disconnect(); mutation.disconnect();
     for (const [name, listener] of [['scroll', scroll], ['wheel', wheel], ['keydown', keydown], ['touchstart', touchstart], ['touchmove', touchmove], ['pointerdown', pointerdown]]) container.removeEventListener(name, listener);
     container.style.overflowAnchor = originalAnchor;

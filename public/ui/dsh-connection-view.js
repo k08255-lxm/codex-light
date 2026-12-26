@@ -127,7 +127,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
   const document = host.ownerDocument;
   let status = null, result = null, busy = false, connecting = false, generation = 0, pathDraft = '', message = { text: '', error: false };
   let savingModel = false, active = false, catalogGeneration = 0, catalogRefreshPending = false;
-  let mode = null, context = runtimeTarget(), factsOpen = false, testing = false, testResult = null;
+  let mode = null, context = runtimeTarget(), factsOpen = false, testing = false, testResult = null, lastCheckedMode = null;
   // The default permission has its own state, request and feedback; it never shares the model save.
   let permission = { loading: false, available: false, value: null, scope: null, error: '', feedback: '', feedbackError: false };
   let savingPermission = false, permissionGeneration = 0, permissionControls = null;
@@ -158,17 +158,37 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
 
   async function load(mine, reloadCatalog = false, withPermission = true) {
     busy = true;
-    if (withPermission) { resetPermission(true); resetReviewer(true); }
+    const eagerAuxiliary = withPermission && (context !== 'wsl' || !!mode);
+    if (withPermission) {
+      if (eagerAuxiliary) {
+        void loadPermission();
+        void loadReviewer();
+      } else {
+        resetPermission(true);
+        resetReviewer(true);
+      }
+    }
     render();
-    try { const next = await api('/api/dsh/connection/status', mode ? { mode } : {}); if (mine !== generation) return; if(next.modelStatusAvailable&&!next.modelDefaults&&status?.modelDefaults) next.modelDefaults=status.modelDefaults; status = next; if(next.modelStatusAvailable&&(!next.modelDefaults||reloadCatalog)) void refreshModels(reloadCatalog); if (withPermission) { if (next.selectionRequired) { resetPermission(false); resetReviewer(false); } else { void loadPermission(); void loadReviewer(); } } }
+    try {
+      const next = await api('/api/dsh/connection/status', mode ? { mode } : {});
+      if (mine !== generation) return;
+      if(next.modelStatusAvailable&&!next.modelDefaults&&status?.modelDefaults) next.modelDefaults=status.modelDefaults;
+      status = next;
+      if (!next.selectionRequired) lastCheckedMode = mode ?? 'desktop';
+      if(next.modelStatusAvailable&&(!next.modelDefaults||reloadCatalog)) void refreshModels(reloadCatalog);
+      if (withPermission) {
+        if (next.selectionRequired) { resetPermission(false); resetReviewer(false); }
+        else if (!eagerAuxiliary) { void loadPermission(); void loadReviewer(); }
+      }
+    }
     catch (error) { if (mine !== generation) return; status = null; message = { text: `无法读取连接状态：${error.message}`, error: true }; if (withPermission) { resetPermission(false); resetReviewer(false); } }
     finally { if (mine === generation) { busy = false; render(); } }
   }
-  async function checkConnection(reloadCatalog = false) {
+  async function checkConnection(reloadCatalog = false, { ifFresh = false } = {}) {
     const mine = ++generation;
     testing = false; testResult = null;
     await load(mine, reloadCatalog);
-    await testConnection(mine);
+    await testConnection(mine, { ifFresh });
   }
   async function refreshModels(full = false) {
     if (!active || !status || (!status.modelDefaults&&!status.modelStatusAvailable)) return;
@@ -223,13 +243,14 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     }
   }
 
-  async function testConnection(mine) {
+  async function testConnection(mine, { ifFresh = false } = {}) {
     if (!active || mine !== generation || !['bundled','external'].includes(status?.registration?.state)) return;
     if (status.runtime?.state && status.runtime.state !== 'connected') return;
     testing = true;
     renderConnection();
     try {
-      const next = await api('/api/dsh/connection/testConnection', mode ? {mode} : {});
+      const payload = { ...(mode ? { mode } : {}), ...(ifFresh ? { ifFresh: true } : {}) };
+      const next = await api('/api/dsh/connection/testConnection', payload);
       if (mine !== generation || !active) return;
       testResult = next;
     } catch {
@@ -262,7 +283,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     const picker = el(document, 'select');picker.setAttribute('aria-label', 'DSH 所在环境');picker.disabled = connecting || savingModel || savingPermission || savingReviewer;
     for(const [value,label] of [['','请选择'],['native-wsl','WSL 原生 DSH'],['windows','Windows DSH']]){const option=el(document,'option','',label);option.value=value;picker.append(option);}
     picker.value=mode||'';
-    picker.addEventListener('change',()=>{if(connecting||savingModel||savingPermission||savingReviewer){picker.value=mode||'';return;}mode=picker.value||null;status=null;result=null;pathDraft='';message={text:'',error:false};resetPermission(true);resetReviewer(true);void checkConnection();});
+    picker.addEventListener('change',()=>{if(connecting||savingModel||savingPermission||savingReviewer){picker.value=mode||'';return;}mode=picker.value||null;lastCheckedMode=null;status=null;result=null;pathDraft='';message={text:'',error:false};resetPermission(true);resetReviewer(true);void checkConnection();});
     field.append(picker);
     return field;
   }
@@ -444,7 +465,9 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
   // before a save never overwrites the current state.
   async function loadPermission() {
     const mine = ++permissionGeneration;
-    permission = { ...permission, loading: true, available: false, error: '', feedback: '', feedbackError: false };
+    const keepVisible = permission.available && lastCheckedMode === (mode ?? 'desktop');
+    if (!keepVisible) permission = { ...permission, loading: true, available: false, error: '', feedback: '', feedbackError: false };
+    else permission = { ...permission, error: '', feedback: '', feedbackError: false };
     renderPermission();
     let next = null, failure = '';
     try { next = await api('/api/dsh/connection/permissionStatus', mode ? { mode } : {}); }
@@ -548,7 +571,9 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
   // before a save never overwrites the current state.
   async function loadReviewer() {
     const mine = ++reviewerGeneration;
-    reviewer = { ...reviewer, loading: true, attempted: true, available: false, error: '', feedback: '', feedbackError: false };
+    const keepVisible = reviewer.available && lastCheckedMode === (mode ?? 'desktop');
+    if (!keepVisible) reviewer = { ...reviewer, loading: true, attempted: true, available: false, error: '', feedback: '', feedbackError: false };
+    else reviewer = { ...reviewer, error: '', feedback: '', feedbackError: false };
     renderReviewer();
     let next = null, failure = '';
     try { next = await api('/api/dsh/connection/reviewerStatus', mode ? { mode } : {}); }
@@ -766,8 +791,9 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
       if (active && context === target) return;
       active = true;
       message = {text:'',error:false};
-      if (context !== target) { context=target; mode=null; status=null; result=null; pathDraft=''; }
-      return checkConnection();
+      const sameModeReentry = context === target && !!status && !status.selectionRequired && lastCheckedMode === (mode ?? 'desktop');
+      if (context !== target) { context=target; mode=null; lastCheckedMode=null; status=null; result=null; pathDraft=''; }
+      return checkConnection(false, { ifFresh: sameModeReentry });
     },
     refreshModels,
     // Leaving the page stops follow-ups; an in-flight connect still finishes server-side and is re-read on return.

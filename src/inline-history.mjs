@@ -33,6 +33,21 @@ async function openThreadRollout({rollout,threadId,roots=defaultRolloutRoots(),c
  }catch(error){await handle.close();throw error;}
 }
 
+const PERMISSION_MODE_CACHE=new Map();
+const MAX_PERMISSION_MODE_CACHE=128;
+const INLINE_IMAGE_CACHE=new Map();
+let inlineImageCacheBytes=0;
+const MAX_INLINE_IMAGE_CACHE=16;
+const MAX_INLINE_IMAGE_CACHE_BYTES=16*1024*1024;
+function cacheLru(map,key,value,max){
+ map.delete(key);map.set(key,value);
+ while(map.size>max)map.delete(map.keys().next().value);
+}
+async function readExactEdge(handle,pos,len){
+ const buf=Buffer.allocUnsafe(len);let off=0;
+ while(off<len){const r=await handle.read(buf,off,len-off,pos+off);if(!r.bytesRead)break;off+=r.bytesRead;}
+ return buf.subarray(0,off);
+}
 // Native thread/read exposes no approvals reviewer. Look for the latest settings
 // record belonging to this exact thread, skipping copied parent records in forks.
 export async function readRecordedPermissionMode({rollout,threadId,roots,caseSensitive=false}){
@@ -40,17 +55,27 @@ export async function readRecordedPermissionMode({rollout,threadId,roots,caseSen
  if(!opened)return null;
  const {handle,info}=opened;
  try{
+  const edgeLen=Math.min(info.size,256),tailLen=Math.min(info.size,4096);
+  const headEdge=edgeLen?await readExactEdge(handle,0,edgeLen):Buffer.alloc(0);
+  const tailEdge=tailLen?await readExactEdge(handle,info.size-tailLen,tailLen):Buffer.alloc(0);
+  const edgeHash=createHash('sha256').update(headEdge).update(tailEdge).digest('base64');
+  const cacheKey=`${rollout}\0${threadId}\0${caseSensitive?1:0}\0${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${edgeHash}`;
+  if(PERMISSION_MODE_CACHE.has(cacheKey)){
+   const hit=PERMISSION_MODE_CACHE.get(cacheKey);
+   cacheLru(PERMISSION_MODE_CACHE,cacheKey,hit,MAX_PERMISSION_MODE_CACHE);
+   return hit;
+  }
   const chunkSize=256*1024,limit=Math.max(0,info.size-32*1024*1024);
-  const head=Buffer.alloc(Math.min(info.size,chunkSize));
+  const head=Buffer.allocUnsafe(Math.min(info.size,chunkSize));
   const first=await handle.read(head,0,head.length,0),endOfHeader=head.indexOf(10);
-  if(endOfHeader<0||endOfHeader>=first.bytesRead)return null;
+  if(endOfHeader<0||endOfHeader>=first.bytesRead){cacheLru(PERMISSION_MODE_CACHE,cacheKey,null,MAX_PERMISSION_MODE_CACHE);return null;}
   const header=JSON.parse(head.subarray(0,endOfHeader).toString('utf8'));
-  if(header.type!=='session_meta'||header.payload?.id!==threadId)return null;
+  if(header.type!=='session_meta'||header.payload?.id!==threadId){cacheLru(PERMISSION_MODE_CACHE,cacheKey,null,MAX_PERMISSION_MODE_CACHE);return null;}
   let carry=Buffer.alloc(0),skipSuffix=false;
   for(let end=info.size;end>limit;){
-   const start=Math.max(limit,end-chunkSize),buf=Buffer.alloc(end-start);
+   const start=Math.max(limit,end-chunkSize),buf=Buffer.allocUnsafe(end-start);
    if((await handle.read(buf,0,buf.length,start)).bytesRead!==buf.length)return null;
-   const chunk=Buffer.concat([buf,carry]);
+   const chunk=carry.length?Buffer.concat([buf,carry]):buf;
    let pos=chunk.length;
    while(pos>0){
     const newline=chunk.lastIndexOf(10,pos-1);
@@ -61,12 +86,15 @@ export async function readRecordedPermissionMode({rollout,threadId,roots,caseSen
     let row;try{row=JSON.parse(line.toString('utf8'));}catch{continue;}
     const event=row.payload,settings=event?.thread_settings;
     if(row.type!=='event_msg'||event?.type!=='thread_settings_applied'||event.thread_id!==threadId)continue;
-    return approvalMode(settings?.approval_policy,settings?.approvals_reviewer,settings?.permission_profile?.type==='disabled'||settings?.sandbox_policy?.type==='danger-full-access');
+    const mode=approvalMode(settings?.approval_policy,settings?.approvals_reviewer,settings?.permission_profile?.type==='disabled'||settings?.sandbox_policy?.type==='danger-full-access');
+    cacheLru(PERMISSION_MODE_CACHE,cacheKey,mode,MAX_PERMISSION_MODE_CACHE);
+    return mode;
    }
    // Discard the partial suffix of large tool messages instead of retaining megabytes.
    skipSuffix=skipSuffix||pos>chunkSize;
    carry=skipSuffix?Buffer.alloc(0):chunk.subarray(0,pos);end=start;
   }
+  cacheLru(PERMISSION_MODE_CACHE,cacheKey,null,MAX_PERMISSION_MODE_CACHE);
   return null;
  }finally{await handle.close();}
 }
@@ -78,27 +106,63 @@ export async function readInlineHistoryImage({rollout,threadId,imagePath,roots,c
  const {handle:h,info}=opened;
  try{
   if(info.size>256*1024*1024)return null;
-  let buffer=Buffer.alloc(0),skip=false,verified=false,total=0;const start=Date.now();
-  for await(const chunk of h.createReadStream({autoClose:false,highWaterMark:64*1024})){
+  const imgKey=`${rollout}\0${threadId}\0${caseSensitive?imagePath:imagePath.toLowerCase()}\0${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  if(INLINE_IMAGE_CACHE.has(imgKey)){
+   const cached=INLINE_IMAGE_CACHE.get(imgKey);
+   INLINE_IMAGE_CACHE.delete(imgKey);INLINE_IMAGE_CACHE.set(imgKey,cached);
+   return cached;
+  }
+  let parts=[],partsLen=0,skip=false,verified=false,total=0;const start=Date.now();
+  const processLine=line=>{
+   if(!verified){
+    if(!line.includes('"session_meta"'))return undefined;
+    let row;try{row=JSON.parse(line.toString('utf8'));}catch{return undefined;}
+    if(row.type==='session_meta'){if(row.payload?.id!==threadId)return null;verified=true;}
+    return undefined;
+   }
+   if(!line.includes('<image name='))return undefined;
+   let row;try{row=JSON.parse(line.toString('utf8'));}catch{return undefined;}
+   if(row.type==='session_meta'){if(row.payload?.id!==threadId)return null;verified=true;return undefined;}
+   if(row.type!=='response_item'||row.payload?.type!=='message'||row.payload?.role!=='user'||!Array.isArray(row.payload.content))return undefined;
+   const items=row.payload.content;
+   for(let i=0;i+1<items.length;i++){
+    if(items[i]?.type!=='input_text'||typeof items[i].text!=='string')continue;
+    const match=/^<image name=\[Image #\d+\] path="([^"\r\n]+)">\r?\n?$/.exec(items[i].text);
+    if(!match||!samePath(match[1],imagePath)||items[i+1]?.type!=='input_image')continue;
+    const uri=items[i+1].image_url;if(typeof uri!=='string'||uri.length>14*1024*1024)return null;
+    const data=/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(uri);if(!data)return null;
+    const bytes=Buffer.from(data[2],'base64');if(bytes.length>10*1024*1024||bytes.toString('base64')!==data[2])return null;
+    return {bytes,mime:data[1]};
+   }
+   return undefined;
+  };
+  for await(const chunk of h.createReadStream({autoClose:false,highWaterMark:256*1024})){
    total+=chunk.length;if(total>256*1024*1024||Date.now()-start>8000)return null;
-   buffer=Buffer.concat([buffer,chunk]);let end;
-   while((end=buffer.indexOf(10))>=0){
-    const line=buffer.subarray(0,end);buffer=buffer.subarray(end+1);if(skip){skip=false;continue;}
-    let row;try{row=JSON.parse(line.toString('utf8'));}catch{continue;}
-    if(row.type==='session_meta'){if(row.payload?.id!==threadId)return null;verified=true;continue;}
-    if(!verified||row.type!=='response_item'||row.payload?.type!=='message'||row.payload?.role!=='user'||!Array.isArray(row.payload.content))continue;
-    const items=row.payload.content;
-    for(let i=0;i+1<items.length;i++){
-     if(items[i]?.type!=='input_text'||typeof items[i].text!=='string')continue;
-     const match=/^<image name=\[Image #\d+\] path="([^"\r\n]+)">\r?\n?$/.exec(items[i].text);
-     if(!match||!samePath(match[1],imagePath)||items[i+1]?.type!=='input_image')continue;
-     const uri=items[i+1].image_url;if(typeof uri!=='string'||uri.length>14*1024*1024)return null;
-     const data=/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(uri);if(!data)return null;
-     const bytes=Buffer.from(data[2],'base64');if(bytes.length>10*1024*1024||bytes.toString('base64')!==data[2])return null;
-     return {bytes,mime:data[1]};
+   let pos=0,nl;
+   while((nl=chunk.indexOf(10,pos))>=0){
+    const slice=chunk.subarray(pos,nl);pos=nl+1;
+    if(skip){parts=[];partsLen=0;skip=false;continue;}
+    const line=parts.length?Buffer.concat([...parts,slice],partsLen+slice.length):slice;
+    parts=[];partsLen=0;
+    const outcome=processLine(line);
+    if(outcome!==undefined){
+     if(outcome&&outcome.bytes.length<=MAX_INLINE_IMAGE_CACHE_BYTES){
+      INLINE_IMAGE_CACHE.set(imgKey,outcome);inlineImageCacheBytes+=outcome.bytes.length;
+      while(INLINE_IMAGE_CACHE.size>MAX_INLINE_IMAGE_CACHE||inlineImageCacheBytes>MAX_INLINE_IMAGE_CACHE_BYTES){
+       const [oldKey,oldVal]=INLINE_IMAGE_CACHE.entries().next().value;
+       INLINE_IMAGE_CACHE.delete(oldKey);inlineImageCacheBytes-=oldVal.bytes.length;
+      }
+     }
+     return outcome;
     }
    }
-   if(buffer.length>32*1024*1024){buffer=Buffer.alloc(0);skip=true;}
+   if(pos<chunk.length){
+    const tail=chunk.subarray(pos);
+    if(!skip){
+     if(partsLen+tail.length>32*1024*1024){parts=[];partsLen=0;skip=true;}
+     else{parts.push(tail);partsLen+=tail.length;}
+    }
+   }
   }
   return null;
  }finally{await h.close();}

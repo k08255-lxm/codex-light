@@ -96,6 +96,8 @@ function bindFileEvidence(thread){
 }
 function clearFileEvidence(){
   clearEngineDrafts();
+  clearRecentThreads?.();
+  cancelThreadExtras?.();
   fileScopeGeneration++;fileEvidence.clear();delegationMonitor.reset();loadedThread=null;
   liveChanges.update(pillChanges([]),null);
 }
@@ -605,10 +607,11 @@ function releaseThread(threadId) {
   if (!threadId || !state.connected) return;
   rpc('thread/unsubscribe', { threadId }).catch(error => notice('离开对话时未能释放会话订阅：' + error.message + '。关闭应用时会统一释放。', true));
 }
-function resetThreadView() {
+function resetThreadView({ preserveArtifacts = false } = {}) {
+  cancelThreadExtras();
   browserPreview.revoke();
   renderedThreadReads = null;
-  historyAutoLoad?.reset(); state.store.clear(); state.ledger.clear(); conversation.clear(); state.nextItems = null; state.nextTurns = null; state.historyFallback = false; state.pager = null;
+  historyAutoLoad?.reset(); state.store.clear(); state.ledger.clear(); conversation.clear({ preserveArtifacts }); state.nextItems = null; state.nextTurns = null; state.historyFallback = false; state.pager = null;
   liveChanges.update(fileEvidence.active?.id===state.thread?.id?fileEvidence.last():pillChanges([]),state.thread?.id||null);
   composer.renderOptimistic();
 }
@@ -720,7 +723,7 @@ function applyRuntimeTarget(){
  }
  if(wsl){dshConfigView.deactivate();}
 }
-function createRuntimePanel(){return mountRuntimePanel($('runtime-panel'),{read:()=>api('/api/runtime/status',{}),check:()=>api('/api/runtime/check',{}),configure:params=>api('/api/runtime/preferences',params),upgrade:params=>performMutation('runtime/upgrade',params),queryPending:queryRuntimePending,onRecovered:clearRuntimePendingAfterRecovery});}
+function createRuntimePanel(){return mountRuntimePanel($('runtime-panel'),{read:()=>api('/api/runtime/status',{}),check:options=>api('/api/runtime/check',options?.ifStale?{ifStale:true}:{}),configure:params=>api('/api/runtime/preferences',params),upgrade:params=>performMutation('runtime/upgrade',params),queryPending:queryRuntimePending,onRecovered:clearRuntimePendingAfterRecovery});}
 const wslRuntimePanel=mountWslRuntimePanel($('wsl-runtime-panel'),{read:()=>api('/api/runtime/wsl/status',{}),discoverRunning:()=>api('/api/runtime/wsl/discover-running',{}),discover:()=>api('/api/runtime/wsl/discover',{}),select:target=>api('/api/runtime/wsl/select',target),isLocal:()=>!state.lan&&state.desktop===true});
 const engineOnboarding=mountEngineOnboarding(document.body,{read:()=>api('/api/runtime/onboarding/status',{}),discover:()=>api('/api/runtime/onboarding/discover',{}),complete:input=>api('/api/runtime/onboarding/complete',input),isLocal:()=>!state.lan&&state.desktop===true&&!state.demo,openSettings:()=>openSettings('general'),notice});
 runtimePanel=createRuntimePanel();
@@ -1118,9 +1121,11 @@ function newThread(cwd = projectsState.draftCwd, engine=currentEngine()) {
   state.engineChoice=engine;
   if(previousEngine!==engine){try{saveEngineChoice(engineStorage(), engine);}catch{}}
   route('chat',{back:true}); sidebarController.closeForNavigation();
+  saveRecentThread();
   const previous = state.thread?.id || null;
   // A new chat is only a draft; thread/start happens on first send.
-  state.openGeneration++; setThreadLoading(null); state.thread = null; bindFileEvidence(null); dshTasks.reset(); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); state.turnId = null; state.busy = false; resetThreadView(); $('thread-title').textContent = '新对话'; $('welcome').classList.remove('hidden'); $('earlier').classList.add('hidden'); activity(''); renderContext(); renderQueue(); updateControls(); renderThreads(); renderRequests(); $('prompt').focus();
+  loadedThread = null;
+  state.openGeneration++; cancelThreadExtras(); setThreadLoading(null); state.thread = null; bindFileEvidence(null); dshTasks.reset(); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); state.turnId = null; state.busy = false; resetThreadView(); $('thread-title').textContent = '新对话'; $('welcome').classList.remove('hidden'); $('earlier').classList.add('hidden'); activity(''); renderContext(); renderQueue(); updateControls(); renderThreads(); renderRequests(); $('prompt').focus();
   setCwd(cwd); syncModelSelectOptions(); populateEfforts(); syncEngineChoice(); releaseThread(previous);
   if(engine==='dsh'&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels();
   recordNavigation();
@@ -1362,6 +1367,14 @@ async function loadThreads(more = false, current = ()=>true) {
   params.limit = Math.min(depth, 100);
   let result = await rpc('thread/list', params,{signal:controller.signal,engine});
   if (generation !== state.searchGeneration || !current()) return;
+  if (!more && !params.searchTerm && result.nextCursor && result.data?.length && result.data.length < depth && depth > 30) {
+    // Paint page 1 immediately while restoring deeper browsing history, keeping restoredOrder intact.
+    const previewRows = result.data.filter(row => threadEngine(row) === engine).map(withSubmittedActivity);
+    const previewIds = new Set(previewRows.map(row => row.id));
+    const previewPending = [...unindexedThreads.values()].filter(row => threadEngine(row) === engine && !previewIds.has(row.id));
+    state.threads = [...previewPending, ...new Map(previewRows.map(row => [row.id, row])).values()];
+    renderThreads();
+  }
   const cursors = new Set();
   while (result.nextCursor && !cursors.has(result.nextCursor) && result.data?.length && result.data.length < depth && depth > 30) {
     cursors.add(result.nextCursor);
@@ -1422,12 +1435,132 @@ function setThreadLoading(thread) {
 // transcript, paging cursors, busy turn and reading position instead of reading the server again.
 // Only an explicit refresh (an SSE reconnect, a retried failed load) starts a new read.
 let loadedThread = null;
+const MAX_RECENT_THREADS = 6;
+const MAX_RECENT_THREAD_CHARS = 16 * 1024 * 1024;
+const recentThreadCache = new Map();
+let recentThreadChars = 0;
+let threadExtrasTimer = null;
+function cancelThreadExtras() {
+  if (threadExtrasTimer !== null) { clearTimeout(threadExtrasTimer); threadExtrasTimer = null; }
+}
+function scheduleThreadExtras(threadId, generation) {
+  cancelThreadExtras();
+  threadExtrasTimer = setTimeout(() => {
+    threadExtrasTimer = null;
+    if (generation !== state.openGeneration || state.thread?.id !== threadId) return;
+    renderContext();
+    void loadSavedContext(threadId, generation);
+    syncDshLiveContext();
+  }, 80);
+}
+function threadCacheKey(thread) {
+  if (!thread?.id || !state.serverInstance) return null;
+  return JSON.stringify([state.serverInstance, state.runtimeTarget, threadEngine(thread), thread.id]);
+}
+function clearRecentThreads() {
+  recentThreadCache.clear();
+  recentThreadChars = 0;
+}
+function evictRecentThread(id) {
+  if (!id) return;
+  for (const [key, entry] of recentThreadCache) {
+    if (entry.thread.id !== id) continue;
+    recentThreadChars -= entry.textChars;
+    recentThreadCache.delete(key);
+  }
+  if (!recentThreadCache.size) recentThreadChars = 0;
+}
+function saveRecentThread() {
+  if (!state.thread || !loadedThreadMatches(state.thread) || state.thread.removed) return;
+  if (state.store.textChars > MAX_RECENT_THREAD_CHARS) return;
+  const key = threadCacheKey(state.thread);
+  if (!key) return;
+  const existing = recentThreadCache.get(key);
+  if (existing) { recentThreadChars -= existing.textChars; recentThreadCache.delete(key); }
+  const entry = {
+    thread: { ...state.thread },
+    items: new Map(state.store.items),
+    images: new Map([...state.store.images].map(([itemId, slots]) => [itemId, new Map(slots)])),
+    imageChars: state.store.imageChars,
+    textSizes: new Map(state.store.textSizes),
+    textChars: state.store.textChars,
+    turns: new Map([...state.ledger.turns].map(([turnId, meta]) => [turnId, { ...meta }])),
+    pager: state.pager,
+    nextTurns: state.nextTurns,
+    nextItems: state.nextItems,
+    historyFallback: state.historyFallback,
+    scrollSnapshot: conversationScroll.capture(),
+    reasoning: threadReasoning?.threadId === state.thread.id ? { ...threadReasoning } : null,
+  };
+  recentThreadCache.set(key, entry);
+  recentThreadChars += entry.textChars;
+  while (recentThreadCache.size > MAX_RECENT_THREADS || recentThreadChars > MAX_RECENT_THREAD_CHARS) {
+    const [oldestKey, oldest] = recentThreadCache.entries().next().value;
+    recentThreadCache.delete(oldestKey);
+    recentThreadChars -= oldest.textChars;
+    if (!recentThreadCache.size) recentThreadChars = 0;
+  }
+}
+function peekRecentThread(thread) {
+  const key = threadCacheKey(thread);
+  if (!key) return null;
+  const entry = recentThreadCache.get(key);
+  return entry ? { key, entry } : null;
+}
+function consumeRecentThread(key) {
+  const entry = recentThreadCache.get(key);
+  if (!entry) return null;
+  recentThreadCache.delete(key);
+  recentThreadChars -= entry.textChars;
+  if (!recentThreadCache.size) recentThreadChars = 0;
+  return entry;
+}
+function makeHistoryPager(id, generation) {
+  return new HistoryPager((method, params) => {
+    if (generation !== state.openGeneration || (state.thread && id !== state.thread.id)) throw new Error('对话已切换');
+    return api('/api/rpc', { method, params, historyImages: 'deferred' });
+  }, id, historyCaps);
+}
 function loadedThreadMatches(thread) {
   return !!loadedThread && loadedThread.id === thread.id && state.thread?.id === thread.id && state.pager?.threadId === thread.id
     && !state.loadingThread && loadedThread.generation === state.openGeneration
     // The process identity and the engine that owns the transcript must still be the ones it was read from.
     && !!state.serverInstance && state.serverInstance === loadedThread.serverInstance
     && threadEngine(state.thread) === loadedThread.engine && threadEngine(thread) === loadedThread.engine;
+}
+async function finishCachedThreadRevalidation(id, generation, result, reasoningPromise, turnsPromise, itemsPromise, before, initialReasoningEvents) {
+  const current = () => generation === state.openGeneration && state.thread?.id === id;
+  try {
+    const [reasoning, turnsResult, pageResult] = await Promise.all([reasoningPromise, turnsPromise, itemsPromise]);
+    if (!current()) return;
+    if ((threadReasoning?.events ?? 0) === initialReasoningEvents) {
+      restoreThreadReasoning({ model: state.thread.model, modelProvider: result?.modelProvider ?? state.thread.modelProvider, reasoningEffort: result?.reasoningEffort ?? state.thread.reasoningEffort, sessionReasoning: reasoning, serviceTier: Object.hasOwn(result || {}, 'serviceTier') ? result.serviceTier : state.thread.serviceTier });
+    }
+    let changed = false;
+    let running = null;
+    if (turnsResult && !turnsResult._error) {
+      running = applyTurnsResult(id, turnsResult, false, { keepCursor: !!state.pager?.started });
+    }
+    if (pageResult && !pageResult._error) {
+      for (const turn of pageResult.turns) state.ledger.merge(turn);
+      if (pageResult.activeTurnId && !state.activeTurns.has(id) && !state.terminalTurns.has(pageResult.activeTurnId)) state.activeTurns.set(id, pageResult.activeTurnId);
+      for (const item of pageResult.items.slice(-CONVERSATION_ITEMS)) dshTasks.ingest(id, item, { older: false, source: '已加载的 Codex 对话记录' });
+      const prevCount = state.store.items.size;
+      state.store.mergeHistory(pageResult.items, { before, refresh: true });
+      if (state.store.dirty.size > 0 || state.store.items.size !== prevCount) changed = true;
+    }
+    const activeId = state.activeTurns.get(id) || sessionFor(id)?.activeTurnId || running?.id;
+    const nextBusy = Boolean(activeId && !state.terminalTurns.has(activeId));
+    if (nextBusy !== state.busy || (nextBusy ? activeId : null) !== state.turnId) changed = true;
+    if (nextBusy) { state.activeTurns.set(id, activeId); state.busy = true; state.turnId = activeId; state.ledger.activate(activeId); watchExternalTurn(); }
+    else { state.busy = false; state.turnId = null; }
+    $('earlier').classList.toggle('hidden', !hasEarlierHistory());
+    if (fileApprovalPending()) renderRequests();
+    if (changed) renderMessages(false);
+    updateControls(); renderThreads(); offlineSnapshot?.ready(); historyAutoLoad.fill();
+  } catch {
+    // Cached transcript remains visible; explicit refresh or reconnect will reload if needed.
+  }
 }
 async function openThread(thread, { refresh = false, expectedEngine = null } = {}) {
   const wasOverlay = sidebarController.isOverlayOpen();
@@ -1440,15 +1573,98 @@ async function openThread(thread, { refresh = false, expectedEngine = null } = {
     sidebarController.closeForNavigation(); if(wasOverlay)$('conversation').focus({preventScroll:true});recordNavigation();
     return;
   }
-  loadedThread = null;
-  const generation = ++state.openGeneration; setThreadLoading(thread); updateControls();
   const previous = state.thread?.id || null;
+  if (previous !== thread.id) saveRecentThread();
+  loadedThread = null;
+  const generation = ++state.openGeneration; cancelThreadExtras(); setThreadLoading(thread); updateControls();
+  const sameThreadBefore = (previous === thread.id && state.pager) ? new Map(state.store.items) : null;
+  const cachedMatch = !refresh && !expectedEngine ? peekRecentThread(thread) : null;
   const changing={threadId:thread.id,events:[]};
   openingReasoning=changing;
   try {
     // History is read-only: never resume or subscribe just to look at a conversation.
-    const read=rpc('thread/read',{threadId:thread.id,includeTurns:false});
-    const [result,reasoning]=await Promise.all([read,api('/api/session/reasoning',{threadId:thread.id}).catch(error=>{if(generation===state.openGeneration)notice('未能读取对话模型设置：'+error.message,true);return null;}),read.then(result=>sessionControls.load(thread.id,threadEngine(result?.thread||thread))).catch(error=>{if(generation===state.openGeneration)notice('未能读取对话批准方式：'+error.message,true);})]);
+    // Launch metadata, reasoning, turns, and the first transcript page in one parallel wave.
+    const readPromise = rpc('thread/read', { threadId: thread.id, includeTurns: false });
+    const reasoningPromise = api('/api/session/reasoning', { threadId: thread.id }).catch(error => {
+      if (generation === state.openGeneration) notice('未能读取对话模型设置：' + error.message, true);
+      return null;
+    });
+    const turnsPromise = rpc('thread/turns/list', { threadId: thread.id, limit: 30, sortDirection: 'desc', itemsView: 'notLoaded' }).catch(error => ({ _error: error }));
+    const initialPager = makeHistoryPager(thread.id, generation);
+    const itemsPromise = initialPager.next({ max: 60, firstPaint: true }).catch(error => ({ _error: error }));
+    // Permission hydration runs concurrently without blocking transcript first paint.
+    void readPromise.then(res => {
+      if (generation !== state.openGeneration) return;
+      return sessionControls.load(thread.id, threadEngine(res?.thread || thread));
+    }).catch(error => {
+      if (generation === state.openGeneration) notice('未能读取对话批准方式：' + error.message, true);
+    }).finally(() => {
+      if (generation === state.openGeneration) updateControls();
+    });
+    if (cachedMatch) {
+      // Wait for lightweight thread/read metadata so read errors keep the previous thread intact,
+      // then restore the full cached transcript/scroll immediately without waiting for items/turns.
+      const result = await readPromise;
+      if (generation !== state.openGeneration) return;
+      const cached = consumeRecentThread(cachedMatch.key) || cachedMatch.entry;
+      const nextEngine = threadEngine(result.thread || cached.thread);
+      exchangeEngineDraft(currentEngine(), nextEngine, thread.id, false);
+      const restoredScope = fileEvidence.active?.scope;
+      state.thread = withSubmittedActivity(result.thread || cached.thread || thread);
+      bindFileEvidence(state.thread);
+      dshTasks.reset(state.thread.id);
+      state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null;
+      renderDshConnection();
+      dshLive.setContext({ threadId: null, connected: state.connected, visible: false, serverInstance: state.serverInstance });
+      renderDshTasks();
+      if (nextEngine === 'dsh' && !dshCatalog.loaded && !dshCatalog.loading) void loadDshModels();
+      syncModelSelectOptions();
+      if (cached.reasoning) { threadReasoning = { ...cached.reasoning }; renderThreadReasoning(); }
+      else threadReasoning = null;
+      openingReasoning = null;
+      for (const change of changing.events) applyReasoningChange(change);
+      const initialReasoningEvents = threadReasoning?.events ?? 0;
+      const sameScope = restoredScope === fileEvidence.active?.scope;
+      resetThreadView({ preserveArtifacts: sameScope });
+      state.store.items = new Map(cached.items);
+      state.store.images = new Map([...cached.images].map(([itemId, slots]) => [itemId, new Map(slots)]));
+      state.store.imageChars = cached.imageChars;
+      state.store.textSizes = new Map(cached.textSizes);
+      state.store.textChars = cached.textChars;
+      state.store.dirty.clear();
+      state.ledger.turns = new Map([...cached.turns].map(([turnId, meta]) => [turnId, { ...meta }]));
+      state.pager = cached.pager;
+      if (state.pager) {
+        const id = state.thread.id;
+        state.pager.rpc = (method, params) => {
+          if (generation !== state.openGeneration || id !== state.thread?.id) throw new Error('对话已切换');
+          return api('/api/rpc', { method, params, historyImages: 'deferred' });
+        };
+      }
+      state.nextTurns = cached.nextTurns;
+      state.nextItems = cached.nextItems;
+      state.historyFallback = cached.historyFallback;
+      for (const item of state.store.values().slice(-CONVERSATION_ITEMS)) dshTasks.ingest(state.thread.id, item, { older: false, source: '已加载的 Codex 对话记录' });
+      const activeId = state.activeTurns.get(thread.id) || sessionFor(thread.id)?.activeTurnId || null;
+      if (activeId && !state.terminalTurns.has(activeId)) { state.activeTurns.set(thread.id, activeId); state.busy = true; state.turnId = activeId; state.ledger.activate(activeId); watchExternalTurn(); }
+      else { state.busy = false; state.turnId = null; }
+      setCwd(threadProjectPath(state.thread));
+      $('thread-title').textContent = threadDisplayTitle(state.thread) || '对话';
+      $('welcome').classList.add('hidden');
+      $('earlier').classList.toggle('hidden', !hasEarlierHistory());
+      renderRequests();
+      renderContext({ deferMetrics: true });
+      renderQueue();
+      const beforeRevalidate = new Map(state.store.items);
+      if (cached.scrollSnapshot?.following !== false) { scrollBottom(); renderMessages(true); }
+      else renderMessages(false, cached.scrollSnapshot);
+      activity(''); sidebarController.closeForNavigation(); if (wasOverlay) $('conversation').focus({ preventScroll: true }); recordNavigation();
+      loadedThread = { id: state.thread.id, serverInstance: state.serverInstance, engine: nextEngine, generation };
+      scheduleThreadExtras(state.thread.id, generation);
+      void finishCachedThreadRevalidation(state.thread.id, generation, result, reasoningPromise, turnsPromise, itemsPromise, beforeRevalidate, initialReasoningEvents);
+      return;
+    }
+    const [result, reasoning, turnsResult, pageResult] = await Promise.all([readPromise, reasoningPromise, turnsPromise, itemsPromise]);
     if (generation !== state.openGeneration) return;
     if(expectedEngine&&(result.thread?.id!==thread.id||threadEngine(result.thread)!==expectedEngine||result.thread?.archived)){
       throw Object.assign(new Error('上次的对话已不可用。'),{code:'ENGINE_HISTORY_GONE'});
@@ -1457,30 +1673,44 @@ async function openThread(thread, { refresh = false, expectedEngine = null } = {
     exchangeEngineDraft(currentEngine(),nextEngine,thread.id,!!expectedEngine);
     if(expectedEngine){state.engineChoice=nextEngine;try{saveEngineChoice(engineStorage(),nextEngine);}catch{}}
     const restoredScope=fileEvidence.active?.scope;
-    state.thread = withSubmittedActivity(result.thread || thread); bindFileEvidence(state.thread); dshTasks.reset(state.thread.id); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); syncDshLiveContext(); renderDshTasks(); if(nextEngine==='dsh'&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels(); syncModelSelectOptions(); restoreThreadReasoning({ model: state.thread.model, modelProvider: result.modelProvider ?? state.thread.modelProvider, reasoningEffort: result.reasoningEffort ?? state.thread.reasoningEffort, sessionReasoning:reasoning, serviceTier: Object.hasOwn(result,'serviceTier') ? result.serviceTier : state.thread.serviceTier });
+    state.thread = withSubmittedActivity(result.thread || thread); bindFileEvidence(state.thread); dshTasks.reset(state.thread.id); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); dshLive.setContext({ threadId: null, connected: state.connected, visible: false, serverInstance: state.serverInstance }); renderDshTasks(); if(nextEngine==='dsh'&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels(); syncModelSelectOptions(); restoreThreadReasoning({ model: state.thread.model, modelProvider: result.modelProvider ?? state.thread.modelProvider, reasoningEffort: result.reasoningEffort ?? state.thread.reasoningEffort, sessionReasoning:reasoning, serviceTier: Object.hasOwn(result,'serviceTier') ? result.serviceTier : state.thread.serviceTier });
     openingReasoning=null;
     for(const change of changing.events)applyReasoningChange(change);
-    if (previous !== state.thread.id || restoredScope!==fileEvidence.active?.scope) {
-      resetThreadView();
+    const freshSwitch = previous !== state.thread.id || restoredScope !== fileEvidence.active?.scope;
+    if (freshSwitch) {
+      resetThreadView({ preserveArtifacts: !!previous && restoredScope === fileEvidence.active?.scope });
       // Start the new transcript in follow mode before its first content arrives.
       // Input during loading can then take ownership without a late jump to the end.
       scrollBottom();
     }
     state.busy = false; state.turnId = null; renderRequests();
-    void loadSavedContext(state.thread.id,generation);
-    setCwd(threadProjectPath(state.thread)); $('thread-title').textContent = threadDisplayTitle(state.thread) || '对话'; $('welcome').classList.add('hidden'); renderThreads(); renderContext(); renderQueue();
-    const [running]=await Promise.all([loadTurns(false,generation).catch(e=>{
-      if(generation===state.openGeneration&&!/method|not found|unsupported|unknown|32601/i.test(e.message))notice('无法读取任务状态：'+e.message,true);
-      return null;
-    }),loadItems(false,generation)]);
-    if (generation !== state.openGeneration) return;
+    setCwd(threadProjectPath(state.thread)); $('thread-title').textContent = threadDisplayTitle(state.thread) || '对话'; $('welcome').classList.add('hidden'); renderThreads(); renderContext({ deferMetrics: true }); renderQueue();
+    let running = null;
+    if (turnsResult?._error) {
+      if (generation === state.openGeneration && !/method|not found|unsupported|unknown|32601/i.test(turnsResult._error.message)) notice('无法读取任务状态：' + turnsResult._error.message, true);
+    } else if (turnsResult) {
+      running = applyTurnsResult(state.thread.id, turnsResult, false);
+    }
+    if (pageResult?._error) throw pageResult._error;
+    state.pager = initialPager;
+    const items = pageResult.items;
+    if (fileEvidence.active?.id === state.thread.id) fileEvidence.historyPage(initialPager, items, !initialPager.hasMore);
+    initialPager.openingTurn = items.at(-1)?._turnId;
+    if (!pageResult.hasMore || items[0]?._turnId !== initialPager.openingTurn || (pageResult.mode === 'turns' && !initialPager.buffer.length)) initialPager.openingTurn = null;
+    for (const turn of pageResult.turns) state.ledger.merge(turn);
+    if (pageResult.activeTurnId && !state.activeTurns.has(state.thread.id) && !state.terminalTurns.has(pageResult.activeTurnId)) state.activeTurns.set(state.thread.id, pageResult.activeTurnId);
+    state.historyFallback = pageResult.mode !== 'items';
+    for (const item of items.slice(-CONVERSATION_ITEMS)) dshTasks.ingest(state.thread.id, item, { older: false, source: '已加载的 Codex 对话记录' });
+    state.store.mergeHistory(items, { before: freshSwitch ? null : sameThreadBefore, refresh: !freshSwitch && !!sameThreadBefore });
+    state.nextItems = initialPager.hasMore ? initialPager.mode : null;
     $('earlier').classList.toggle('hidden',!hasEarlierHistory());
     if (fileApprovalPending()) renderRequests();
     const activeId = state.activeTurns.get(thread.id) || sessionFor(thread.id)?.activeTurnId || running?.id;
-    if (activeId && !state.terminalTurns.has(activeId)) { state.activeTurns.set(thread.id,activeId);state.busy = true; state.turnId = activeId; state.ledger.activate(activeId); renderMessages(false); watchExternalTurn(); }
-    else renderMessages(false);
+    if (activeId && !state.terminalTurns.has(activeId)) { state.activeTurns.set(thread.id,activeId);state.busy = true; state.turnId = activeId; state.ledger.activate(activeId); renderMessages(freshSwitch); watchExternalTurn(); }
+    else renderMessages(freshSwitch);
     activity(''); sidebarController.closeForNavigation(); if(wasOverlay)$('conversation').focus({preventScroll:true});recordNavigation();
-    loadedThread = { id: state.thread.id, serverInstance: state.serverInstance, engine: threadEngine(state.thread), generation };
+    loadedThread = { id: state.thread.id, serverInstance: state.serverInstance, engine: nextEngine, generation };
+    scheduleThreadExtras(state.thread.id, generation);
   } catch (error) {
     if (generation === state.openGeneration) throw error;
   } finally {
@@ -1603,6 +1833,24 @@ async function checkLiveTurn(id,turnId){
 }
 /** Turn metadata (status, duration) without items. Returns the in-progress turn, if any. */
 const turnPageCursors = new Set();
+function applyTurnsResult(id, result, earlier, { keepCursor = false } = {}) {
+  if (!keepCursor) {
+    if (!earlier) turnPageCursors.clear();
+    if (result.nextCursor && turnPageCursors.has(result.nextCursor)) throw new Error('回合分页游标未前进，请重试。');
+    if (result.nextCursor) turnPageCursors.add(result.nextCursor);
+  }
+  const rows = Array.isArray(result.data) ? result.data : [];
+  if (!earlier && rows[0]) rememberOutcome(id, rows[0]);
+  for (const turn of rows) {
+    state.ledger.merge(turn);
+    if (['completed', 'failed', 'interrupted'].includes(turn.status) && (state.activeTurns.get(id) === turn.id || state.turnId === turn.id)) {
+      pauseQueueForOutcome(id, turn.status); clearRunningTurn(id, turn.id);
+    }
+  }
+  if (!keepCursor) state.nextTurns = result.nextCursor || null;
+  if (!earlier && !result.nextCursor && Array.isArray(result.data) && fileEvidence.active?.id === id) fileEvidence.knownTurns(new Set(rows.map(t => t.id)));
+  return !earlier && rows[0]?.status === 'inProgress' ? rows[0] : null;
+}
 async function loadTurns(earlier, generation, pager = null) {
   const id = state.thread?.id; if (!id) return null;
   const params = { threadId: id, limit: 30, sortDirection: 'desc', itemsView: 'notLoaded' };
@@ -1610,22 +1858,9 @@ async function loadTurns(earlier, generation, pager = null) {
   const result = await rpc('thread/turns/list', params);
   if (generation !== state.openGeneration || id !== state.thread?.id) return null;
   if (pager && pager!==state.pager) return null;
-  if (!earlier) turnPageCursors.clear();
-  if (result.nextCursor && turnPageCursors.has(result.nextCursor)) throw new Error('回合分页游标未前进，请重试。');
-  if (result.nextCursor) turnPageCursors.add(result.nextCursor);
-  const rows = Array.isArray(result.data) ? result.data : [];
-  if(!earlier&&rows[0])rememberOutcome(id,rows[0]);
-  for (const turn of rows) {
-    state.ledger.merge(turn);
-    if(['completed','failed','interrupted'].includes(turn.status)&&(state.activeTurns.get(id)===turn.id||state.turnId===turn.id)){
-      pauseQueueForOutcome(id,turn.status);clearRunningTurn(id,turn.id);
-    }
-  }
-  state.nextTurns = result.nextCursor || null;
-  if(!earlier&&!result.nextCursor&&Array.isArray(result.data)&&fileEvidence.active?.id===id)fileEvidence.knownTurns(new Set(rows.map(t=>t.id)));
-  return !earlier&&rows[0]?.status==='inProgress'?rows[0]:null;
+  return applyTurnsResult(id, result, earlier);
 }
-async function loadItems(earlier = false, generation = state.openGeneration, current = ()=>true) {
+async function loadItems(earlier = false, generation = state.openGeneration, current = ()=>true, { background = false } = {}) {
   const id = state.thread?.id; if (!id) return;
   // Read-only paging: thread/items/list, else thread/turns/list(itemsView:'full') + cursor, else one
   // explicit thread/read. A fresh (non-earlier) load restarts from the newest page.
@@ -1641,12 +1876,11 @@ async function loadItems(earlier = false, generation = state.openGeneration, cur
   }
   const refresh = !earlier && !!state.pager;
   const before = refresh ? new Map(state.store.items) : null;
-  const pager = earlier ? state.pager : new HistoryPager((method,params)=>{
-    if (generation!==state.openGeneration || id!==state.thread?.id) throw new Error('对话已切换');
-    return api('/api/rpc', {method, params, historyImages: 'deferred'});
-  },id,historyCaps);
+  const pager = earlier ? state.pager : makeHistoryPager(id, generation);
   const smallPage = (!earlier && !refresh) || Boolean(pager.openingTurn);
-  const page = await pager.next({ max: smallPage ? 60 : CONVERSATION_ITEMS, firstPaint: smallPage });
+  const page = earlier && background && !pager.openingTurn
+    ? await pager.next({ max: 120, maxFetches: 1 })
+    : await pager.next({ max: smallPage ? 60 : CONVERSATION_ITEMS, firstPaint: smallPage });
   if (!current() || generation !== state.openGeneration || id !== state.thread?.id) return;
   if (!earlier) state.pager = pager; else if (state.pager !== pager) return;
   const items = page.items;
@@ -1677,13 +1911,16 @@ function renderMessages(follow = true, scrollSnapshot = null) {
   const delegatedChanges=bound?fileEvidence.delegates(liveDelegates):liveDelegates;
   const turns = buildTurns(items, state.ledger, { activeTurnId: state.busy ? state.turnId : null, cwd: state.thread?.cwd || state.cwd,delegatedChanges,filesForTurn:bound?fileEvidence.filesForTurn.bind(fileEvidence):undefined });
   if(state.thread?.id)questionNotifications?.hydrateQuiet(turns,state.thread.id);
-  conversation.render(turns,{follow,scrollSnapshot,restoreScroll:false});
-  selectionActions.refreshHistory(items);
-  composer.renderOptimistic();
-  liveChanges.update(bound?fileEvidence.pill(turns,pillChanges(turns)):pillChanges([]),state.thread?.id||null);scrollToBottom.update();
-  state.store.dirty.clear(); $('welcome').classList.toggle('hidden', !!state.thread || items.length > 0 || Boolean($('optimistic-messages') && !$('optimistic-messages').hidden));
-  if (!$('details').classList.contains('hidden')) renderDshTasks();
-  conversationScroll.restore(scrollSnapshot,{follow});
+  const applyDom = () => {
+    conversation.render(turns,{follow,scrollSnapshot,restoreScroll:false});
+    selectionActions.refreshHistory(items);
+    composer.renderOptimistic();
+    liveChanges.update(bound?fileEvidence.pill(turns,pillChanges(turns)):pillChanges([]),state.thread?.id||null);scrollToBottom.update();
+    state.store.dirty.clear(); $('welcome').classList.toggle('hidden', !!state.thread || items.length > 0 || Boolean($('optimistic-messages') && !$('optimistic-messages').hidden));
+    if (!$('details').classList.contains('hidden')) renderDshTasks();
+    conversationScroll.restore(scrollSnapshot,{follow});
+  };
+  if (conversationScroll.batch) conversationScroll.batch(applyDom); else applyDom();
   if (state.thread?.id) {
     renderedThreadReads = {threadId: state.thread.id, turnIds: state.lan?turns.filter(turn => !turn.local && turn.status === 'completed').map(turn => turn.id):[]};
     scheduleThreadRead();
@@ -1930,12 +2167,13 @@ const answerAsync=createAsyncAnswerSender({state,sessionFor,performMutation,
 
 // ---------- Context meter ----------
 let pendingContextRead=null;
-function renderContext() {
+function renderContext({ deferMetrics = false } = {}) {
   const id=state.thread?.id||null;
   selectionActions.setThread(currentRoute==='chat'?id:null);selectionSideChat.setThread(currentRoute==='chat'?id:null);
   contextDetails.update(id,state.contexts.get(id)||null,pendingContextRead?.id===id);
-  sessionSpeed.select(engineAvailable(currentEngine())?id:null);
-  sessionUsage.update(engineAvailable(currentEngine())&&currentRoute==='chat'?id:null,state.contexts.get(id)?.total);
+  // Start sessionUsage before sessionSpeed so server-side contextReads coalesces onto one includeCost rollout parse.
+  sessionUsage.update(engineAvailable(currentEngine())&&currentRoute==='chat'?id:null,state.contexts.get(id)?.total,{deferFetch:deferMetrics});
+  sessionSpeed.select(engineAvailable(currentEngine())?id:null,{deferFetch:deferMetrics});
 }
 function cacheContext(snapshot,source) {
   if(snapshot.turnId)conversation.refreshTurnUsage(snapshot.threadId,snapshot.turnId);
@@ -1944,7 +2182,7 @@ function cacheContext(snapshot,source) {
   if(state.contexts.size>512)state.contexts.delete(state.contexts.keys().next().value);
 }
 function resetContext() {
-  pendingContextRead=null;state.contexts.clear();contextDetails.close();renderContext();
+  cancelThreadExtras();pendingContextRead=null;state.contexts.clear();contextDetails.close();renderContext();
 }
 async function loadSavedContext(id,generation,rebind=false) {
   const request={id},previous=state.contexts.get(id);
@@ -2520,6 +2758,7 @@ function onEvent(message) {
   if(message.method==='thread/status/changed'){
     const {threadId,status}=message.params||{};
     if(typeof threadId!=='string')return;
+    if(threadId!==state.thread?.id)evictRecentThread(threadId);
     for(const thread of [...state.threads,state.thread,unindexedThreads.get(threadId)])if(thread?.id===threadId)thread.status=status;
     if(['idle','systemError'].includes(status?.type)){
       const turnId=state.activeTurns.get(threadId);
@@ -2565,6 +2804,7 @@ function onEvent(message) {
   if(message.method!=='turn/completed')threadCompletion.observe(message);
   if (message.method === 'serverRequest/resolved') { if (validRequestId(p.requestId)) { state.requests.delete(requestKey(p.requestId)); renderRequests(); } return; }
   if (message.method === 'thread/closed' && typeof p.threadId === 'string' && p.threadId) {
+    if (p.threadId !== state.thread?.id) evictRecentThread(p.threadId);
     clearRunningTurn(p.threadId,state.activeTurns.get(p.threadId));
     dropRequests(request => requestThread(request) === p.threadId);
     renderThreads();updateControls();
@@ -2587,11 +2827,12 @@ function onEvent(message) {
   }
   if (message.method === 'turn/started') {
     if(!p.threadId||!p.turn?.id||state.terminalTurns.has(p.turn.id))return;
+    if(p.threadId!==state.thread?.id)evictRecentThread(p.threadId);
     turnIssues.delete(p.threadId);lastProgress.set(p.threadId,Date.now());renderTurnIssue();
     state.activeTurns.set(p.threadId, p.turn?.id);
     renderThreads();watchExternalTurn();
   }
-  if (message.method === 'turn/completed') { const completedId=p.turn?.id||p.turnId;if(!completedId)return;rememberOutcome(p.threadId,p.turn);dropRequests(request => p.threadId && requestThread(request) === p.threadId && (request.params?.turnId ? request.params.turnId === completedId : request.method !== 'mcpServer/elicitation/request'));clearRunningTurn(p.threadId,completedId);state.interruptingTurns.delete(completedId);state.terminalTurns.add(completedId);if(state.terminalTurns.size>1000)state.terminalTurns.delete(state.terminalTurns.values().next().value);
+  if (message.method === 'turn/completed') { const completedId=p.turn?.id||p.turnId;if(!completedId)return;if(p.threadId&&p.threadId!==state.thread?.id)evictRecentThread(p.threadId);rememberOutcome(p.threadId,p.turn);dropRequests(request => p.threadId && requestThread(request) === p.threadId && (request.params?.turnId ? request.params.turnId === completedId : request.method !== 'mcpServer/elicitation/request'));clearRunningTurn(p.threadId,completedId);state.interruptingTurns.delete(completedId);state.terminalTurns.add(completedId);if(state.terminalTurns.size>1000)state.terminalTurns.delete(state.terminalTurns.values().next().value);
     const checkSteerHistory=composer.finishSteers(p.threadId,completedId);
     // The queue only advances after a normal completion; anything else waits for the user.
     pauseQueueForOutcome(p.threadId,p.turn?.status);
@@ -2646,25 +2887,26 @@ function applyThreadSessions(params) {
 }
 async function syncStatus() {
   const updateRevision=desktopAbout.revision,nodeRevision=nodeRuntimePanel.revision;
-  const status = await api('/api/status'); applyAccessMode(state.lan || status.access === 'lan'); state.activeApiId=state.lan?null:status.activeApiId??null; if(state.connected)accountQuota.start(state.serverInstance,state.activeApiId); state.cliVersion = typeof status.version==='string'&&status.version ? boundedText(status.version,300) : null; state.desktop = status.desktop === true; state.canSyncNativeTheme = status.canSyncNativeTheme ?? state.desktop; state.canImportSkill = status.canImportSkill === true; const previousRuntime=state.runtimeTarget;state.runtimeTarget=status.runtimeTarget==='wsl'?'wsl':'native';if(previousRuntime&&previousRuntime!==state.runtimeTarget)clearFileEvidence();applyRuntimeTarget(); if($('version-info'))$('version-info').textContent=state.cliVersion||'未知'; document.body.classList.toggle('native-desktop',state.desktop); $('runtime-close-info').textContent='停止服务会中断正在运行的本应用任务。'; $('reopen-info').textContent=state.desktop?'重新打开窗口可查看对话历史。':status.reopenAvailable===true?'可通过启动器重新打开本地界面。':status.reopenAvailable===false?'关闭后可能需要重新运行启动器。':''; if(!state.desktop&&status.reopenError)$('reopen-info').textContent+=' '+boundedText(status.reopenError,800); if(state.serverInstance !== (status.serverInstance || null)){clearFileEvidence();resetContext();sessionControls.reset();deactivatePendingReconciler();historyCaps.unsupported.clear();pluginPanel.reset();configPanel.reset();resetUsage();resetRuntimePanel();dshLive.reset();if(state.serverInstance)remoteReset({statusMessage:'本地服务已切换。',pairMessage:'服务已切换，旧配对码已隐藏。',devicesMessage:'刷新后可查看当前服务的设备。'});}state.serverInstance = status.serverInstance || null; state.dshMain = { available: status.dshMain?.available === true, reason: typeof status.dshMain?.reason === 'string' ? status.dshMain.reason : '' }; state.demo = !!status.demo; setConnected(status.connected, status.demo ? '演示模式 · 不调用模型' : undefined); if(state.desktop){await loadDesktopState();preferencesView.syncHostTheme();} preferencesView.offerFirstTheme(); $('mode-info').textContent = status.demo ? '演示模式，不消耗额度' : '本地 Codex app-server';
+  const status = await api('/api/status'); applyAccessMode(state.lan || status.access === 'lan'); state.activeApiId=state.lan?null:status.activeApiId??null; if(state.connected)accountQuota.start(state.serverInstance,state.activeApiId); state.cliVersion = typeof status.version==='string'&&status.version ? boundedText(status.version,300) : null; state.desktop = status.desktop === true; state.canSyncNativeTheme = status.canSyncNativeTheme ?? state.desktop; state.canImportSkill = status.canImportSkill === true; const previousRuntime=state.runtimeTarget;state.runtimeTarget=status.runtimeTarget==='wsl'?'wsl':'native';if(previousRuntime&&previousRuntime!==state.runtimeTarget)clearFileEvidence();applyRuntimeTarget(); if($('version-info'))$('version-info').textContent=state.cliVersion||'未知'; document.body.classList.toggle('native-desktop',state.desktop); $('runtime-close-info').textContent='停止服务会中断正在运行的本应用任务。'; $('reopen-info').textContent=state.desktop?'重新打开窗口可查看对话历史。':status.reopenAvailable===true?'可通过启动器重新打开本地界面。':status.reopenAvailable===false?'关闭后可能需要重新运行启动器。':''; if(!state.desktop&&status.reopenError)$('reopen-info').textContent+=' '+boundedText(status.reopenError,800); if(state.serverInstance !== (status.serverInstance || null)){clearFileEvidence();resetContext();sessionControls.reset();deactivatePendingReconciler();historyCaps.unsupported.clear();pluginPanel.reset();configPanel.reset();resetUsage();resetRuntimePanel();dshLive.reset();if(state.serverInstance)remoteReset({statusMessage:'本地服务已切换。',pairMessage:'服务已切换，旧配对码已隐藏。',devicesMessage:'刷新后可查看当前服务的设备。'});}state.serverInstance = status.serverInstance || null; state.dshMain = { available: status.dshMain?.available === true, reason: typeof status.dshMain?.reason === 'string' ? status.dshMain.reason : '' }; state.demo = !!status.demo; setConnected(status.connected, status.demo ? '演示模式 · 不调用模型' : undefined); if(state.desktop){const loaded=await loadDesktopState();if(!loaded)preferencesView.syncHostTheme();} preferencesView.offerFirstTheme(); $('mode-info').textContent = status.demo ? '演示模式，不消耗额度' : '本地 Codex app-server';
   // Replace with the server's current set; unchanged instances keep their card and draft.
   if(aboutView===mobileAbout)mobileAbout.setHostVersion(status.appVersion);
   if(aboutView===desktopAbout&&nodeRuntimePanel.revision===nodeRevision&&!nodeRuntimePanel.checking)updateNodeRuntime(status.nodeUpdate);
   if(status.appUpdate&&aboutView===desktopAbout&&desktopAbout.revision===updateRevision)applyAutomaticUpdate(status.appUpdate);
   $('open-browser').hidden=!window.codeCangBrowser||!state.desktop||state.lan;
   applyThreadSessions(status.threadSessions); const pending = new Map(); for (const request of status.pendingRequests || []) if (validRequestId(request?.id)&&!browserPreview.handle(request)) { const key = requestKey(request.id), known = state.requests.get(key); pending.set(key, known && known.bridgeRequestToken === request.bridgeRequestToken ? known : request); } state.requests = pending; renderRequests();
-  if (status.demo) notice('当前是演示模式：仅测试界面和协议，不会调用真实模型。'); engineOnboarding.start(); if(state.dshMain.available&&!state.lan&&!state.demo&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels(); return status;
+  if (status.demo) notice('当前是演示模式：仅测试界面和协议，不会调用真实模型。'); engineOnboarding.start(); if(currentEngine()==='dsh'&&state.dshMain.available&&!state.lan&&!state.demo&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels(); return status;
 }
-async function events() {
-  let delay = 1000; let reconnected = false;
+async function events({ onInitialStatus, onInitialError } = {}) {
+  let delay = 1000; let reconnected = false; let settledInitial = false;
   while (!state.shuttingDown) {
     let reader; const controller = new AbortController(); state.eventController = controller;
     try {
       const eventPath=taskNotifications?'/api/events?mobileTasks=1'+(taskNotifications.details?'&details=1':'')
-        :state.desktop&&desktopWebView?'/api/events?companion=1':'/api/events';
+        :(state.desktop||(!state.lan&&desktopWebView))&&desktopWebView?'/api/events?companion=1':'/api/events';
       const response = await fetch(eventPath, { signal: controller.signal, headers: { Authorization: `Bearer ${token}` } }); if (!response.ok) throw new Error(`事件连接失败 (${response.status})`);
       lastEventAt=Date.now();
-      reader = response.body.getReader(); eventsReconnecting = false; const decoder = new TextDecoder(); let buffer = ''; await syncStatus(); delay = 1000;
+      reader = response.body.getReader(); eventsReconnecting = false; const decoder = new TextDecoder(); let buffer = ''; const status = await syncStatus(); delay = 1000;
+      if (!settledInitial) { settledInitial = true; onInitialStatus?.(status); }
       offlineSnapshot?.ready();
       if (reconnected && state.thread) {
         try { await openThread(state.thread, { refresh: true }); }
@@ -2681,6 +2923,7 @@ async function events() {
         let split; while ((split = buffer.indexOf('\n\n')) >= 0) { const raw = buffer.slice(0, split); buffer = buffer.slice(split + 2); const data = raw.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n'); if (data) { try { onEvent(JSON.parse(data)); } catch (e) { notice('无法处理事件：' + e.message, true); } } }
       }
     } catch (error) {
+      if (!settledInitial) { settledInitial = true; onInitialError?.(error); }
       taskNavigationReady=false;
       threadReadReporter.disconnect();
       if (!state.shuttingDown) {
@@ -2780,7 +3023,7 @@ const historyAutoLoad = mountHistoryAutoLoad({
   container: historyContainer, button: $('earlier'), status: $('history-load-status'),
   getKey: () => state.thread?.id + ':' + state.openGeneration,
   canLoad: () => engineAvailable(threadEngine(state.thread)) && currentRoute==='chat' && !state.loadingThread && hasEarlierHistory(),
-  load: () => loadItems(true),
+  load: (background = false) => loadItems(true, state.openGeneration, () => true, { background }),
 });
 compactTimeline.addEventListener('change', historyAutoLoad.fill);
 $('shutdown').addEventListener('click', async () => { if (!await confirm(state.desktop ? '停止本窗口的 Codex app-server？Codex 任务可能中断，独立 DSH 任务可能继续。再次启动会重新连接官方历史，不会无缝恢复当前连接。' : '停止 GUI 本地服务？通过此 GUI 运行的任务可能会中断，独立 DSH 任务可能继续。')) return; state.shuttingDown = true; try { const result = await api('/api/shutdown', {}); if (result?.engineStopped !== true || result?.shutdownAccepted !== true) throw new Error('服务未确认引擎已停止，状态未知；请稍后检查连接状态。'); state.eventController?.abort(); setConnected(false, 'GUI 服务已停止'); activity(state.desktop ? '已停止服务。请关闭本窗口后重新启动应用；新连接会读取官方历史。' : '已停止服务。重新运行启动器即可打开。'); closeSettings(); } catch (e) { state.shuttingDown = false; notice(e.message, true); } });
@@ -2985,11 +3228,13 @@ async function renameThread(event) {
 function updateThreadName(id, name) {
   for(const thread of [...state.threads,...state.archivedThreads])if(thread.id===id)thread.name=name;
   for(const cached of threadSearchCache.values())for(const thread of cached.rows)if(thread.id===id)thread.name=name;
+  for(const entry of recentThreadCache.values())if(entry.thread.id===id)entry.thread.name=name;
   if(unindexedThreads.has(id))unindexedThreads.get(id).name=name;
   if(state.thread?.id===id){state.thread.name=name;$('thread-title').textContent=threadDisplayTitle(state.thread)||'对话';}
   renderThreads();
 }
 function removeListedThread(id, deleted) {
+  evictRecentThread(id);
   engineHistory.forget(id);
   fileEvidence.forget(id);
   if(deleted)reasoningWrites.delete(id);
@@ -3125,8 +3370,13 @@ async function init() {
   syncEngineChoice(); renderPendingMutations(); renderAttachments(); renderReasoning(); remoteControls(); updateControls();
   try {
     if(pairingError)throw pairingError;
-    const config = await api('/api/config'); await loadProjects({restore:true}); $('command-info').textContent = config.codexCommand || 'codex'; let status = await syncStatus();
-    events();
+    let resolveInitialStatus, rejectInitialStatus;
+    const initialStatus = new Promise((resolve, reject) => { resolveInitialStatus = resolve; rejectInitialStatus = reject; });
+    const configPromise = api('/api/config');
+    const projectsPromise = loadProjects({restore:true});
+    events({ onInitialStatus: resolveInitialStatus, onInitialError: rejectInitialStatus });
+    const [config, , status] = await Promise.all([configPromise, projectsPromise, initialStatus]);
+    $('command-info').textContent = config.codexCommand || 'codex';
     if (!state.lan && !state.demo) api('/api/dsh/connection/modelReminder', {}).then(result => { dshModelReminder.hidden = !result.needed; }).catch(error => notice(error.message,true));
     if(!status.connected){if(currentEngine()==='dsh')await loadThreads();else activity('正在等待 Codex 连接，连接成功后会自动加载模型与历史。');}
   } catch (e) { setConnected(false); notice(e.message, true); activity('未发送任何模型请求'); }

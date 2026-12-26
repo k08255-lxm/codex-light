@@ -206,7 +206,7 @@ export function mountRuntimePanel(container,{read,check,upgrade,configure,queryP
     if(!current())return false;
    }
    let value=await (mode==='check'?check:read)();
-   if(mode==='enter'&&current()&&!value?.upgrading){snapshot=normalizeStatus(value);renderRows();value=await check();}
+   if(mode==='enter'&&current()&&!value?.upgrading){snapshot=normalizeStatus(value);renderRows();value=await check({ifStale:true});}
    if(!current())return false;
    snapshot=normalizeStatus(value);renderRows();
    if(pending&&!queryError&&queryResult?.outcome!=='pending'&&!snapshot.upgrading&&snapshot.npm.available&&stableVersion(snapshot.npm.version)){

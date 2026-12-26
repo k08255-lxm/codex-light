@@ -54,6 +54,6 @@ export function mountComputerUse(card,{api,available}){
   const wasHidden=card.hidden;card.hidden=!available();
   if(!card.hidden&&(wasHidden||checkNow))void run();
  },hide(){
-  card.hidden=true;generation++;clearTimeout(timer);busy=false;last=null;toggle.hidden=retry.hidden=true;status.textContent='';
+  card.hidden=true;generation++;clearTimeout(timer);busy=false;
  }};
 }

@@ -17,7 +17,7 @@ function showCount(node,value,partial,unknown){
 export function mountSessionUsage(document,readCost,currency=createCostCurrency()){
   const get=id=>document.getElementById(id);
   const button=get('session-usage'),panel=get('session-usage-details');
-  let threadId=null,total=null,cost=null,request=0,pending=false,queued=null,error='';
+  let threadId=null,total=null,cost=null,request=0,pending=false,queued=null,error='',fetched=false;
   const popover=mountStatPopover(button,panel,{onOpen:()=>{currency.ensure();refresh();}});
   currency.watch(()=>{draw();popover.position();});
 
@@ -82,10 +82,10 @@ export function mountSessionUsage(document,readCost,currency=createCostCurrency(
   }
   return {close:popover.close,get open(){return popover.open;},refresh,
     refreshFor(id){if(threadId && id===threadId)void refresh(false);},
-    update(id,next){
+    update(id,next,{deferFetch=false}={}){
     const selected=id!==threadId;
-    if(selected){request++;pending=false;queued=null;popover.close();cost=null;error='';threadId=id;}
+    if(selected){request++;pending=false;queued=null;popover.close();cost=null;error='';threadId=id;fetched=false;}
     const changed=total?.totalTokens!==next?.totalTokens;total=next;button.classList.toggle('hidden',!id);draw();
-    if(id&&(selected||changed))void refresh(selected);
+    if(id&&!deferFetch&&(selected||changed||!fetched)){const needHistory=selected||!fetched;fetched=true;void refresh(needHistory);}
   }};
 }

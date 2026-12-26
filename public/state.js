@@ -462,9 +462,9 @@ export class HistoryPager {
       }
     }
   }
-  async next({ max = HISTORY_PAGE.items, firstPaint = false } = {}) {
+  async next({ max = HISTORY_PAGE.items, firstPaint = false, maxFetches = firstPaint ? 1 : HISTORY_PAGE.fetchesPerPage } = {}) {
     const turns = []; let activeTurnId = null; let fetches = 0; this.didRead = false;
-    while (this.buffer.length < max && (!this.started || this.cursor !== null) && fetches < (firstPaint ? 1 : HISTORY_PAGE.fetchesPerPage)) {
+    while (this.buffer.length < max && (!this.started || this.cursor !== null) && fetches < maxFetches) {
       const rows=await this.fetch(Math.min(HISTORY_PAGE.itemsPerRequest, max - this.buffer.length), firstPaint ? 1 : HISTORY_PAGE.turns);
       if(!this.started && rows.at(-1)?.status==='inProgress')activeTurnId=rows.at(-1).id;
       turns.push(...rows);fetches++;this.started=true;

@@ -5,7 +5,7 @@ export function mountHistoryAutoLoad({container, button, status, canLoad, load, 
   function fill() {
     if (fillTimer!==null || pending || failed || !canLoad() || !shouldFill()) return;
     // Let the newest page paint and give input a turn between history batches.
-    fillTimer=setTimeout(()=>{fillTimer=null;if(shouldFill())void request(false,true);},80);
+    fillTimer=setTimeout(()=>{fillTimer=null;if(shouldFill())void request(false,true);},200);
   }
   // Loading/error text is inside the scroller. Preserve the reading position when
   // it enters/leaves flow, including at scrollTop=0 where native anchoring is off.
@@ -29,7 +29,7 @@ export function mountHistoryAutoLoad({container, button, status, canLoad, load, 
       if (!retrying) { button.textContent = label; status.textContent = ''; }
     });
     try {
-      await load();
+      await load(background);
       if (key !== getKey() || version !== epoch) return;
       feedback(() => { status.textContent = canLoad() ? '' : endLabel; button.textContent = label; });
     } catch (error) {

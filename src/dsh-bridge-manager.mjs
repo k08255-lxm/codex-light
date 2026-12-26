@@ -321,6 +321,15 @@ export function publishedBridgeHash(text, archiveName) {
   return matches[0][1].toLowerCase();
 }
 
+function readBaselineVersionQuick(baselineRoot) {
+  try {
+    const manifestPath = path.join(baselineRoot, 'manifest.json');
+    const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (raw?.component === 'codex-light-dsh-bridge' && typeof raw.version === 'string') return raw.version;
+  } catch {}
+  return null;
+}
+
 function readBaselineInfo(baselineRoot) {
   try {
     const manifestPath = path.join(baselineRoot, 'manifest.json');
@@ -442,7 +451,6 @@ export class DshBridgeManager {
   }
 
   resolve() {
-    const baseline = readBaselineInfo(this.baselineRoot);
     let fallbackReason = null;
     if (fs.existsSync(this.pointerFile)) {
       try {
@@ -459,6 +467,7 @@ export class DshBridgeManager {
         return {
           root: target,
           source: 'standalone',
+          format: manifest.format,
           version: manifest.version,
           dshRuntime: manifest.dshRuntime || null,
           contractVersion: manifest.bridgeContractVersion ?? 1,
@@ -466,17 +475,19 @@ export class DshBridgeManager {
           installedAt: typeof pointer.installedAt === 'string' ? pointer.installedAt : null,
           installOrigin: pointer.source || 'remote',
           baselineRoot: this.baselineRoot,
-          baselineVersion: baseline.version,
+          baselineVersion: readBaselineVersionQuick(this.baselineRoot),
           fallbackReason: null,
         };
       } catch (err) {
         fallbackReason = err?.message || '独立更新的 DSH 桥校验失败，已自动回退到内置基线。';
       }
     }
+    const baseline = readBaselineInfo(this.baselineRoot);
     setActiveBridgeRoot(this.baselineRoot);
     return {
       root: this.baselineRoot,
       source: 'bundled',
+      format: baseline.format,
       version: baseline.version,
       dshRuntime: baseline.dshRuntime,
       contractVersion: baseline.contractVersion ?? DSH_BRIDGE_CONTRACT_VERSION,

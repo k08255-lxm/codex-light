@@ -81,7 +81,7 @@ export function createPreferences({ document, window, state, $, el, api, notice,
     if(ok){firstRun=false;dialog.close();}
     else $('first-theme-status').textContent='无法保存主题，请重试。';
   });
-  async function loadDesktopState(){if(!state.desktop||desktopStateInstance===state.serverInstance)return;$('preference-native-reload').classList.remove('hidden');desktopStateInstance=state.serverInstance;desktopPreferencesLoading=true;firstRun=false;try{const result=await api('/api/desktop/preferences');preferences=validatePreferences(result.preferences);firstRun=result.firstRun===true;applyPreferences();$('preference-status').textContent='';}catch{preferences={...DEFAULT_PREFERENCES};applyPreferences();$('preference-status').textContent='无法读取本机偏好，暂用默认外观。';notice('无法读取本机偏好，请重新加载。',true);}finally{desktopPreferencesLoading=false;}}
+  async function loadDesktopState(){if(!state.desktop||desktopStateInstance===state.serverInstance)return false;$('preference-native-reload').classList.remove('hidden');desktopStateInstance=state.serverInstance;desktopPreferencesLoading=true;firstRun=false;try{const result=await api('/api/desktop/preferences');preferences=validatePreferences(result.preferences);firstRun=result.firstRun===true;applyPreferences();$('preference-status').textContent='';}catch{preferences={...DEFAULT_PREFERENCES};applyPreferences();$('preference-status').textContent='无法读取本机偏好，暂用默认外观。';notice('无法读取本机偏好，请重新加载。',true);}finally{desktopPreferencesLoading=false;}return true;}
   reloadButton.addEventListener('click',async()=>{
     if(preferenceSaving||desktopPreferencesLoading)return;
     desktopStateInstance=null;reloadButton.disabled=true;

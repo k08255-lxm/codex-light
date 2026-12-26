@@ -72,9 +72,9 @@ export function writeDshSecret(configDir, envName, value) {
   return next;
 }
 
-export function resolveDshApiKey(configDir, envName, env = process.env) {
+export function resolveDshApiKey(configDir, envName, env = process.env, savedSecrets = null) {
   if (!isValidEnvName(envName)) return { apiKey: '', source: null };
-  const saved = readDshSecrets(configDir);
+  const saved = savedSecrets ?? readDshSecrets(configDir);
   if (typeof saved[envName] === 'string' && saved[envName].trim()) {
     return { apiKey: saved[envName].trim(), source: 'saved' };
   }

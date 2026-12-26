@@ -362,8 +362,9 @@ export class DshSharedProviders {
     Object.assign(this,{sources,supportedApis,defaultProvider,desktopHome,configDir,readCatalog,fetcher,scope,standalone,builtinOnly,unknownSource,demo});
   }
   decorateProviders(providers) {
+    const saved = providers.some(row => row.apiKeyEnv) ? readDshSecrets(this.configDir) : null;
     return providers.map(row => {
-      const resolved = row.apiKeyEnv ? resolveDshApiKey(this.configDir, row.apiKeyEnv) : { apiKey: '', source: null };
+      const resolved = row.apiKeyEnv ? resolveDshApiKey(this.configDir, row.apiKeyEnv, process.env, saved) : { apiKey: '', source: null };
       return { ...row, hasApiKey: Boolean(resolved.apiKey), apiKeySource: resolved.source };
     });
   }

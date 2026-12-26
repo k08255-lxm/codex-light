@@ -67,6 +67,7 @@ export class ProjectStore {
     this.platform = platform;
     this.wsl = wslDistribution ? new WslFileScope(wslDistribution) : null;
     this.queue = Promise.resolve();
+    this._readCache = null;
   }
 
   validPath(value) {
@@ -100,26 +101,59 @@ export class ProjectStore {
     return value;
   }
 
-  async read() {
+  async _readCached() {
     await noLinks(this.file);
+    let fileInfo;
+    try {
+      fileInfo = await lstat(this.file, {bigint: true});
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        this._readCache = null;
+        return {version: 1, projects: [], selectedId: null, awaitingSelection: true};
+      }
+      this._readCache = null;
+      throw stateError();
+    }
+    if (fileInfo.isSymbolicLink() || !fileInfo.isFile() || fileInfo.size > BigInt(MAX_BYTES)) {
+      this._readCache = null;
+      throw stateError();
+    }
+    const sig = `${fileInfo.dev}:${fileInfo.ino}:${fileInfo.size}:${fileInfo.mtimeNs}:${fileInfo.ctimeNs}`;
+    if (this._readCache && this._readCache.sig === sig) return this._readCache.value;
     let handle;
     try {
       handle = await open(this.file, 'r');
-      const info = await handle.stat();
-      if (!info.isFile() || info.size > MAX_BYTES) throw stateError();
-      const bytes = Buffer.alloc(MAX_BYTES + 1);
+      const info = await handle.stat({bigint: true});
+      if (!info.isFile() || info.size > BigInt(MAX_BYTES)) throw stateError();
+      let capacity = Math.min(Math.max(Number(info.size) + 1, 1), MAX_BYTES + 1);
+      let bytes = Buffer.allocUnsafe(capacity);
       let count = 0;
-      while (count <= MAX_BYTES) {
-        const result = await handle.read(bytes, count, MAX_BYTES + 1 - count, null);
+      for (;;) {
+        if (count === bytes.length) {
+          if (count > MAX_BYTES) throw stateError();
+          capacity = Math.min(Math.max(capacity * 2, count + 4096), MAX_BYTES + 1);
+          const next = Buffer.allocUnsafe(capacity);
+          bytes.copy(next, 0, 0, count);
+          bytes = next;
+        }
+        const result = await handle.read(bytes, count, bytes.length - count, null);
         if (!result.bytesRead) break;
         count += result.bytesRead;
+        if (count > MAX_BYTES) throw stateError();
       }
-      if (count > MAX_BYTES) throw stateError();
-      return this.validate(JSON.parse(bytes.subarray(0, count).toString('utf8')));
+      const parsed = this.validate(JSON.parse(bytes.subarray(0, count).toString('utf8')));
+      const handleSig = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      this._readCache = {sig: handleSig, value: parsed};
+      return parsed;
     } catch (error) {
-      if (error.code === 'ENOENT') return {version: 1, projects: [], selectedId: null, awaitingSelection:true};
+      this._readCache = null;
+      if (error.code === 'ENOENT') return {version: 1, projects: [], selectedId: null, awaitingSelection: true};
       throw stateError();
     } finally { await handle?.close(); }
+  }
+
+  async read() {
+    return structuredClone(await this._readCached());
   }
 
   async directory(value) {
@@ -151,6 +185,7 @@ export class ProjectStore {
         handle = null;
         await noLinks(this.file);
         await rename(temporary, this.file);
+        this._readCache = null;
       } finally {
         await handle?.close();
         await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -163,9 +198,9 @@ export class ProjectStore {
 
   async list({initialCwd} = {}) {
     await this.queue;
-    return projectListSnapshot(await this.read(), initialCwd);
+    return projectListSnapshot(structuredClone(await this._readCached()), initialCwd);
   }
-  async submitted() { await this.queue; return (await this.read()).submissions || {}; }
+  async submitted() { await this.queue; return (await this._readCached()).submissions || {}; }
 
   add(value, recent = true, select = true) {
     return this.update(async snapshot => {

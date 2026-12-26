@@ -2,7 +2,7 @@ import {StorageMaintenance} from './storage-maintenance.mjs';
 const unavailable=()=>Object.assign(new Error('Native safe cleanup is unavailable; files were not changed'),{code:'STORAGE_SAFE_DELETE_UNAVAILABLE',status:409,outcome:'notExecuted'});
 export class NativeStorageMaintenance extends StorageMaintenance {
  constructor({native,reservation,...options}){super(options);this.native=native;this.reservation=reservation;this.nativePlans=new Map();this.installSourceAudit=relatives=>this.native?.available?this.native.execute('inspectInstallSources',{relatives}):Promise.reject(unavailable());}
- async scan(){const result=await super.scan();const install=result.categories.find(c=>c.category==='install');if(install)install.deleteFileCount=install.fileCount;return {...result,recoveries:[],mode:'delete',note:'清理会永久删除已确认文件，不创建归档。已有恢复资料保留。',cleanupAvailable:this.native?.available===true};}
+ async scan(){const result=await super.scan({includeRecoveries:false});const install=result.categories.find(c=>c.category==='install');if(install)install.deleteFileCount=install.fileCount;return {...result,recoveries:[],mode:'delete',note:'清理会永久删除已确认文件，不创建归档。已有恢复资料保留。',cleanupAvailable:this.native?.available===true};}
  async guarded(fn){
   if(!this.native?.available)throw unavailable();
   return this.reservation.run('storage',async()=>{await this.assertReady();this.running=true;try{return await this.imageLease(async()=>{if(this.busy())throw Object.assign(new Error('Storage is busy'),{code:'STORAGE_BUSY',status:409,outcome:'notExecuted'});return fn();});}finally{this.running=false;}});

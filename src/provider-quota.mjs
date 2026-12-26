@@ -26,7 +26,13 @@ export class ProviderQuota {
     this.pending = new Map();
     this.queue = Promise.resolve();
   }
-  invalidate() { this.cache.clear(); }
+  invalidate(targetId = undefined) {
+    if (targetId === undefined) { this.cache.clear(); return; }
+    const prefix = JSON.stringify([targetId, '']).slice(0, -3);
+    for (const key of this.cache.keys()) {
+      if (key.startsWith(prefix)) this.cache.delete(key);
+    }
+  }
 
   async read(id, {fresh=false}={}) {
     if (this.closed) throw fail('额度读取已关闭。');

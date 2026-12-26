@@ -5,12 +5,12 @@ import {cp,lstat,mkdtemp,readFile,readdir,realpath,rename,rm} from 'node:fs/prom
 import os from 'node:os';
 import path from 'node:path';
 import {compareVersions} from './update-manifest.mjs';
-import {discoverRuntimeCandidates,findNativeCodexInPackage,parseCodexVersion,probeCodexVersion} from './runtime-path.mjs';
+import {discoverRuntimeCandidates,discoverRuntimeCandidatesAsync,findNativeCodexInPackage,parseCodexVersion,probeCodexVersion,probeCodexVersionAsync} from './runtime-path.mjs';
 
 const REGISTRY_URL='https://registry.npmjs.org/@openai%2Fcodex/latest';
 const STABLE_VERSION=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const CHECK_TTL=20*60*1000;
-const STATUS_CACHE=10*1000;
+const STATUS_CACHE=60*1000;
 const CHECK_TIMEOUT=10*1000;
 const CHECK_MAX=256*1024;
 const STAGE_TIMEOUT=30*60*1000;
@@ -58,14 +58,14 @@ async function limitedText(response,max){
 }
 
 export class RuntimeManager {
- constructor({currentPath='',currentSource=null,platform=process.platform,arch=process.arch,env=process.env,home=os.homedir(),exists=existsSync,discoverDesktop,versionOf,probeVersion,spawnSyncFn,npmCliPath,packageRoot,node=process.execPath,spawnFn,spawn:spawnOption,fetchFn,fetch:fetchOption,fs:fsOptions,operations,rpc,occupancy,now=Date.now,statusCacheMs=STATUS_CACHE,checkTtlMs=CHECK_TTL,checkTimeoutMs=CHECK_TIMEOUT,maxCheckBytes=CHECK_MAX,stageTimeoutMs,upgradeTimeoutMs,maxStageBytes,maxUpgradeBytes}={}){
+ constructor({currentPath='',currentSource=null,platform=process.platform,arch=process.arch,env=process.env,home=os.homedir(),exists=existsSync,discoverDesktop,versionOf,probeVersion,spawnSyncFn,npmCliPath,packageRoot,node=process.execPath,spawnFn,spawn:spawnOption,fetchFn,fetch:fetchOption,fs:fsOptions,operations,rpc,occupancy,now=Date.now,statusCacheMs=STATUS_CACHE,checkTtlMs=CHECK_TTL,checkTimeoutMs=CHECK_TIMEOUT,maxCheckBytes=CHECK_MAX,stageTimeoutMs,upgradeTimeoutMs,maxStageBytes,maxUpgradeBytes,initialDiscovery=null}={}){
   Object.assign(this,{currentPath,currentSource,platform,arch,env,home,exists,discoverDesktop,versionOf,probeVersion,npmCliPath,packageRoot,node,spawnFn:spawnFn||spawnOption||spawn,fetchFn:fetchFn||fetchOption||globalThis.fetch,operations,rpc,now,statusCacheMs,checkTtlMs,checkTimeoutMs,maxCheckBytes,spawnSyncFn});
   this.stageTimeoutMs=stageTimeoutMs??upgradeTimeoutMs??STAGE_TIMEOUT;
   this.occupancy=occupancy;
   this.maxStageBytes=maxStageBytes??maxUpgradeBytes??STAGE_MAX;
   this.fs={...FILE_SYSTEM,...(fsOptions||{})};
   this.paths=platform==='win32'?path.win32:path.posix;
-  this.latest=null;this.upgrading=false;this.closed=false;this._cache=null;this._checking=null;this.activeTurns=new Map();
+  this.latest=null;this.upgrading=false;this.closed=false;this._cache=initialDiscovery&&!initialDiscovery.partial?{at:this.now(),value:{npm:initialDiscovery.npm,desktop:initialDiscovery.desktop,diagnostics:initialDiscovery.diagnostics||[]}}:null;this._discovering=null;this._checking=null;this.activeTurns=new Map();
   this.activeChild=null;this.activeTimer=null;this.forceTimer=null;this.cancelTimer=null;this.activeCancel=null;this.lastDiagnostics=[];this._currentProbe=null;
   this.upgradePromise=null;this.phase=null;this.cancelStage=false;this.swapStarted=false;this.stageRoot=null;this.origParent=null;this.ownPaths=new Set();this.upgradeDiagnostics=[];
   this._onEvent=message=>this._observe(message);
@@ -133,14 +133,26 @@ export class RuntimeManager {
  }
  async _discovery(force=false){
   if(!force&&this._cache&&this.now()-this._cache.at<this.statusCacheMs)return this._cache.value;
-  let value;
-  try{
-   value=discoverRuntimeCandidates({platform:this.platform,arch:this.arch,env:this.env,home:this.home,exists:this.exists,discoverDesktop:this.discoverDesktop,versionOf:this.versionOf||this.probeVersion,spawnSyncFn:this.spawnSyncFn,npmPackageRoot:this.packageRoot});
-  }catch(error){
-   value={npm:emptyCandidate(),desktop:emptyCandidate(),diagnostics:[error?.message||'运行引擎探测失败']};
+  if(!force&&this._discovering)return this._discovering;
+  const useAsync=!this.discoverDesktop&&!this.versionOf&&!this.probeVersion&&!this.spawnSyncFn;
+  const run=(async()=>{
+   let value;
+   try{
+    value=useAsync
+     ?await discoverRuntimeCandidatesAsync({platform:this.platform,arch:this.arch,env:this.env,home:this.home,exists:this.exists,npmPackageRoot:this.packageRoot})
+     :discoverRuntimeCandidates({platform:this.platform,arch:this.arch,env:this.env,home:this.home,exists:this.exists,discoverDesktop:this.discoverDesktop,versionOf:this.versionOf||this.probeVersion,spawnSyncFn:this.spawnSyncFn,npmPackageRoot:this.packageRoot});
+   }catch(error){
+    value={npm:emptyCandidate(),desktop:emptyCandidate(),diagnostics:[error?.message||'运行引擎探测失败']};
+   }
+   this._cache={at:this.now(),value};
+   return value;
+  })();
+  if(!force){
+   const tracked=run.finally(()=>{if(this._discovering===tracked)this._discovering=null;});
+   this._discovering=tracked;
+   return tracked;
   }
-  this._cache={at:this.now(),value};
-  return value;
+  return run;
  }
  _latestView(){
   if(!this.latest)return null;
@@ -169,7 +181,11 @@ export class RuntimeManager {
   else if(this._samePath(this.currentPath,desktop.path))currentVersion=desktop.version;
   else if(this.currentPath){
    if(this._currentProbe?.path===this.currentPath&&this.now()-this._currentProbe.at<this.statusCacheMs)currentVersion=this._currentProbe.version;
-   else{currentVersion=this._probe(this.currentPath);this._currentProbe={at:this.now(),path:this.currentPath,version:currentVersion};}
+   else{
+    const useAsync=!this.versionOf&&!this.probeVersion&&!this.spawnSyncFn;
+    currentVersion=useAsync?await probeCodexVersionAsync(this.currentPath):this._probe(this.currentPath);
+    this._currentProbe={at:this.now(),path:this.currentPath,version:currentVersion};
+   }
   }
   if(this.currentPath&&!currentVersion)diagnostics.push('无法读取当前运行引擎版本');
   const current={source:this.currentSource||(this._samePath(this.currentPath,npm.path)?'npm':this._samePath(this.currentPath,desktop.path)?'desktop':'configured'),path:this.currentPath||null,version:currentVersion};
@@ -198,8 +214,9 @@ export class RuntimeManager {
   if(diagnostics.length)result.diagnostics=diagnostics;
   return result;
  }
- async check(){
+ async check({ifStale=false}={}){
   if(this.closed)throw fail('运行引擎服务已关闭','RUNTIME_CLOSED');
+  if(ifStale&&this._latestFresh())return this.status();
   if(this._checking)return this._checking;
   const controller=new AbortController();
   this.checkController=controller;
@@ -245,7 +262,7 @@ export class RuntimeManager {
     if(!error?.outcome)error.outcome=this.swapStarted?'unknown':'notExecuted';
     throw error;
    }finally{
-    this.upgrading=false;this.phase='done';this.upgradePromise=null;this._cache=null;this._currentProbe=null;
+    this.upgrading=false;this.phase='done';this.upgradePromise=null;this._cache=null;this._discovering=null;this._currentProbe=null;
    }
   })();
   this.upgradePromise=run;

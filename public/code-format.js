@@ -22,6 +22,10 @@ const strings = String.raw`"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\x60(
 const number = String.raw`\b(?:0x[\da-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b`;
 const identifiers = String.raw`[A-Za-z_$][\w$-]*`;
 const logLevels = /\b(?<error>ERROR|FATAL|EXCEPTION|FAIL(?:ED|URE)?)\b|\b(?<warning>WARN(?:ING)?)\b|\b(?<success>PASS(?:ED)?|SUCCESS)\b/g;
+for (const profile of Object.values(profiles)) {
+  const comments = profile.comments ? `(?<comment>${profile.comments})|` : '';
+  profile.pattern = new RegExp(`${comments}(?<string>${strings})|(?<number>${number})|(?<word>${identifiers})`, 'g');
+}
 
 export function displayConsoleText(source) {
   return String(source ?? '').replace(/\u001b\][^\u0007\u001b\n]*(?:\u0007|\u001b\\)|\u001b\[[0-?]*[ -/]*[@-~]|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
@@ -31,12 +35,16 @@ export function syntaxParts(source, language) {
   if (!source || source.length > MAX_HIGHLIGHT_CHARS) return null;
   const profile = profiles[aliases.get(String(language || '').toLowerCase())];
   if (!profile && language !== 'log') return null;
-  const comments = profile?.comments ? `(?<comment>${profile.comments})|` : '';
-  const pattern = language === 'log' ? logLevels : new RegExp(`${comments}(?<string>${strings})|(?<number>${number})|(?<word>${identifiers})`, 'g');
+  const isLog = language === 'log';
+  const pattern = isLog ? logLevels : profile.pattern;
+  pattern.lastIndex = 0;
   const parts = [];
   let end = 0;
   for (const match of source.matchAll(pattern)) {
-    const kind = Object.keys(match.groups).find(key => match.groups[key] !== undefined);
+    const g = match.groups;
+    const kind = isLog
+      ? (g.error !== undefined ? 'error' : g.warning !== undefined ? 'warning' : 'success')
+      : (g.comment !== undefined ? 'comment' : g.string !== undefined ? 'string' : g.number !== undefined ? 'number' : 'word');
     if (kind === 'word' && !profile.keywords.has(match[0])) continue;
     if (parts.length > MAX_HIGHLIGHT_TOKENS) return null;
     if (match.index > end) parts.push({ text: source.slice(end, match.index) });

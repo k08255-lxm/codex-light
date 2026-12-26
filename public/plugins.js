@@ -90,7 +90,7 @@ export function mountPluginsPanel(container,{rpc,getContext=()=>({connected:fals
  const notice=make('div','plugins-notice');notice.hidden=true;notice.setAttribute('role','status');
  const list=make('div','plugins-list'),detail=make('section','settings-card plugins-detail');detail.hidden=true;detail.tabIndex=-1;detail.setAttribute('aria-label','插件详情');
  container.replaceChildren(header,toolbar,overview,notice,status,list,detail);
- let view='installed',active=false,disposed=false,generation=0,detailGeneration=0,rows=[],busy=false,page=0,actionPanel=null,loaded=false,detailTrigger=null,detailRow=null;
+ let view='installed',active=false,disposed=false,generation=0,detailGeneration=0,rows=[],busy=false,page=0,actionPanel=null,loaded=false,loadedKey=null,detailTrigger=null,detailRow=null;
  const uncertainActions=new Set(),pendingAuth=new Map(),statusRequests=new Set();
  const actionTypes=new Set(['install','uninstall','enable','disable']);
  const advertised=entry=>Array.isArray(entry?.actions)?entry.actions.filter(a=>actionTypes.has(a)):null;
@@ -168,15 +168,15 @@ export function mountPluginsPanel(container,{rpc,getContext=()=>({connected:fals
  }
  async function refreshList(){
   if(disposed||busy||!active)return false;
-  const context=getContext();if(!context?.connected){rows=[];loaded=false;render();detail.hidden=true;status.textContent='尚未连接 Codex CLI。';return false;}
-  const g=++generation,key=contextKey(context);detailGeneration++;rows=[];loaded=false;page=0;detail.hidden=true;busy=true;refresh.disabled=true;remote.disabled=true;status.textContent='正在读取插件…';list.setAttribute('aria-busy','true');render();
+  const context=getContext();if(!context?.connected){rows=[];loaded=false;loadedKey=null;render();detail.hidden=true;status.textContent='尚未连接 Codex CLI。';return false;}
+  const g=++generation,key=contextKey(context);const keepVisible=loaded&&loadedKey===key;detailGeneration++;if(!keepVisible){rows=[];loaded=false;page=0;}detail.hidden=true;busy=true;refresh.disabled=true;remote.disabled=true;status.textContent=keepVisible?'正在刷新插件…':'正在读取插件…';list.setAttribute('aria-busy','true');render();
   try{
    disposeAction();const response=await rpc('plugin/list',pluginListParams(context.cwd||'',view==='catalog'&&remote.checked)),result=normalizePluginList(response);
    const handles=new Map();for(const entry of response?.actionHandles??[])if(typeof entry?.key==='string'&&typeof entry?.handle==='string')handles.set(entry.key,entry);
    if(!valid(g,key))return false;
    for(const row of result.rows){const observed=handles.get(row.key);row.actionHandle=observed?.handle??null;row.actions=advertised(observed);row.statusCheck=observed?.statusCheck===true;if(row.installed===false)pendingAuth.delete(actionKey(row));}
-   rows=result.rows;loaded=true;status.textContent=[result.truncated?'已达到显示上限，结果可能不完整。':'',result.loadErrorCount?result.loadErrorCount+' 个目录读取失败，结果可能不完整。':''].filter(Boolean).join(' ');render();return true;
-  }catch(e){if(valid(g,key)){rows=[];loaded=false;render();status.textContent=errorLabel(e,'插件目录');}return false;}
+   rows=result.rows;loaded=true;loadedKey=key;status.textContent=[result.truncated?'已达到显示上限，结果可能不完整。':'',result.loadErrorCount?result.loadErrorCount+' 个目录读取失败，结果可能不完整。':''].filter(Boolean).join(' ');render();return true;
+  }catch(e){if(valid(g,key)){rows=[];loaded=false;loadedKey=null;render();status.textContent=errorLabel(e,'插件目录');}return false;}
   finally{if(generation===g){busy=false;refresh.disabled=false;remote.disabled=false;list.setAttribute('aria-busy','false');}}
  }
  function switchView(next){
@@ -245,5 +245,5 @@ export function mountPluginsPanel(container,{rpc,getContext=()=>({connected:fals
  refresh.addEventListener('click',()=>refreshList());search.addEventListener('input',()=>{page=0;render();});installed.addEventListener('click',()=>switchView('installed'));catalog.addEventListener('click',()=>switchView('catalog'));onAsyncSwitchChange(remote,refreshList);
  detail.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();closeDetail();}});
  render();
- return {activate(){if(disposed)return;active=true;return refreshList();},refresh:refreshList,deactivate(){disposeAction();active=false;generation++;detailGeneration++;busy=false;refresh.disabled=false;remote.disabled=false;},reset(){disposeAction();generation++;detailGeneration++;rows=[];loaded=false;busy=false;refresh.disabled=false;remote.disabled=false;detail.hidden=true;pendingAuth.clear();setNotice('');render();status.textContent='连接或工作目录已改变，请刷新目录。';},destroy(){disposeAction();disposed=true;active=false;generation++;detailGeneration++;container.replaceChildren();}};
+ return {activate(){if(disposed)return;active=true;return refreshList();},refresh:refreshList,deactivate(){disposeAction();active=false;generation++;detailGeneration++;busy=false;refresh.disabled=false;remote.disabled=false;},reset(){disposeAction();generation++;detailGeneration++;rows=[];loaded=false;loadedKey=null;busy=false;refresh.disabled=false;remote.disabled=false;detail.hidden=true;pendingAuth.clear();setNotice('');render();status.textContent='连接或工作目录已改变，请刷新目录。';},destroy(){disposeAction();disposed=true;active=false;generation++;detailGeneration++;container.replaceChildren();}};
 }

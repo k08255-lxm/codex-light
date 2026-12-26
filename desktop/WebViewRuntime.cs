@@ -14,26 +14,27 @@ internal sealed class WebViewStartupException(IReadOnlyList<WebViewAttempt> atte
 
 internal static class WebViewRuntime {
  internal const int MinimumMajor=142;
- public static IReadOnlyList<WebViewCandidate> Discover(string applicationDirectory){
+ public static IEnumerable<WebViewCandidate> Discover(string applicationDirectory){
   // The loader chooses the registered machine/user runtime and honors WebView2 policy.
-  var candidates=new List<WebViewCandidate>{new("系统默认",null)};
+  yield return new("系统默认",null);
   string bundled=Path.Combine(applicationDirectory,"runtime","webview2");
-  if(File.Exists(Path.Combine(bundled,"msedgewebview2.exe")))candidates.Add(new("随附运行时",bundled));
+  if(File.Exists(Path.Combine(bundled,"msedgewebview2.exe")))yield return new("随附运行时",bundled);
   var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
   foreach(string baseFolder in new[]{Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)}){
    string root=Path.Combine(baseFolder,"Microsoft","EdgeWebView","Application");
    if(!seen.Add(root)||!Directory.Exists(root))continue;
+   string[] folders;
    try{
     // Updaters can leave a registered version unusable while another installed
     // version still works. Do not scan arbitrary folders or launch Edge itself.
-    foreach(string folder in Directory.GetDirectories(root)
+    folders=Directory.GetDirectories(root)
       .Where(p=>Version.TryParse(Path.GetFileName(p),out var v)&&v.Major>=MinimumMajor)
-      .OrderByDescending(p=>Version.Parse(Path.GetFileName(p))).Take(3)){
-     if(File.Exists(Path.Combine(folder,"msedgewebview2.exe")))candidates.Add(new("已安装运行时",folder));
-    }
-   }catch(UnauthorizedAccessException){}catch(IOException){} // Default discovery still reports runtime failures below.
+      .OrderByDescending(p=>Version.Parse(Path.GetFileName(p))).Take(3).ToArray();
+   }catch(UnauthorizedAccessException){continue;}catch(IOException){continue;} // Default discovery still reports runtime failures below.
+   foreach(string folder in folders){
+    if(File.Exists(Path.Combine(folder,"msedgewebview2.exe")))yield return new("已安装运行时",folder);
+   }
   }
-  return candidates;
  }
 
  public static async Task<WebViewSession> StartAsync(Control parent,string profilesRoot,IEnumerable<WebViewCandidate> candidates,Action<string> progress,CancellationToken cancellation){

@@ -5,9 +5,14 @@ import { fileURLToPath } from 'node:url';
 
 const BASELINE_BRIDGE_PKG = fileURLToPath(new URL('../../components/dsh-bridge/package.json', import.meta.url));
 let activeBridgeRoot = null;
+const yamlModuleCache = new Map();
 
 export function setActiveBridgeRoot(root) {
-  activeBridgeRoot = typeof root === 'string' && root ? path.resolve(root) : null;
+  const next = typeof root === 'string' && root ? path.resolve(root) : null;
+  if (next !== activeBridgeRoot) {
+    activeBridgeRoot = next;
+    yamlModuleCache.clear();
+  }
 }
 
 export function getActiveBridgeRoot() {
@@ -15,6 +20,8 @@ export function getActiveBridgeRoot() {
 }
 
 export function loadYaml({ bridgeRoot = activeBridgeRoot, home = os.homedir(), cli } = {}) {
+  const cacheKey = JSON.stringify([bridgeRoot ? path.resolve(bridgeRoot) : null, home || null, cli || null]);
+  if (yamlModuleCache.has(cacheKey)) return yamlModuleCache.get(cacheKey);
   const candidates = [
     ...(bridgeRoot ? [path.join(path.resolve(bridgeRoot), 'package.json')] : []),
     fileURLToPath(import.meta.url),
@@ -29,7 +36,11 @@ export function loadYaml({ bridgeRoot = activeBridgeRoot, home = os.homedir(), c
       const mod = file.endsWith(path.join('yaml', 'package.json'))
         ? req(file.replace(/package\.json$/, 'dist/index.js'))
         : req('yaml');
-      if (typeof mod?.parseDocument === 'function') return mod;
+      if (typeof mod?.parseDocument === 'function') {
+        if (yamlModuleCache.size >= 16) yamlModuleCache.delete(yamlModuleCache.keys().next().value);
+        yamlModuleCache.set(cacheKey, mod);
+        return mod;
+      }
     } catch {}
   }
   return null;

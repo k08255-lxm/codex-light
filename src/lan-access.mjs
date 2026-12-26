@@ -51,6 +51,8 @@ export class LanAccess {
  #retryTimer=null;#retryDelay=5000;
  #restoreTunnelRelay;
  #trustedAdapters;
+ #trustedCache=null;
+ #trustedPending=null;
  #revision=0;#stopRevision=0;#handler;#publicPaths;#networkInterfaces;#serverFactory;#session=null;#queue=Promise.resolve();#closed=false;#pairing=null;#preference=null;#restoreError=null;#restoring=false;#monitor=null;#store;#networkIdentity;#networkSnapshot;#beforeListenerClose;#tunnel;
  constructor({handler,publicPaths=['/','/index.html'],networkInterfaces=os.networkInterfaces,serverFactory=listener=>http.createServer(listener),preferenceStore=null,networkIdentity=null,networkSnapshot=null,trustedAdapters=null,beforeListenerClose=null,restoreTunnelRelay=null,tunnel=false}={}){
   if(typeof handler!=='function'||typeof networkInterfaces!=='function'||typeof serverFactory!=='function')throw new TypeError('LAN handler and providers must be functions');
@@ -86,8 +88,24 @@ export class LanAccess {
   // This hint never authorizes a listener. Enabling rechecks the network identity.
   let preferredAddress=null;
   if(names.length){
+   const sig=JSON.stringify(candidates.map(row=>{
+    const adapter=row.adapters.get(row.name);
+    return [row.name,row.address,adapter?.mac||'',adapter?.netmask||''];
+   }));
    try{
-    const trusted=await this.#trustedAdapters(names);
+    let trusted;
+    if(this.#trustedCache&&this.#trustedCache.sig===sig&&Date.now()-this.#trustedCache.at<60000){
+     trusted=this.#trustedCache.trusted;
+    }else{
+     if(!this.#trustedPending||this.#trustedPending.sig!==sig){
+      const run=Promise.resolve().then(()=>this.#trustedAdapters(names)).then(result=>{
+       this.#trustedCache={sig,at:Date.now(),trusted:result};
+       return result;
+      }).finally(()=>{if(this.#trustedPending?.promise===run)this.#trustedPending=null;});
+      this.#trustedPending={sig,promise:run};
+     }
+     trusted=await this.#trustedPending.promise;
+    }
     preferredAddress=candidates.find(row=>trusted.includes(row.name))?.address??null;
    }catch{ /* Leave selection to the user when Windows cannot identify a trusted adapter. */ }
   }
