@@ -628,10 +628,13 @@ const projectNavigation=mountProjectNavigation($('thread-list'),{
   },
 });
 mountPanelResize({document,window});
+let initialProjectsReady=null;
+const WAITING_FOR_CODEX_ACTIVITY='正在等待 Codex 连接，连接成功后会自动加载模型与历史。';
 const connectionBootstrap=new ConnectionBootstrap(async current=>{
  modelCatalogLoading=true;updateControls();
  const models=loadModels(current).finally(()=>{if(current()){modelCatalogLoading=false;selectionSideChat.refreshModels();updateControls();}});
- const results=await Promise.allSettled([models,loadThreads(false,current)]);
+ const threads=(initialProjectsReady&&!projectsLoaded?initialProjectsReady.catch(()=>{}):Promise.resolve()).then(()=>current()?loadThreads(false,current):undefined);
+ const results=await Promise.allSettled([models,threads]);
  if(!current())return;
  for(const result of results)if(result.status==='rejected')notice('连接已建立，但目录加载失败：'+result.reason.message+'。可点击重新检查连接重试读取，不会发送任务。',true);
 },error=>notice('连接目录加载失败：'+error.message,true));
@@ -915,7 +918,7 @@ $('dismiss-dsh-model').addEventListener('click', async () => {
 const dshConnectionView = mountDshConnection($('dsh-connection-root'), { api, runtimeTarget:()=>state.runtimeTarget, onChange: () => { refreshDsh(); void loadDshModels({force:true}); }, onModelSaved:() => { dshModelReminder.hidden = true; void loadDshModels({force:true}); }, onOpenEngineSettings: () => openSettings('engines') });
 const dshBridgeView = mountDshBridgeView($('dsh-bridge-panel'), { api, onChange: () => { refreshDsh(); void loadDshModels({force:true}); } });
 function resetUsage(){statsView.reset();accountView.reset();if(currentRoute==='usage')statsView.activate();if(currentRoute==='account')accountView.activate();}
-function resetAccountScopedViews(reason='账户已改变'){
+function resetAccountScopedViews(reason='账户已改变',{reloadThreads=true}={}){
   engineHistory.clear();projectViews.clear();
   turnIssues.clear();lastProgress.clear();browserPreview.revoke();
   clearFileEvidence();
@@ -941,6 +944,7 @@ function resetAccountScopedViews(reason='账户已改变'){
   questionNotifications?.reset();
   threadSearchCache.clear();threadSearchController?.abort();state.searchGeneration++;searchStatus={text:'',busy:false};renderThreads();
   accountQuota.reset();if(state.connected)accountQuota.refresh();resetUsage();configPanel.reset();pluginPanel.reset();resetRuntimePanel();remoteReset({statusMessage:reason+'，请重新读取远控状态。',pairMessage:reason+'，旧配对码已隐藏。',devicesMessage:reason+'，旧设备显示已清除；不会撤销原账户或环境设备。'});sessionDefaults.clear();state.dshReadGeneration++;state.dshReads.clear();state.dshReadErrors.clear();state.dshOpenDetails.clear();dshTasks.reset(state.thread?.id||null);state.dshConnection=null;renderDshConnection();dshLive.reset();syncDshLiveContext();if(state.connected)syncSessionDefaults();
+  if(reloadThreads&&(state.connected||state.sidebarEngine==='dsh'))void loadThreads().catch(error=>notice('无法刷新对话列表：'+error.message,true));
 }
 const configPanel=mountConfigSettingsPanel($('config-panel'),{readWindowCatalog:()=>api('/api/config-settings/window-catalog',{}),setContextWindow:(model,size)=>api('/api/config-settings/context-window',{model,size}),read:()=>api('/api/config-settings/read',state.cwd?{cwd:state.cwd}:{}),plan:edits=>{if(scopedPending('config').length)throw new Error('配置状态仍在自动同步');return api('/api/config-settings/plan',{edits});},apply:params=>{if(pendingMutations.storageError||scopedPending('config').length)throw new Error('配置状态仍在自动同步');return performMutation('config/apply',params);}});
 function renderConfigPending(){const host=$('config-pending');if(!host)return;const records=scopedPending('config');host.replaceChildren();for(const marker of records){const row=el('div','pending-inline');row.setAttribute('role','status');const status=el('span','pending-inline-status','正在更新配置状态…');const failure=pendingReconcileErrors.get(marker.requestId);if(failure)status.title=failure;row.append(status);host.append(row);}}
@@ -949,7 +953,7 @@ let providerRefreshPending = false;
 function refreshProviderViews() {
   providerRefreshPending = false;
   accountIdentity.reset();
-  resetAccountScopedViews('供应商已切换');
+  resetAccountScopedViews('供应商已切换',{reloadThreads:false});
 }
 function setConnected(connected, label) {
   if (eventsReconnecting && !state.shuttingDown) {
@@ -962,8 +966,7 @@ function setConnected(connected, label) {
     historyAutoLoad.reset();
     if (searchStatus.busy) searchStatus = {text:'',busy:false};
   }
-  if(!connected){taskNotifications?.disconnected();sessionControls.invalidate();resetContext();} if(state.connected !== connected){accountIdentity.reset();deactivatePendingReconciler();pluginPanel.reset();configPanel.reset();resetUsage();if(!connected)accountLoginPanel.update({state:'unknown'});state.dshReadGeneration++;state.dshReads.clear();state.dshReadErrors.clear();} state.connected = connected; renderThreads(); if(connected)accountQuota.start(state.serverInstance,state.activeApiId);else accountQuota.stop(); if(!connected){for(const id of followUps.threadIds()) if(engineForId(id)!=='dsh') followUps.pause(id,'连接已断开');renderQueue();state.searchGeneration++;resetRuntimePanel();remoteReset({statusMessage:'连接已断开，无法读取远控状态。',pairMessage:'连接已断开，配对码已隐藏。',devicesMessage:'连接已断开，设备列表显示已清除；未撤销旧环境设备。'});}$('connection-dot').className = connected ? 'ok' : 'bad'; $('connection-text').textContent = label || (connected ? '本地 Codex 已连接' : '连接已断开'); $('status-info').textContent = $('connection-text').textContent; updateControls(); renderDshConnection(); remoteControls(); syncSessionDefaults(); syncDshLiveContext(); syncDelegationMonitor(); syncPendingReconciler(); syncRuntimePanelActivity(); connectionBootstrap.update(connected,state.serverInstance);
- if(connected&&providerRefreshPending)refreshProviderViews();
+  if(!connected){taskNotifications?.disconnected();sessionControls.invalidate();resetContext();} if(state.connected !== connected){accountIdentity.reset();deactivatePendingReconciler();pluginPanel.reset();configPanel.reset();resetUsage();if(!connected)accountLoginPanel.update({state:'unknown'});state.dshReadGeneration++;state.dshReads.clear();state.dshReadErrors.clear();} state.connected = connected; renderThreads(); if(connected&&$('activity').textContent===WAITING_FOR_CODEX_ACTIVITY)activity(''); if(connected)accountQuota.start(state.serverInstance,state.activeApiId);else accountQuota.stop(); if(!connected){for(const id of followUps.threadIds()) if(engineForId(id)!=='dsh') followUps.pause(id,'连接已断开');renderQueue();state.searchGeneration++;resetRuntimePanel();remoteReset({statusMessage:'连接已断开，无法读取远控状态。',pairMessage:'连接已断开，配对码已隐藏。',devicesMessage:'连接已断开，设备列表显示已清除；未撤销旧环境设备。'});}$('connection-dot').className = connected ? 'ok' : 'bad'; $('connection-text').textContent = label || (connected ? '本地 Codex 已连接' : '连接已断开'); $('status-info').textContent = $('connection-text').textContent; updateControls(); renderDshConnection(); remoteControls(); syncSessionDefaults(); syncDshLiveContext(); syncDelegationMonitor(); syncPendingReconciler(); syncRuntimePanelActivity(); if(connected&&providerRefreshPending)refreshProviderViews(); connectionBootstrap.update(connected,state.serverInstance);
 }
 function syncSessionDefaults(){sessionDefaults.sync({connected:state.connected,serverInstance:state.serverInstance,cwd:state.cwd,enabled:!state.demo});}
 function formatModelDisplayName(value){const text=typeof value==='string'?value.trim():'';if(!text)return '';return text.replace(/^GPT-(\d+(?:\.\d+)?)-([A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*)/,'GPT-$1 $2');}
@@ -1515,11 +1518,14 @@ function consumeRecentThread(key) {
   if (!recentThreadCache.size) recentThreadChars = 0;
   return entry;
 }
-function makeHistoryPager(id, generation) {
-  return new HistoryPager((method, params) => {
-    if (generation !== state.openGeneration || (state.thread && id !== state.thread.id)) throw new Error('对话已切换');
+function makeHistoryPager(id, generation, { opening = false } = {}) {
+  let bound = !opening;
+  const pager = new HistoryPager((method, params) => {
+    if (generation !== state.openGeneration || (bound && id !== state.thread?.id)) throw new Error('对话已切换');
     return api('/api/rpc', { method, params, historyImages: 'deferred' });
   }, id, historyCaps);
+  pager.markBound = () => { bound = true; };
+  return pager;
 }
 function loadedThreadMatches(thread) {
   return !!loadedThread && loadedThread.id === thread.id && state.thread?.id === thread.id && state.pager?.threadId === thread.id
@@ -1590,7 +1596,7 @@ async function openThread(thread, { refresh = false, expectedEngine = null } = {
       return null;
     });
     const turnsPromise = rpc('thread/turns/list', { threadId: thread.id, limit: 30, sortDirection: 'desc', itemsView: 'notLoaded' }).catch(error => ({ _error: error }));
-    const initialPager = makeHistoryPager(thread.id, generation);
+    const initialPager = makeHistoryPager(thread.id, generation, { opening: true });
     const itemsPromise = initialPager.next({ max: 60, firstPaint: true }).catch(error => ({ _error: error }));
     // Permission hydration runs concurrently without blocking transcript first paint.
     void readPromise.then(res => {
@@ -1611,6 +1617,7 @@ async function openThread(thread, { refresh = false, expectedEngine = null } = {
       exchangeEngineDraft(currentEngine(), nextEngine, thread.id, false);
       const restoredScope = fileEvidence.active?.scope;
       state.thread = withSubmittedActivity(result.thread || cached.thread || thread);
+      initialPager.markBound();
       bindFileEvidence(state.thread);
       dshTasks.reset(state.thread.id);
       state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null;
@@ -1673,7 +1680,7 @@ async function openThread(thread, { refresh = false, expectedEngine = null } = {
     exchangeEngineDraft(currentEngine(),nextEngine,thread.id,!!expectedEngine);
     if(expectedEngine){state.engineChoice=nextEngine;try{saveEngineChoice(engineStorage(),nextEngine);}catch{}}
     const restoredScope=fileEvidence.active?.scope;
-    state.thread = withSubmittedActivity(result.thread || thread); bindFileEvidence(state.thread); dshTasks.reset(state.thread.id); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); dshLive.setContext({ threadId: null, connected: state.connected, visible: false, serverInstance: state.serverInstance }); renderDshTasks(); if(nextEngine==='dsh'&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels(); syncModelSelectOptions(); restoreThreadReasoning({ model: state.thread.model, modelProvider: result.modelProvider ?? state.thread.modelProvider, reasoningEffort: result.reasoningEffort ?? state.thread.reasoningEffort, sessionReasoning:reasoning, serviceTier: Object.hasOwn(result,'serviceTier') ? result.serviceTier : state.thread.serviceTier });
+    state.thread = withSubmittedActivity(result.thread || thread); initialPager.markBound(); bindFileEvidence(state.thread); dshTasks.reset(state.thread.id); state.dshReadErrors.clear(); state.dshOpenDetails.clear(); state.dshConnection = null; renderDshConnection(); dshLive.setContext({ threadId: null, connected: state.connected, visible: false, serverInstance: state.serverInstance }); renderDshTasks(); if(nextEngine==='dsh'&&!dshCatalog.loaded&&!dshCatalog.loading)void loadDshModels(); syncModelSelectOptions(); restoreThreadReasoning({ model: state.thread.model, modelProvider: result.modelProvider ?? state.thread.modelProvider, reasoningEffort: result.reasoningEffort ?? state.thread.reasoningEffort, sessionReasoning:reasoning, serviceTier: Object.hasOwn(result,'serviceTier') ? result.serviceTier : state.thread.serviceTier });
     openingReasoning=null;
     for(const change of changing.events)applyReasoningChange(change);
     const freshSwitch = previous !== state.thread.id || restoredScope !== fileEvidence.active?.scope;
@@ -3374,11 +3381,13 @@ async function init() {
     const initialStatus = new Promise((resolve, reject) => { resolveInitialStatus = resolve; rejectInitialStatus = reject; });
     const configPromise = api('/api/config');
     const projectsPromise = loadProjects({restore:true});
+    const projectsReady = projectsPromise.finally(() => { if (initialProjectsReady === projectsReady) initialProjectsReady = null; });
+    initialProjectsReady = projectsReady;
     events({ onInitialStatus: resolveInitialStatus, onInitialError: rejectInitialStatus });
     const [config, , status] = await Promise.all([configPromise, projectsPromise, initialStatus]);
     $('command-info').textContent = config.codexCommand || 'codex';
     if (!state.lan && !state.demo) api('/api/dsh/connection/modelReminder', {}).then(result => { dshModelReminder.hidden = !result.needed; }).catch(error => notice(error.message,true));
-    if(!status.connected){if(currentEngine()==='dsh')await loadThreads();else activity('正在等待 Codex 连接，连接成功后会自动加载模型与历史。');}
+    if(!state.connected){if(currentEngine()==='dsh')await loadThreads();else activity(WAITING_FOR_CODEX_ACTIVITY);}
   } catch (e) { setConnected(false); notice(e.message, true); activity('未发送任何模型请求'); }
 }
 init();
