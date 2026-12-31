@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DSH_BUNDLE_FORMAT, bundleFiles, hashBytes, safeBundlePath, verifyDshBundle } from './dsh-bundle-integrity.mjs';
 import { compareVersions } from './update-manifest.mjs';
+import { outboundFetch } from './outbound-fetch.mjs';
 import { setActiveBridgeRoot } from './dsh-host/yaml.mjs';
 
 export const DSH_BRIDGE_CONTRACT_VERSION = 1;
@@ -412,7 +413,7 @@ export class DshBridgeManager {
     env = process.env,
     home = os.homedir(),
     platform = process.platform,
-    fetchFn = globalThis.fetch,
+    fetchFn = outboundFetch,
     now = Date.now,
     demo = false,
   } = {}) {
@@ -611,7 +612,7 @@ export class DshBridgeManager {
     this.busy = true;
     this.phase = 'checking';
     this.error = null;
-    const signal = AbortSignal.timeout(15000);
+    const signal = AbortSignal.timeout(25000);
     try {
       const apiRes = await this._fetch(this.releasesApiUrl, signal, { api: true });
       const rawRelease = JSON.parse((await readBoundedBytes(apiRes, 256 * 1024)).toString('utf8'));

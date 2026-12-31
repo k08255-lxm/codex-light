@@ -1,10 +1,11 @@
 import {compareVersions} from './update-manifest.mjs';
+import {outboundFetch} from './outbound-fetch.mjs';
 
 const scheduleUrl='https://raw.githubusercontent.com/nodejs/Release/main/schedule.json';
 const stable=/^\d+\.\d+\.\d+$/;
 
 async function readMetadata(fetchFn,url){
-  const response=await fetchFn(url,{signal:AbortSignal.timeout(12000),redirect:'error'});
+  const response=await fetchFn(url,{signal:AbortSignal.timeout(25000),redirect:'error'});
   if(!response.ok||!response.body)throw new Error('Node.js 官方版本信息暂时不可用。');
   const chunks=[];let size=0;
   for await(const chunk of response.body){
@@ -16,7 +17,7 @@ async function readMetadata(fetchFn,url){
 }
 
 export class NodeUpdateCheck {
-  constructor({current=process.versions.node,fetchFn=fetch,now=()=>new Date()}={}){
+  constructor({current=process.versions.node,fetchFn=outboundFetch,now=()=>new Date()}={}){
     this.current=current;this.fetchFn=fetchFn;this.now=now;
     this.status={current};this.pending=null;
   }

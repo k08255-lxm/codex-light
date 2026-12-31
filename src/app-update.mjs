@@ -5,6 +5,7 @@ import {lstat,mkdir,open,realpath,rename,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {compareVersions} from './update-manifest.mjs';
+import {outboundFetch} from './outbound-fetch.mjs';
 
 export const APP_RELEASES_API='https://api.github.com/repos/k08255-lxm/codex-light/releases/latest';
 export const APP_RELEASES_URL='https://github.com/k08255-lxm/codex-light/releases';
@@ -74,7 +75,7 @@ async function launchInstaller(file){
 
 /** Application updates only. Never installs npm packages or touches conversation/data directories. */
 export class AppUpdateService{
- constructor({currentVersion,cacheRoot,platform=process.platform,arch=process.arch,fetchFn=globalThis.fetch,launchFn,updateTransport='msi',now=Date.now,checkTimeoutMs=15000,downloadTimeoutMs=15*60000}={}){
+ constructor({currentVersion,cacheRoot,platform=process.platform,arch=process.arch,fetchFn=outboundFetch,launchFn,updateTransport='msi',now=Date.now,checkTimeoutMs=25000,downloadTimeoutMs=15*60000}={}){
   if(!VERSION.test(currentVersion||''))throw fail('当前应用版本无效','APP_UPDATE_VERSION_INVALID');
   transport(updateTransport);
   if(launchFn!==undefined&&typeof launchFn!=='function')throw fail('Native update launcher must be a function','APP_UPDATE_LAUNCHER_INVALID');
