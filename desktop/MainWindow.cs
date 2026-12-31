@@ -131,7 +131,7 @@ internal sealed class MainWindow : CaptionWindow {
  string startupStage="检测运行环境";
  readonly WindowPlacementController placement;
  internal bool ReopenRequested {get;private set;}
- public MainWindow(bool demo){this.demo=demo;taskbarBadge=new(this);companion=new(this,OpenFromCompanion,RequestCompanionSize);Text="码舱 CodeCang";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Size=new Size(1257,945);MinimumSize=new Size(800,600);Controls.Add(view);Controls.Add(loading);placement=new WindowPlacementController(this,WindowPlacementStore.ForCurrentUser());Shown+=async(_,_)=>await StartAsync();FormClosing+=OnClosing;}
+ public MainWindow(bool demo){this.demo=demo;taskbarBadge=new(this);companion=new(this,OpenFromCompanion,RequestCompanionSize);Text="码舱 CodeCang";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);Size=new Size(1257,945);MinimumSize=new Size(800,600);loading.ExitRequested+=()=>{exitRequested=true;Close();};Controls.Add(view);Controls.Add(loading);loading.BringToFront();placement=new WindowPlacementController(this,WindowPlacementStore.ForCurrentUser());Shown+=async(_,_)=>await StartAsync();FormClosing+=OnClosing;}
  protected override void OnLoad(EventArgs e){base.OnLoad(e);placement.Restore();try{ShowTray();}catch{DisposeTray();ShowTrayFailure();}}
  protected override void OnMove(EventArgs e){base.OnMove(e);placement?.Capture();}
  FormWindowState previousWindowState;bool restorePaintQueued;
@@ -145,11 +145,11 @@ internal sealed class MainWindow : CaptionWindow {
  // alive. Request a fresh frame after Show/WM_SIZE has completed. Never reload,
  // recreate the WebView, or resend a task to recover a paint-only failure.
  void QueueRestorePaint(){
-  if(restorePaintQueued||closing||IsDisposed||!IsHandleCreated||view==null||view.IsDisposed||view.CoreWebView2==null)return;
+  if(restorePaintQueued||closing||failed||IsDisposed||!IsHandleCreated||view==null||view.IsDisposed||!view.Visible||view.CoreWebView2==null)return;
   restorePaintQueued=true;
   BeginInvoke((Action)(()=>{
    restorePaintQueued=false;
-   if(closing||IsDisposed||!Visible||WindowState==FormWindowState.Minimized||view.IsDisposed)return;
+   if(closing||failed||IsDisposed||!Visible||WindowState==FormWindowState.Minimized||view.IsDisposed||!view.Visible)return;
    PerformLayout();view.Refresh();
    // INVALIDATE | ALLCHILDREN | UPDATENOW | FRAME. No background erasure.
    RedrawWindow(Handle,IntPtr.Zero,IntPtr.Zero,0x0581);
@@ -190,7 +190,7 @@ internal sealed class MainWindow : CaptionWindow {
     await Task.WhenAll(handshakeTask,webViewTask);
     line=await handshakeTask;session=await webViewTask;
    }catch{
-    if(webViewTask.IsCompletedSuccessfully)view=webViewTask.Result.View;
+    if(webViewTask.IsCompletedSuccessfully){view=webViewTask.Result.View;if(failed&&!view.IsDisposed)view.Hide();}
     if(webViewTask.IsFaulted&&webViewTask.Exception?.InnerException is WebViewStartupException webErr)throw webErr;
     if(handshakeTask.IsFaulted){
      if(backend is {HasExited:true} dead&&!closing&&!updateShutdownAttempted){
@@ -203,7 +203,7 @@ internal sealed class MainWindow : CaptionWindow {
    }
    view=session.View;var environment=session.Environment;
    _ = Task.Run(()=>WriteStartupReport(session.Attempts,true));
-   if(closing||failed)return;
+   if(closing||failed){if(!view.IsDisposed)view.Hide();return;}
    using var result=JsonDocument.Parse(line);string? url=result.RootElement.GetProperty("url").GetString();
    if(!Uri.TryCreate(url,UriKind.Absolute,out var uri)||uri.Scheme!="http"||uri.Host!="127.0.0.1"||uri.Port<=0||uri.AbsolutePath!="/"||uri.Query!=""||uri.UserInfo!=""||!Regex.IsMatch(uri.Fragment,"^#token=[a-f0-9]{64}$"))throw new InvalidOperationException("后台返回了无效本地地址。");
    if(result.RootElement.TryGetProperty("runtime",out var runtime)){
@@ -265,6 +265,9 @@ internal sealed class MainWindow : CaptionWindow {
        case "companionResizeResult":companion.SizeResult(json);break;
        case "desktopQuestionNotification":questionNotifications.Handle(json);break;
        case "desktopCloseBehavior":HandleCloseBehavior(json);break;
+       case "desktopStartupError":
+        if(TryReadStartupError(json,out var startupError))ShowFailure("主界面加载失败。请复制以下错误详情后关闭并重新打开应用。\n"+startupError);
+        break;
        case "previewImageAction":case "revealLocalPath":RevealLocalPath(json);break;
       }
      }));
@@ -273,6 +276,7 @@ internal sealed class MainWindow : CaptionWindow {
    var initScripts=new List<Task>{
     core.AddScriptToExecuteOnDocumentCreatedAsync(LocalPathLinks.ClickScript),
     core.AddScriptToExecuteOnDocumentCreatedAsync("window.codeCangFileReferences=true;window.codeCangBrowser=true"),
+    core.AddScriptToExecuteOnDocumentCreatedAsync(StartupGuardScript),
     core.AddScriptToExecuteOnDocumentCreatedAsync(CloseBehaviorBridge.Script(closeBehaviorNonce)),
     core.AddScriptToExecuteOnDocumentCreatedAsync(questionNotifications.Script),
    };
@@ -285,12 +289,11 @@ internal sealed class MainWindow : CaptionWindow {
    core.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
    core.WebResourceRequested+=(_,e)=>{if(!IsOwn(e.Request.Uri)&&!e.Request.Uri.StartsWith("blob:"+origin.GetLeftPart(UriPartial.Authority)+"/",StringComparison.Ordinal)&&!e.Request.Uri.StartsWith("data:image/",StringComparison.Ordinal))e.Response=environment.CreateWebResourceResponse(null,403,"Blocked","");};
    core.ProcessFailed+=(_,_)=>ShowFailure("桌面渲染进程异常。请关闭后重新打开；不会自动重发任务。");
-   core.NavigationCompleted+=(_,e)=>{if(e.IsSuccess){if(!failed)loading.Hide();}else ShowFailure("页面加载失败。请关闭并重新打开应用。");};
+   core.NavigationCompleted+=(_,e)=>{if(e.IsSuccess){if(!failed){if(HasIntegratedCaption)EnableWebCaption();loading.Hide();}}else ShowFailure($"页面加载失败（{e.WebErrorStatus}）。请关闭并重新打开应用。");};
    if(HasIntegratedCaption){
-    // The WebView owns the integrated title bar; Windows retains the native frame behavior.
+    // The WebView owns the integrated title bar once loaded; Windows retains the native frame during startup and failure.
     settings.IsNonClientRegionSupportEnabled=true;
     initScripts.Add(core.AddScriptToExecuteOnDocumentCreatedAsync("document.addEventListener('DOMContentLoaded',()=>{document.documentElement.classList.add('native-caption-integrated','native-web-caption');});"));
-    EnableWebCaption();
    }
    await Task.WhenAll(initScripts);
    SetStartupStage("载入界面",StartupPhase.Interface);core.Navigate(uri.AbsoluteUri);
@@ -379,8 +382,56 @@ internal sealed class MainWindow : CaptionWindow {
    return true;
   }catch(JsonException){return false;}
  }
+ const string StartupGuardScript="""
+(()=>{
+ if(window.__codeCangStartupGuard)return;
+ window.__codeCangStartupGuard=true;
+ window.__codeCangWindowCommandsBound=true;
+ document.addEventListener('click',event=>{
+  const button=event.target?.closest?.('[data-window-command]');
+  if(!button)return;
+  window.chrome?.webview?.postMessage({type:'windowCommand',command:button.dataset.windowCommand});
+ });
+ let reported=false;
+ const report=detail=>{
+  if(reported||window.__codeCangUiReady)return;
+  reported=true;
+  const text=String(detail||'未知前端启动错误').slice(0,3000);
+  window.chrome?.webview?.postMessage({type:'desktopStartupError',message:text});
+ };
+ window.addEventListener('error',event=>{
+  if(window.__codeCangUiReady)return;
+  const target=event.target;
+  if(target&&target!==window){
+   if(target.tagName==='SCRIPT'||(target.tagName==='LINK'&&target.rel==='stylesheet')){
+    report('界面资源加载失败：'+(target.src||target.href||target.tagName));
+   }
+   return;
+  }
+  const loc=event.filename?` (${event.filename}:${event.lineno||0}:${event.colno||0})`:'';
+  const stack=event.error?.stack?'\n'+event.error.stack:'';
+  report((event.message||'脚本执行异常')+loc+stack);
+ },true);
+ window.addEventListener('unhandledrejection',event=>{
+  if(window.__codeCangUiReady)return;
+  const reason=event.reason;
+  report(reason instanceof Error?(reason.stack||reason.message):String(reason??'未处理的异步异常'));
+ });
+})();
+""";
+ static bool TryReadStartupError(string json,out string message){
+  message="";
+  try{
+   using var parsed=JsonDocument.Parse(json);var root=parsed.RootElement;
+   if(root.ValueKind!=JsonValueKind.Object||!root.TryGetProperty("message",out var value)||value.ValueKind!=JsonValueKind.String)return false;
+   string text=(value.GetString()??"").Trim();
+   if(text.Length==0)return false;
+   message=text.Length>4000?text[..4000]:text;
+   return true;
+  }catch(JsonException){return false;}
+ }
  protected override bool ProcessCmdKey(ref Message msg,Keys keyData){
-  if(keyData==(Keys.Alt|Keys.E)){view.Focus();return true;} // Editing uses the focused WebView's normal Ctrl shortcuts.
+  if(keyData==(Keys.Alt|Keys.E)&&!failed&&view!=null&&!view.IsDisposed&&view.Visible){view.Focus();return true;} // Editing uses the focused WebView's normal Ctrl shortcuts.
   return base.ProcessCmdKey(ref msg,keyData);
  }
  bool IsOwn(string value)=>Uri.TryCreate(value,UriKind.Absolute,out var uri)&&origin!=null&&uri.Scheme==origin.Scheme&&uri.Host==origin.Host&&uri.Port==origin.Port&&uri.UserInfo=="";
@@ -578,7 +629,13 @@ internal sealed class MainWindow : CaptionWindow {
  }
  void ShowFailure(string message){
   if(closing||IsDisposed||failed)return;
-  failed=true;taskbarBadge.Clear();companion.Disconnected();loading.ShowFailure(message);loading.Show();loading.BringToFront();
+  failed=true;
+  DisableWebCaption();
+  DisposePreview();
+  taskbarBadge.Clear();companion.Disconnected();
+  foreach(Control control in Controls)if(control is WebView2 webView&&!webView.IsDisposed)webView.Hide();
+  if(view!=null&&!view.IsDisposed)view.Hide();
+  loading.ShowFailure(message);loading.Show();loading.BringToFront();
   if(!Visible)RestoreFromTray();
  }
  void MoveToTray(){
@@ -624,7 +681,7 @@ internal sealed class MainWindow : CaptionWindow {
   if(allowClose)return;
   if(sessionEnd.DeferCleanup(e.CloseReason)||e.CloseReason==CloseReason.TaskManagerClosing)return;
   e.Cancel=true;if(closing||choosingClose)return;
-  if(!exitRequested&&e.CloseReason==CloseReason.UserClosing){
+  if(!failed&&!loading.Visible&&!exitRequested&&e.CloseReason==CloseReason.UserClosing){
    CloseChoice choice;var preference=closeBehavior.Load();
    if(preference==CloseBehavior.Ask){
     choosingClose=true;

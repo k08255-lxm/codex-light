@@ -6,9 +6,17 @@ namespace CodexLight.Desktop;
 internal class CaptionWindow : Form {
  bool lightTheme;string visualStyle="codex";
  bool webCaption;
+ protected bool WebCaptionEnabled=>webCaption;
  protected void EnableWebCaption(){
+  if(webCaption)return;
   webCaption=true;
   // Recalculate the frame without activating a window the user left in the background.
+  if(IsHandleCreated)SetWindowPos(Handle,IntPtr.Zero,0,0,0,0,0x0037);
+ }
+ protected void DisableWebCaption(){
+  if(!webCaption)return;
+  webCaption=false;
+  // Restore the native title bar and frame without activating a background window.
   if(IsHandleCreated)SetWindowPos(Handle,IntPtr.Zero,0,0,0,0,0x0037);
  }
  protected static bool IsCaptionStyle(string? style)=>style is "codex" or "claude" or "dsh";

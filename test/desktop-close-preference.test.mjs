@@ -9,3 +9,18 @@ test('native prompt notification refreshes visible settings and rejects stale ge
 test('native host gate and updater early-exit remain separate from preference policy',async()=>{const code=await readFile(new URL('../desktop/MainWindow.cs',import.meta.url),'utf8');assert.match(code,/LocalPathLinks.TrustedSource\(e.Source,origin\)&&LocalPathLinks.TrustedSource\(core.Source,origin\)/);const closing=code.slice(code.indexOf('async void OnClosing'),code.indexOf('Task StopBackendAsync'));assert.ok(closing.indexOf('if(allowClose)return')<closing.indexOf('closeBehavior.Load()'));assert.ok(closing.indexOf('sessionEnd.DeferCleanup')<closing.indexOf('closeBehavior.Load()'));assert.match(closing,/!exitRequested&&e.CloseReason==CloseReason.UserClosing/);const update=code.slice(code.indexOf('async Task QuitForVerifiedUpdateAsync'),code.indexOf('async Task WriteHostAsync'));assert.doesNotMatch(update,/closeBehavior|CloseChoiceDialog|StopBackendAsync\(\)/);});
 
 test('close preference module is included in static public allowlist',async()=>{const code=await readFile(new URL('../src/server.mjs',import.meta.url),'utf8');assert.match(code,/publicFiles\['\/ui\/desktop-close-preference.js'\]/);});
+
+test('startup or interface failure restores native caption, hides webview, bypasses tray preference, and guards early frontend boot',async()=>{
+ const mainWindow=await readFile(new URL('../desktop/MainWindow.cs',import.meta.url),'utf8');
+ const showFailure=mainWindow.slice(mainWindow.indexOf('void ShowFailure'),mainWindow.indexOf('void MoveToTray'));
+ assert.match(showFailure,/DisableWebCaption\(\)/);
+ assert.match(showFailure,/DisposePreview\(\)/);
+ assert.match(showFailure,/webView\.Hide\(\)/);
+ assert.match(mainWindow,/core\.NavigationCompleted\+=\(_,e\)=>\{if\(e\.IsSuccess\)\{if\(!failed\)\{if\(HasIntegratedCaption\)EnableWebCaption\(\);loading\.Hide\(\);\}\}/);
+ assert.match(mainWindow,/if\(!failed&&!loading\.Visible&&!exitRequested&&e\.CloseReason==CloseReason\.UserClosing\)/);
+ assert.match(mainWindow,/case "desktopStartupError":/);
+ assert.match(mainWindow,/window\.__codeCangWindowCommandsBound=true/);
+ const appJs=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+ assert.match(appJs,/if\(!globalThis\.__codeCangWindowCommandsBound\)for\(const button of document\.querySelectorAll\('\[data-window-command\]'\)\)/);
+ assert.match(appJs,/async function init\(\)\s*\{\s*window\.__codeCangUiReady = true;/);
+});

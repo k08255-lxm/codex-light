@@ -148,6 +148,10 @@ internal static class NativeWindowTests {
    Check(Hit(handle,windowRect.Right-1,windowRect.Bottom-1)==17,"bottom-right resize hit");
    Check(Hit(handle,windowRect.Left+windowRect.Width/2,windowRect.Top+windowRect.Height/2)==1,"content hit");
   }
+  window.RestoreNativeCaption();
+  Check(window.RectangleToScreen(window.ClientRectangle)==nativeClient,"disabling web caption restores native client geometry");
+  Check(Hit(handle,windowRect.Left+windowRect.Width/2,nativeClient.Top-3)==2,"restored native caption drag hit");
+  Check(!window.Visible&&GetForegroundWindow()==foreground,"restoring native caption stays hidden and inactive");
  }
  static void AssertCornerPreference(IntPtr hwnd){
   if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))return;
@@ -160,6 +164,7 @@ internal static class NativeWindowTests {
  sealed class FrameProbe:CaptionWindow {
   internal void Theme(bool light,string style)=>SetCaptionTheme(light,style);
   internal void UseWebCaption()=>EnableWebCaption();
+  internal void RestoreNativeCaption()=>DisableWebCaption();
  }
  sealed class SessionProbe:Form {
   readonly WindowSessionEnd session=new();internal int ReleaseCount;

@@ -178,6 +178,9 @@ internal static class Tests {
   }
   window.Icon=SystemIcons.Application;Application.DoEvents();Check(!window.Visible,"icon update stays hidden");
   CheckHiddenProbe(window,"icon update");
+  window.RestoreNativeCaption();
+  Check(GetClientRect(handle,out client)&&client.Height==originalHeight,"disabling web caption restores native title area");
+  CheckHiddenProbe(window,"restore native caption");
 
  }
  static void CheckHiddenProbe(CaptionProbe window,string operation){
@@ -191,6 +194,7 @@ internal static class Tests {
   protected override bool ShowWithoutActivation=>true;
   public void SetTheme(bool light)=>SetCaptionTheme(light);
   public void UseWebCaption()=>EnableWebCaption();
+  public void RestoreNativeCaption()=>DisableWebCaption();
   public bool AllowCommands;public readonly List<int> Commands=new();public int NativeStyle=>CreateParams.Style;
   public bool SawActivation,SawFocus,SawVisible;
   protected override void OnVisibleChanged(EventArgs e){if(Visible)SawVisible=true;base.OnVisibleChanged(e);}

@@ -1087,7 +1087,7 @@ async function travelHistory(delta){
 $('navigate-back').addEventListener('click',()=>travelHistory(-1));
 $('navigate-forward').addEventListener('click',()=>travelHistory(1));
 document.addEventListener('keydown',event=>{if(event.altKey&&!event.ctrlKey&&!event.metaKey&&['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();void travelHistory(event.key==='ArrowLeft'?-1:1);}});
-for(const button of document.querySelectorAll('[data-window-command]'))button.addEventListener('click',()=>window.chrome?.webview?.postMessage({type:'windowCommand',command:button.dataset.windowCommand}));
+if(!globalThis.__codeCangWindowCommandsBound)for(const button of document.querySelectorAll('[data-window-command]'))button.addEventListener('click',()=>window.chrome?.webview?.postMessage({type:'windowCommand',command:button.dataset.windowCommand}));
 function route(name, { section, back = false } = {}) {
   if(name!=='chat'){contextDetails.close();sessionSpeed.close();sessionUsage.close();}
   if (!Object.hasOwn(STAGES, name)) name = 'chat';
@@ -3388,6 +3388,7 @@ taskNotifications=mountTaskNotifications({document,window,notice,
 // Keep the caret visible when the phone keyboard opens.
 $('prompt').addEventListener('focus', () => { if (matchMedia('(pointer:coarse)').matches) setTimeout(() => $('compose').scrollIntoView({ block: 'end' }), 250); });
 async function init() {
+  window.__codeCangUiReady = true;
   syncEngineChoice(); renderPendingMutations(); renderAttachments(); renderReasoning(); remoteControls(); updateControls();
   try {
     if(pairingError)throw pairingError;
