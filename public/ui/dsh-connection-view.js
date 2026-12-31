@@ -235,7 +235,7 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     } catch (error) {
       if (mine !== generation) return;
       const unknown = planned && !NOT_EXECUTED.has(error.code) && error.outcome !== 'notExecuted';
-      message = { text: unknown ? `未收到连接结果：${error.message}。已重新读取连接状态。` : error.code === 'MCP_ALREADY_CONFIGURED' ? `${error.message}。现有配置可继续使用。` : error.message, error: true };
+      message = { text: unknown ? `未收到连接结果：${error.message}。已重新读取连接状态。` : error.code === 'MCP_ALREADY_CONFIGURED' ? `${error.message}。现有配置可继续使用。` : error.message, error: true, code: error.code || null };
     } finally {
       connecting = false;
       if (mine === generation) { busy = false; await load(mine); await follow(mine); await testConnection(mine); }
@@ -767,6 +767,15 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
       details.append(manageRow);
     }
     box.append(details);
+    if (onOpenEngineSettings && status?.bridge?.latest?.available) {
+      const updateRow = el(document, 'div', 'dshconn-bridge-manage');
+      updateRow.append(el(document, 'span', 'fine', `发现新版 DSH 桥 v${status.bridge.latest.version}，可在线热更新。`));
+      const updateBtn = el(document, 'button', 'btn small', '前往「引擎」更新桥');
+      updateBtn.type = 'button';
+      updateBtn.addEventListener('click', () => onOpenEngineSettings());
+      updateRow.append(updateBtn);
+      box.append(updateRow);
+    }
     connection.append(box);
     for(const limitation of status.limitations||[])connection.append(el(document,'p','runtime-blocked',String(limitation)));
     if (view.action) connection.append(actions(view));
@@ -780,7 +789,20 @@ export function mountDshConnection(host, { api, wait = ms => new Promise(resolve
     if (!status?.selectionRequired && (status || permission.loading || permission.available || reviewer.loading || reviewer.attempted)) { root.append(permissionSettings()); root.append(reviewerSettings()); }
   }
   function renderConnection() { root.firstElementChild.replaceWith(connectionCard()); }
-  function appendMessage(connection) { if (!message.text) return; const p = el(document, 'p', message.error ? 'inline-error' : 'fine', message.text); p.setAttribute('role', 'status'); connection.append(p); }
+  function appendMessage(connection) {
+    if (!message.text) return;
+    const p = el(document, 'p', message.error ? 'inline-error' : 'fine', message.text);
+    p.setAttribute('role', 'status');
+    connection.append(p);
+    if (message.code === 'DSH_RUNTIME_UNSUPPORTED' && onOpenEngineSettings) {
+      const row = el(document, 'div', 'dshconn-bridge-manage');
+      const btn = el(document, 'button', 'btn ghost small', '前往「引擎」检查独立 DSH 桥更新');
+      btn.type = 'button';
+      btn.addEventListener('click', () => onOpenEngineSettings());
+      row.append(btn);
+      connection.append(row);
+    }
+  }
   // Only a blocked default connection produces an element, so a connected or normally starting
   // bridge never reserves space.
   function appendDefaultNote(parent) { const note = describeDefaultConnection(status); if (note) parent.append(el(document, 'p', 'dshconn-default-note', note)); }

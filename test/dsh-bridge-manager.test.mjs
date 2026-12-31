@@ -363,4 +363,94 @@ test('dsh-bridge-view renders the standalone bridge update card in Settings -> E
   assert.ok(jumpBtn, 'DSH settings page provides a jump link to Settings -> Engines');
   jumpBtn.click();
   assert.equal(jumpedToEngines, 1);
+
+  // Automatic background check push updates the card in place without clicking check.
+  bridgeView.update(checkedBridge);
+  assert.match(engineHost.textContent, /安装 1\.0\.1/);
+  assert.match(engineHost.textContent, /适配 DSH 0\.2\.2 – 0\.4\.1-alpha\.1/);
+
+  // When a newer bridge has been discovered automatically, the DSH connection card surfaces a direct update button.
+  currentBridge = checkedBridge;
+  dshView.deactivate();
+  await dshView.activate();
+  const updateJumpBtn = [...dshHost.querySelectorAll('button')].find(b => b.textContent.includes('更新桥'));
+  assert.ok(updateJumpBtn, 'DSH settings page surfaces a direct update-bridge CTA when latest is available');
+  updateJumpBtn.click();
+  assert.equal(jumpedToEngines, 2);
+});
+
+test('DshBridgeManager.check({ automatic: true }) deduplicates recent checks and preserves state on transient failures', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codecang-bridge-auto-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const baseline = makeSyntheticBundle(t, { version: '1.0.2', dshRuntime: '0.2.2 – 0.4.0-alpha.1' });
+  const nextPkg = makeSyntheticBundle(t, { version: '1.0.3', dshRuntime: '0.2.2 – 0.4.1-alpha.1' });
+  const archive = packTarGz(nextPkg.root);
+  const sha = hashBytes(archive);
+  const metaJson = JSON.stringify({
+    component: 'codex-light-dsh-bridge',
+    version: '1.0.3',
+    bridgeContractVersion: 1,
+    minAppVersion: '1.0.1',
+    dshRuntime: '0.2.2 – 0.4.1-alpha.1',
+    archive: 'codex-light-dsh-bridge-1.0.3.tar.gz',
+    sha256: sha,
+    size: archive.length,
+  });
+  let clock = 1_700_000_000_000;
+  let apiCalls = 0;
+  let failNext = false;
+  const fetchFn = async url => {
+    if (url.includes('api.github.com')) {
+      apiCalls++;
+      if (failNext) return { ok: false, status: 503, headers: new Headers(), body: { cancel: async () => {} } };
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: (async function* () {
+          yield Buffer.from(JSON.stringify({
+            tag_name: 'v1.0.3',
+            html_url: 'https://github.com/k08255-lxm/codecang-dsh-bridge/releases/tag/v1.0.3',
+            assets: [
+              { name: 'codex-light-dsh-bridge-1.0.3.tar.gz', size: archive.length, browser_download_url: 'https://github.com/k08255-lxm/codecang-dsh-bridge/releases/download/v1.0.3/codex-light-dsh-bridge-1.0.3.tar.gz' },
+              { name: 'SHA256SUMS.txt', size: 100, browser_download_url: 'https://github.com/k08255-lxm/codecang-dsh-bridge/releases/download/v1.0.3/SHA256SUMS.txt' },
+              { name: 'dsh-bridge-release.json', size: Buffer.byteLength(metaJson), browser_download_url: 'https://github.com/k08255-lxm/codecang-dsh-bridge/releases/download/v1.0.3/dsh-bridge-release.json' },
+            ],
+          }));
+        })(),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: (async function* () { yield Buffer.from(metaJson); })(),
+    };
+  };
+  const manager = new DshBridgeManager({
+    baselineRoot: baseline.root,
+    storeRoot: path.join(root, 'store'),
+    appVersion: '1.0.5',
+    fetchFn,
+    now: () => clock,
+  });
+
+  const first = await manager.check({ automatic: true });
+  assert.equal(apiCalls, 1);
+  assert.equal(first.phase, 'available');
+  assert.equal(first.latest?.version, '1.0.3');
+
+  clock += 60 * 1000;
+  const cached = await manager.check({ automatic: true });
+  assert.equal(apiCalls, 1);
+  assert.equal(cached.latest?.version, '1.0.3');
+
+  clock += 5 * 60 * 1000;
+  failNext = true;
+  await assert.rejects(() => manager.check({ automatic: true }), /HTTP 503/);
+  assert.equal(apiCalls, 2);
+  const afterFail = manager.status();
+  assert.equal(afterFail.phase, 'available');
+  assert.equal(afterFail.error, undefined);
+  assert.equal(afterFail.latest?.version, '1.0.3');
 });

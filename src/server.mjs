@@ -855,6 +855,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  const storageReservation=new StorageOperationReservation();
  const nodeUpdates=desktop&&!demo&&process.platform==='win32'?new NodeUpdateCheck():null;
  let stopNodeUpdates;
+ let stopDshBridgeUpdates;
  const appUpdates=appUpdateService||new AppUpdateService({currentVersion:appVersion,updateTransport:desktop?desktopUpdateTransport:'msi',...(desktop?{launchFn:async(file,metadata)=>{
   if(typeof onDesktopLaunchInstaller!=='function')throw Object.assign(new Error('当前桌面宿主不支持启动应用安装程序'),{outcome:'notExecuted',code:'APP_UPDATE_HOST_UNAVAILABLE'});
   return onDesktopLaunchInstaller(file,metadata);
@@ -1012,7 +1013,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
     if(url.pathname==='/api/status' && req.method==='GET'){
      const identity=await remoteIdentity(requestAccess!=='local');
      if(identity.remoteHostId)res.setHeader('X-CodeCang-Remote-Host-Id',identity.remoteHostId);
-     json(res,200,{...identity,appVersion,...(requestAccess==='local'&&rpc.activeProfile?.kind==='api'&&{activeApiId:rpc.activeProfile.id}),connected:rpc.connected,dshMain:dshMain.status(),runtimeTarget:wslActive?'wsl':'native',runtimeUnsupported:wslActive?['gitWrite','dshConfigSources','runtimeUpgrade',...(!wslCandidate?['dshConnection','gitRead']:[])]:[],demo,desktop:requestDesktop,canSyncNativeTheme:requestDesktop&&typeof onDesktopTheme==='function',access:requestAccess,canImportSkill:requestDesktop&&!!skillImporter,stopping,engineStopped,shutdownError,threadSessions:threadSnapshot(),persistenceWarning:desktopState?.persistenceWarning||null,version:rpc.version||null,error:rpc.lastError||null,dshError:dsh.releaseError||dshResetError,dshWakeup:dshWakeup?.status()||{automaticWakeup:false,error:dshWakeupError},pendingRequests:availableRequests(requestAccess).map(([,request])=>presentRequest(request)),serverInstance:operations.serverInstance,operationRetentionMs:operations.retentionMs,reopenAvailable:requestAccess==='local'&&!!reopener,reopenError:requestAccess==='local'?reopenError:null,...(requestDesktop?{appUpdate:{...appUpdates.status(),demo},nodeUpdate:nodeUpdates?.status}:{})});return;
+     json(res,200,{...identity,appVersion,...(requestAccess==='local'&&rpc.activeProfile?.kind==='api'&&{activeApiId:rpc.activeProfile.id}),connected:rpc.connected,dshMain:dshMain.status(),runtimeTarget:wslActive?'wsl':'native',runtimeUnsupported:wslActive?['gitWrite','dshConfigSources','runtimeUpgrade',...(!wslCandidate?['dshConnection','gitRead']:[])]:[],demo,desktop:requestDesktop,canSyncNativeTheme:requestDesktop&&typeof onDesktopTheme==='function',access:requestAccess,canImportSkill:requestDesktop&&!!skillImporter,stopping,engineStopped,shutdownError,threadSessions:threadSnapshot(),persistenceWarning:desktopState?.persistenceWarning||null,version:rpc.version||null,error:rpc.lastError||null,dshError:dsh.releaseError||dshResetError,dshWakeup:dshWakeup?.status()||{automaticWakeup:false,error:dshWakeupError},pendingRequests:availableRequests(requestAccess).map(([,request])=>presentRequest(request)),serverInstance:operations.serverInstance,operationRetentionMs:operations.retentionMs,reopenAvailable:requestAccess==='local'&&!!reopener,reopenError:requestAccess==='local'?reopenError:null,...(requestAccess==='local'&&!demo?{dshBridge:dshBridge.status()}:{}),...(requestDesktop?{appUpdate:{...appUpdates.status(),demo},nodeUpdate:nodeUpdates?.status}:{})});return;
     }
     if(url.pathname==='/api/lan/tunnel/status'&&req.method==='GET'){
      if(requestAccess!=='local')throw Object.assign(new Error('此操作仅限本机窗口'),{status:403});
@@ -1070,10 +1071,11 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
      if(!['status','check','install','installLocal','rollback'].includes(action))throw Object.assign(new Error('未知 DSH 桥管理操作'),{code:'INVALID_INPUT',status:400});
      const input=await body(req,action==='installLocal'?34*1024*1024:512*1024);
      if(action==='status'){json(res,200,dshBridge.status());return;}
-     if(action==='check'){json(res,200,await dshBridge.check());return;}
+     if(action==='check'){const next=await dshBridge.check();broadcast({method:'bridge/dshBridgeUpdate',params:next},{localOnly:true});json(res,200,next);return;}
      const next=action==='install'?await dshBridge.install(input):action==='installLocal'?dshBridge.installLocal(input):dshBridge.rollback();
      dshConnection.invalidateCache?.();
      const registrationSync=await dshConnection.syncManagedRegistration();
+     broadcast({method:'bridge/dshBridgeUpdate',params:next},{localOnly:true});
      json(res,200,{...next,registrationSync});return;
     }
     if(url.pathname.startsWith('/api/dsh/providers/')){
@@ -1132,9 +1134,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
       await nodeUpdates.check().catch(()=>{ /* The status includes the concrete lookup failure. */ });
       json(res,200,nodeUpdates.status);return;
      }
-     if(action==='network-restored'&&requestDesktop&&stopAutomaticUpdates){
+     if(action==='network-restored'&&requestDesktop&&(stopAutomaticUpdates||stopNodeUpdates||stopDshBridgeUpdates)){
       if(Object.keys(input).length)throw new Error('应用更新参数无效');
-      stopAutomaticUpdates.reconnect();stopNodeUpdates?.reconnect();json(res,200,{});return;
+      stopAutomaticUpdates?.reconnect();stopNodeUpdates?.reconnect();stopDshBridgeUpdates?.reconnect();json(res,200,{});return;
      }
      if(action==='status'||action==='check'){
       const recheck=action==='status'&&input.recheckWork===true&&Object.keys(input).length===1;
@@ -2006,6 +2008,9 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  if(nodeUpdates&&!client){
   stopNodeUpdates=startUpdateChecks({check:()=>nodeUpdates.check(),onStatus:status=>broadcast({method:'bridge/nodeUpdate',params:status},{localOnly:true}),setTimer:(fn,ms)=>setTimeout(fn,ms).unref()});
  }
+ if(desktop&&!demo&&!client){
+  stopDshBridgeUpdates=startUpdateChecks({check:()=>dshBridge.check({automatic:true}),onStatus:status=>broadcast({method:'bridge/dshBridgeUpdate',params:status},{localOnly:true}),setTimer:(fn,ms)=>setTimeout(fn,ms).unref()});
+ }
  if(desktop&&!demo&&appUpdates.status().supported){
   stopAutomaticUpdates=startUpdateChecks({
    check:()=>{updateReservation.assertOpen();return appUpdates.check({automatic:true});},
@@ -2021,7 +2026,7 @@ export async function createServer({client,cwd='',command='codex',demo=false,por
  function reportShutdownFailure(error){shutdownError={code:error.code||'SHUTDOWN_FAILED',message:'本地服务关闭失败，不能确认所有资源已释放'};broadcast({method:'bridge/shutdown',params:{state:'failed',...shutdownError,engineStopped}});}
  function shutdownServices(options){
   if(serviceShutdown)return serviceShutdown;
-  stopping=true;desktopSleep?.close();stopAutomaticUpdates?.();stopNodeUpdates?.();runtimeAutomation?.close();dshWakeup?.close();configSettings.clear();gitActions.plans.clear();pluginActions.clear();
+  stopping=true;desktopSleep?.close();stopAutomaticUpdates?.();stopNodeUpdates?.();stopDshBridgeUpdates?.();runtimeAutomation?.close();dshWakeup?.close();configSettings.clear();gitActions.plans.clear();pluginActions.clear();
   for(const timer of loginTimers)clearTimeout(timer);loginTimers.clear();usageScan?.abort();clearPairing();
   const stopEngine=(async()=>{try{runSources.clear();await defaultDsh?.close();await dshMain.close();await Promise.all([sessions.close(),dsh.close(),titleSummary.close()]);}finally{await rpc.close(options);engineStopped=true;}})();
   const closeTunnel=async()=>{await tunnel.close();await tunnelQueue;await sshRelay?.close();};

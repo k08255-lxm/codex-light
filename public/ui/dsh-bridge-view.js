@@ -24,6 +24,7 @@ export function mountDshBridgeView(host, { api, onChange = () => {} }) {
   let busy = false;
   let active = false;
   let generation = 0;
+  let revision = 0;
   let feedback = { text: '', error: false };
 
   function render() {
@@ -175,6 +176,7 @@ export function mountDshBridgeView(host, { api, onChange = () => {} }) {
     try {
       const next = await api('/api/dsh/bridge/status', {});
       if (mine !== generation) return;
+      revision++;
       status = next;
       feedback = { text: '', error: false };
     } catch (error) {
@@ -200,6 +202,7 @@ export function mountDshBridgeView(host, { api, onChange = () => {} }) {
     render();
     try {
       const next = await api('/api/dsh/bridge/' + action, payload);
+      revision++;
       status = next;
       if (action === 'check') {
         feedback = next.latest?.available
@@ -243,6 +246,18 @@ export function mountDshBridgeView(host, { api, onChange = () => {} }) {
       active = false;
       generation++;
       loading = false;
+    },
+    update(next) {
+      if (!next || busy) return;
+      revision++;
+      status = next;
+      if (active) render();
+    },
+    get revision() {
+      return revision;
+    },
+    get busy() {
+      return busy;
     },
     snapshot: () => ({ status, loading, busy }),
   };

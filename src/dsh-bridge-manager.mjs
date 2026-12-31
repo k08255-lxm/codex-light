@@ -597,9 +597,17 @@ export class DshBridgeManager {
     throw fail('DSH 桥更新重定向次数过多', 'DSH_BRIDGE_REDIRECT_LIMIT');
   }
 
-  async check() {
+  async check({ automatic = false } = {}) {
     if (this.demo) throw fail('演示模式不检查或安装独立 DSH 桥更新', 'DSH_DEMO_DISABLED', 403);
-    if (this.busy) throw fail('正在处理 DSH 桥更新，请稍后再试', 'DSH_BRIDGE_BUSY', 409);
+    if (this.busy) {
+      if (automatic) return this.status();
+      throw fail('正在处理 DSH 桥更新，请稍后再试', 'DSH_BRIDGE_BUSY', 409);
+    }
+    if (automatic && ['available', 'upToDate'].includes(this.phase) && this.checkedAt && this.now() - Date.parse(this.checkedAt) < 5 * 60 * 1000) {
+      return this.status();
+    }
+    const previousPhase = this.phase;
+    const previousError = this.error;
     this.busy = true;
     this.phase = 'checking';
     this.error = null;
@@ -636,8 +644,8 @@ export class DshBridgeManager {
         : 'upToDate';
       return this.status();
     } catch (err) {
-      this.phase = 'error';
-      this.error = err?.message || '检查 DSH 桥更新失败';
+      this.phase = automatic ? previousPhase : 'error';
+      this.error = automatic ? previousError : (err?.message || '检查 DSH 桥更新失败');
       throw err;
     } finally {
       this.busy = false;

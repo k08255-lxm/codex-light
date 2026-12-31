@@ -880,7 +880,7 @@ const updateHost=document.querySelector('.rail');
 const androidUpdateHost=document.documentElement.dataset.mobileShell==='android';
 const updateIndicator = !androidUpdateHost&&!access.lan ? mountUpdateIndicator(updateHost, {onOpen:()=>route('settings',{section:'about'})}) : null;
 if(androidUpdateHost)mountAndroidUpdateIndicator(updateHost,window,$('mobile-app-update'));
-let announcedUpdate='',announcedNode='';
+let announcedUpdate='',announcedNode='',announcedDshBridge='';
 const nodeRuntimePanel=mountNodeRuntimePanel($('node-runtime-panel'),{check:()=>api('/api/app-update/node-check',{})});
 function updateNodeRuntime(status){
   nodeRuntimePanel.update(status);
@@ -889,6 +889,18 @@ function updateNodeRuntime(status){
     notifications.show('Node.js v'+status.latest+' 可更新。',false,{label:'查看运行环境',open:()=>{
       openSettings('engines');
       $('node-runtime-check').focus();
+    }});
+  }
+}
+function updateDshBridge(status){
+  if(!status||state.lan||state.demo)return;
+  dshBridgeView.update(status);
+  const version=status.latest?.available&&status.latest.version;
+  if(version&&version!==announcedDshBridge){
+    announcedDshBridge=version;
+    notifications.show('DSH 桥接组件 v'+version+' 可更新。',false,{label:'查看引擎设置',open:()=>{
+      openSettings('engines');
+      $('dsh-bridge-check')?.focus();
     }});
   }
 }
@@ -2797,6 +2809,7 @@ function onEvent(message) {
   if(message.method==='skills/changed'){slashMenu.invalidateSkills();void skillsView.invalidate();return;}
   if (message.method === 'remoteControl/status/changed') { applyRemoteStatus(message.params); return; }
   if (message.method === 'bridge/nodeUpdate') { if(aboutView===desktopAbout)updateNodeRuntime(message.params); return; }
+  if (message.method === 'bridge/dshBridgeUpdate') { updateDshBridge(message.params); return; }
   if (message.method === 'bridge/appUpdate') { if(aboutView===desktopAbout)applyAutomaticUpdate(message.params); return; }
   if (message.method === 'bridge/dshSnapshot') { ingestDshSnapshot(message.params); syncDshNotices(); return; }
   if (message.method === 'bridge/threadSubmission') { const {threadId,submittedAt}=message.params||{};recordThreadSubmission(threadId,submittedAt);return; }
@@ -2893,11 +2906,12 @@ function applyThreadSessions(params) {
   updateControls(); renderThreads();watchExternalTurn();drainAll();
 }
 async function syncStatus() {
-  const updateRevision=desktopAbout.revision,nodeRevision=nodeRuntimePanel.revision;
+  const updateRevision=desktopAbout.revision,nodeRevision=nodeRuntimePanel.revision,dshBridgeRevision=dshBridgeView.revision;
   const status = await api('/api/status'); applyAccessMode(state.lan || status.access === 'lan'); state.activeApiId=state.lan?null:status.activeApiId??null; if(state.connected)accountQuota.start(state.serverInstance,state.activeApiId); state.cliVersion = typeof status.version==='string'&&status.version ? boundedText(status.version,300) : null; state.desktop = status.desktop === true; state.canSyncNativeTheme = status.canSyncNativeTheme ?? state.desktop; state.canImportSkill = status.canImportSkill === true; const previousRuntime=state.runtimeTarget;state.runtimeTarget=status.runtimeTarget==='wsl'?'wsl':'native';if(previousRuntime&&previousRuntime!==state.runtimeTarget)clearFileEvidence();applyRuntimeTarget(); if($('version-info'))$('version-info').textContent=state.cliVersion||'未知'; document.body.classList.toggle('native-desktop',state.desktop); $('runtime-close-info').textContent='停止服务会中断正在运行的本应用任务。'; $('reopen-info').textContent=state.desktop?'重新打开窗口可查看对话历史。':status.reopenAvailable===true?'可通过启动器重新打开本地界面。':status.reopenAvailable===false?'关闭后可能需要重新运行启动器。':''; if(!state.desktop&&status.reopenError)$('reopen-info').textContent+=' '+boundedText(status.reopenError,800); if(state.serverInstance !== (status.serverInstance || null)){clearFileEvidence();resetContext();sessionControls.reset();deactivatePendingReconciler();historyCaps.unsupported.clear();pluginPanel.reset();configPanel.reset();resetUsage();resetRuntimePanel();dshLive.reset();if(state.serverInstance)remoteReset({statusMessage:'本地服务已切换。',pairMessage:'服务已切换，旧配对码已隐藏。',devicesMessage:'刷新后可查看当前服务的设备。'});}state.serverInstance = status.serverInstance || null; state.dshMain = { available: status.dshMain?.available === true, reason: typeof status.dshMain?.reason === 'string' ? status.dshMain.reason : '' }; state.demo = !!status.demo; setConnected(status.connected, status.demo ? '演示模式 · 不调用模型' : undefined); if(state.desktop){const loaded=await loadDesktopState();if(!loaded)preferencesView.syncHostTheme();} preferencesView.offerFirstTheme(); $('mode-info').textContent = status.demo ? '演示模式，不消耗额度' : '本地 Codex app-server';
   // Replace with the server's current set; unchanged instances keep their card and draft.
   if(aboutView===mobileAbout)mobileAbout.setHostVersion(status.appVersion);
   if(aboutView===desktopAbout&&nodeRuntimePanel.revision===nodeRevision&&!nodeRuntimePanel.checking)updateNodeRuntime(status.nodeUpdate);
+  if(status.dshBridge&&dshBridgeView.revision===dshBridgeRevision&&!dshBridgeView.busy)updateDshBridge(status.dshBridge);
   if(status.appUpdate&&aboutView===desktopAbout&&desktopAbout.revision===updateRevision)applyAutomaticUpdate(status.appUpdate);
   $('open-browser').hidden=!window.codeCangBrowser||!state.desktop||state.lan;
   applyThreadSessions(status.threadSessions); const pending = new Map(); for (const request of status.pendingRequests || []) if (validRequestId(request?.id)&&!browserPreview.handle(request)) { const key = requestKey(request.id), known = state.requests.get(key); pending.set(key, known && known.bridgeRequestToken === request.bridgeRequestToken ? known : request); } state.requests = pending; renderRequests();
