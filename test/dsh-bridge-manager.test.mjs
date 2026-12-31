@@ -308,7 +308,7 @@ test('dsh-bridge-view renders the standalone bridge update card in Settings -> E
   };
   const checkedBridge = {
     ...baseBridge,
-    latest: { version: '1.0.1', available: true, compatible: true, downloadBytes: 470000, dshRuntime: '0.3.0' },
+    latest: { version: '1.0.1', available: true, compatible: true, downloadBytes: 470000, dshRuntime: '0.2.2 / 0.2.3-alpha.1 / 0.3.0-rc.5 / 0.4.0-rc.2 / 0.4.1-alpha.1' },
   };
   const installedBridge = {
     ...baseBridge,
@@ -342,6 +342,8 @@ test('dsh-bridge-view renders the standalone bridge update card in Settings -> E
   await new Promise(r => setTimeout(r, 10));
   const installBtn = [...engineHost.querySelectorAll('button')].find(b => b.textContent.includes('安装 1.0.1'));
   assert.ok(installBtn, 'shows install button after check finds update');
+  assert.match(engineHost.textContent, /适配 DSH 0\.2\.2 – 0\.4\.1-alpha\.1/);
+  assert.doesNotMatch(engineHost.textContent, /0\.2\.3-alpha\.1/);
   installBtn.click();
   await new Promise(r => setTimeout(r, 10));
   assert.ok(calls.some(([u, b]) => u === '/api/dsh/bridge/install' && b?.version === '1.0.1'));

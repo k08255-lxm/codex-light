@@ -54,7 +54,7 @@ try {
         else await rpc('session/rename',{sessionId,title:'Preserved session title'});
         assert.equal(identity.preset,preset);
         assert.ok(identity.session_ids.includes(parent));
-        if (/^0\.(?:2\.3|3\.0|4\.0)-/.test(version) && resume) {
+        if (/^0\.(?:2\.3|3\.0|4\.[01])-/.test(version) && resume) {
           const moved=fs.mkdtempSync(path.join(root,'worktree-'));
           await rpc('session/working-directory/set',{sessionId,path:moved});
           await assert.rejects(rpc('session/prepare',{sessionId}),/Active session cwd differs/);

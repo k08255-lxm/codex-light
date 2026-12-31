@@ -33,7 +33,7 @@ export function runtimeConfig(state=stateDirectory(),cli=resolveDshCli()) {
   const desktop=Boolean(process.env.DSH_DESKTOP_EXECUTABLE);
   const split=desktop || resolvePresetLayout(cli)==='split';
   const manifest=JSON.parse(readFileSync(join(dirname(dirname(cli)),'package.json'),'utf8'));
-  const currentPresets=/^0\.(?:2\.3|3\.0|4\.0)(?:-|$)/.test(manifest.version);
+  const currentPresets=/^0\.(?:2\.3|3\.0|4\.[01])(?:-|$)/.test(manifest.version);
   const installedPresetPatches=currentPresets ? ['standard','minimal'].map(id=>
     createRequire(cli).resolve(`@deepseek-ai/dsh-web-app/presets/${id}.patch.yml`)) : [];
   const assets=join(projectRoot,'assets/desktop-0.2');
@@ -50,9 +50,13 @@ export function runtimeConfig(state=stateDirectory(),cli=resolveDshCli()) {
   // export is gone; the session presets supply the agent-facing tool.
   const sdkHasCordis=runtimeVersions.hasCordisInSdk(manifest.version);
   if(sdkHasCordis)presetPatch+='\n- id: tool-cordis\n  disabled: true\n';
-  // 0.4.0's SDK bundle inserts progress-updates on the host plane while the
+  // 0.4.0+'s SDK bundle inserts progress-updates on the host plane while the
   // standard preset owns it per session and minimal omits it.
   if(runtimeVersions.hasProgressUpdatesInSdk(manifest.version))presetPatch+='\n- id: progress-updates\n  disabled: true\n';
+  // 0.4.1-alpha.1 resolves Cordis 4.3.1-alpha.2 where awaiting a pending inject
+  // fiber throws FiberError; dsh-user-approval awaits ctx.inject(['systemPrompt'])
+  // before dsh-system-prompt activates unless systemPrompt is declared on its row.
+  if(runtimeVersions.approvalRequiresSystemPromptInject(manifest.version))presetPatch+='\n- id: approval\n  inject: [systemPrompt]\n';
   const hostRows=sdkHasCordis ? '' : currentPresets ? `    - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'
     - id: cordis-inspect-providers

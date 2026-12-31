@@ -7,6 +7,15 @@ function formatKb(bytes) {
   return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(2)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+function formatDshRuntime(raw) {
+  if (!raw || typeof raw !== 'string') return { label: 'DSH 0.2.2+', title: '' };
+  const parts = raw.split(/\s*\/\s*/).filter(Boolean);
+  if (parts.length >= 4) {
+    return { label: `DSH ${parts[0]} – ${parts[parts.length - 1]}`, title: `支持版本：${raw}` };
+  }
+  return { label: `DSH ${raw}`, title: '' };
+}
+
 export function mountDshBridgeView(host, { api, onChange = () => {} }) {
   const document = host.ownerDocument;
   host.classList?.add('dsh-bridge-updates');
@@ -73,10 +82,10 @@ export function mountDshBridgeView(host, { api, onChange = () => {} }) {
         ? `独立更新（基线 ${status.baseline?.version || '未知'}）`
         : '内置基线';
       addFact('当前版本', `${status.active?.version || '未知'} · ${sourceLabel}`);
-      addFact(
-        '适配范围',
-        `${status.active?.dshRuntime ? `DSH ${status.active.dshRuntime}` : 'DSH 0.2.2+'} · 契约 v${status.active?.contractVersion ?? status.supportedContractVersion ?? 1}`
-      );
+      const runtime = formatDshRuntime(status.active?.dshRuntime);
+      const runtimeEl = el(document, 'span', '', `${runtime.label} · 契约 v${status.active?.contractVersion ?? status.supportedContractVersion ?? 1}`);
+      if (runtime.title) runtimeEl.title = runtime.title;
+      addFact('适配范围', runtimeEl);
       if (status.repo) {
         const link = el(document, 'a', '', status.repo);
         link.href = status.releasesUrl || `https://github.com/${status.repo}/releases`;
@@ -90,12 +99,15 @@ export function mountDshBridgeView(host, { api, onChange = () => {} }) {
         nodes.push(el(document, 'p', 'inline-error', `独立桥校验异常，已自动回退到内置基线：${status.fallbackReason}`));
       }
       if (status.latest?.available) {
-        nodes.push(el(
+        const latestRuntime = status.latest.dshRuntime ? formatDshRuntime(status.latest.dshRuntime) : null;
+        const updateNote = el(
           document,
           'p',
           'fine',
-          `可更新到 ${status.latest.version}${status.latest.downloadBytes ? `（${formatKb(status.latest.downloadBytes)}）` : ''}${status.latest.dshRuntime ? ` · 适配 DSH ${status.latest.dshRuntime}` : ''}`
-        ));
+          `可更新到 ${status.latest.version}${status.latest.downloadBytes ? `（${formatKb(status.latest.downloadBytes)}）` : ''}${latestRuntime ? ` · 适配 ${latestRuntime.label}` : ''}`
+        );
+        if (latestRuntime?.title) updateNote.title = latestRuntime.title;
+        nodes.push(updateNote);
       } else if (status.latest && !status.latest.compatible) {
         nodes.push(el(document, 'p', 'inline-error', status.latest.incompatibilityReason || `最新桥 ${status.latest.version} 与当前码舱不兼容。`));
       }

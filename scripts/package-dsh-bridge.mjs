@@ -160,17 +160,21 @@ import { runtimeConfig } from '../src/config.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-test('supported DSH versions cover 0.2.2 through 0.3.0-rc.5 and 0.4.0-alpha.1 with strict Node floors', () => {
-  for (const v of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1']) {
+test('supported DSH versions cover 0.2.2 through 0.4.0-rc.2 and 0.4.1-alpha.1 with strict Node floors', () => {
+  const v04 = ['0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0-rc.2', '0.4.1-alpha.1'];
+  for (const v of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', ...v04]) {
     assert.equal(runtimeVersions.supportsNode(v, '24.22.3'), true, v);
     assert.equal(runtimeVersions.supportsNode(v, '26.13.1'), true, v);
     assert.equal(runtimeVersions.supportsNode(v, '24.22.2'), false, v);
     assert.equal(runtimeVersions.hasCordisInSdk(v), true, v);
   }
   assert.equal(runtimeVersions.hasProgressUpdatesInSdk('0.3.0-rc.5'), false);
-  assert.equal(runtimeVersions.hasProgressUpdatesInSdk('0.4.0-alpha.1'), true);
   assert.equal(runtimeVersions.hasWorkflowInBase('0.3.0-rc.5'), true);
-  assert.equal(runtimeVersions.hasWorkflowInBase('0.4.0-alpha.1'), false);
+  for (const v of v04) {
+    assert.equal(runtimeVersions.hasProgressUpdatesInSdk(v), true, v);
+    assert.equal(runtimeVersions.hasWorkflowInBase(v), false, v);
+    assert.equal(runtimeVersions.approvalRequiresSystemPromptInject(v), v === '0.4.1-alpha.1', v);
+  }
   assert.equal(runtimeVersions.supportsNode('0.2.2-rc.5', '22.15.0'), true);
 });
 
@@ -183,8 +187,8 @@ test('standalone CLI runs --version and --help without CodeCang', () => {
   assert.match(help, /mcp \[--desktop\]/);
 });
 
-test('runtimeConfig composes 0.3.0-rc.5 and 0.4.0-alpha.1 presets without legacy host rows', t => {
-  for (const version of ['0.3.0-rc.5', '0.4.0-alpha.1']) {
+test('runtimeConfig composes 0.3.0-rc.5, 0.4.0-rc.2, and 0.4.1-alpha.1 presets without legacy host rows', t => {
+  for (const version of ['0.3.0-rc.5', '0.4.0-alpha.1', '0.4.0-rc.2', '0.4.1-alpha.1']) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-standalone-'));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const pkgRoot = path.join(home, 'node_modules', '@deepseek-ai', 'dsh');
@@ -205,11 +209,17 @@ test('runtimeConfig composes 0.3.0-rc.5 and 0.4.0-alpha.1 presets without legacy
     const patch = fs.readFileSync(cfg.patch, 'utf8');
     assert.match(patch, /id: tool-cordis\\n  disabled: true/);
     assert.doesNotMatch(patch, /dsh-tool-cordis\\/host/);
-    if (version === '0.4.0-alpha.1') {
+    assert.doesNotMatch(patch, /id: workspace\\n|id: preset-standard/);
+    if (version.startsWith('0.4.')) {
       assert.match(patch, /id: progress-updates\\n  disabled: true/);
       assert.doesNotMatch(patch, /id: workflow-ptc|id: tool-workflow/);
     } else {
       assert.doesNotMatch(patch, /id: progress-updates/);
+    }
+    if (version === '0.4.1-alpha.1') {
+      assert.match(patch, /id: approval\\n  inject: \\[systemPrompt\\]/);
+    } else {
+      assert.doesNotMatch(patch, /id: approval\\n  inject: \\[systemPrompt\\]/);
     }
   }
 });
